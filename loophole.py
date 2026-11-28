@@ -1979,7 +1979,7 @@ def rule_CSRF001(ctx):
 _UPL_MARKERS = re.compile(
     r"(?i)(allowed_file|ALLOWED_EXTENSIONS|fileFilter|mimetype|"
     r"content_type|magic|finfo|getimagesize|pathinfo\s*\([^)]*PATHINFO_EXTENSION"
-    r"|extension\s+in|allowedExtensions)")
+    r"|extension\s+in|allowedExtensions|DetectContentType|mime\.)")
 
 
 def rule_UPL001(ctx):
@@ -2030,6 +2030,21 @@ def rule_UPL001(ctx):
                     "Allowlist extensions, verify with finfo/"
                     "mime_content_type, rename uploads randomly, and "
                     "store them outside the web root."))
+                break
+    elif ctx.lang == "go":
+        for i, line in enumerate(ctx.lines, 1):
+            if re.search(r"\.FormFile\s*\(", line) \
+                    or re.search(r"ParseMultipartForm\s*\(", line):
+                out.append(ctx.hit(
+                    "UPL001", "high",
+                    "File upload (FormFile) without type validation", i,
+                    "FormFile/ParseMultipartForm accepts an upload with "
+                    "no extension/MIME allowlist anywhere in the file — "
+                    "attackers can upload executable scripts.",
+                    "Check the extension against an allowlist and sniff "
+                    "the content type with http.DetectContentType, store "
+                    "uploads outside the served tree, and save under a "
+                    "randomised name."))
                 break
     return out
 
@@ -2966,7 +2981,7 @@ RULES = [
     ("REDIR001", ("js", "py", "go", "php"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php"), rule_ZIP001),
     ("CSRF001", ("js", "py"), rule_CSRF001),
-    ("UPL001", ("js", "py", "php"), rule_UPL001),
+    ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
     ("JWT002", ("js", "py", "php"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),

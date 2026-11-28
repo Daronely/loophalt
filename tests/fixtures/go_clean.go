@@ -7,11 +7,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"encoding/hex"
 	"html/template"
+	"io"
 	"math/big"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 var db *sql.DB
@@ -73,5 +78,43 @@ func renderStatic() {
 	out := template.HTML("<b>hello</b>")
 	_ = out
 	_ = template.HTML(`<i>fixed markup</i>`)
+}
+
+func uploadDocSafe(w http.ResponseWriter, r *http.Request) {
+	file, header, err := r.FormFile("doc")
+	if err != nil {
+		http.Error(w, "bad upload", http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	allowedExtensions := map[string]bool{".jpg": true, ".png": true}
+	if !allowedExtensions[ext] {
+		http.Error(w, "type not allowed", http.StatusBadRequest)
+		return
+	}
+	sniff := make([]byte, 512)
+	if _, err := file.Read(sniff); err != nil {
+		http.Error(w, "bad upload", http.StatusBadRequest)
+		return
+	}
+	ct := http.DetectContentType(sniff)
+	if ct != "image/jpeg" && ct != "image/png" {
+		http.Error(w, "type not allowed", http.StatusBadRequest)
+		return
+	}
+	name := make([]byte, 16)
+	if _, err := rand.Read(name); err != nil {
+		http.Error(w, "error", http.StatusInternalServerError)
+		return
+	}
+	dst := "/srv/uploads/" + hex.EncodeToString(name) + ".bin"
+	out, err := os.Create(dst)
+	if err != nil {
+		http.Error(w, "error", http.StatusInternalServerError)
+		return
+	}
+	defer out.Close()
+	io.Copy(out, file)
 }
 
