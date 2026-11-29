@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"regexp"
 	texttemplate "text/template"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 var db *sql.DB
@@ -129,4 +131,10 @@ var corsConfig = struct {
 	AllowedOrigins []string
 }{
 	AllowedOrigins: []string{"*"}, // CORS001
+}
+
+// --- Issue #167: JWT002 Go port ---
+func parseToken(t string, claims jwt.Claims, keyFunc jwt.Keyfunc) {
+	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithValidMethods([]string{"none"})) // JWT002
+	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithoutClaimsValidation()) // JWT002
 }
