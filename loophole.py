@@ -9,7 +9,8 @@ misconfigurations and debug leaks — with lightweight taint tracking from
 user-controlled input to dangerous sinks.
 
 Usage:
-    python3 loophole.py scan <path> [--json out.json] [--sarif out.sarif]
+    python3 loophole.py scan <path> [<path> ...] [--json out.json]
+                                    [--sarif out.sarif]
                                     [--html report.html] [--junit report.xml]
                                     [--gitlab gl-sast-report.json]
                                     [--fix-dry]
@@ -19,6 +20,11 @@ Usage:
                                     [--baseline base.json]
                                     [--write-baseline base.json]
                                     [--cache cache.json]
+
+    Several paths may be given in one invocation; each is scanned with
+    its own .loophole.json / .loopholeignore and all findings are merged
+    into a single report. A file reachable through two of the paths is
+    scanned and reported once.
 
 Exit code is 1 when any critical/high finding exists (CI-friendly), else 0.
 
@@ -291,8 +297,33 @@ def _source_hit(rhs, lang):
     return any(re.search(p, rhs) for p in TAINT_SOURCES[lang])
 
 
+def _copy_assign(code, lang):
+    """(lhs, rhs_var) if `code` is a plain copy `lhs = var`, else None.
+
+    Only a bare identifier on the right counts; a call such as
+    sanitize(u) is not a copy, so taint does not flow through it.
+    """
+    for pat in ASSIGN_PATTERNS[lang]:
+        if "{" in pat:
+            continue
+        m = re.search(pat, code)
+        if not m:
+            continue
+        lhs, rhs = m.group(1), m.group(2)
+        # avoid `==`, `!=`, `<=`, `>=` false matches
+        if re.match(r"[A-Za-z_$\w]*\s*[=!<>]=\s*", code[m.start():]):
+            return None
+        var = re.fullmatch(r"\s*(\$?[A-Za-z_$][\w$]*)\s*;?\s*", rhs)
+        return (lhs, var.group(1)) if var else None
+    return None
+
+
 def find_tainted_vars(lines, lang):
-    """Return {var_name: source_description} for tainted variables."""
+    """Return {var_name: source_description} for tainted variables.
+
+    Source assignments are found first; plain copies of tainted variables
+    (u = src; w = u) are then propagated to a fixpoint.
+    """
     tainted = {}
     for line in lines:
         code = line.split("//")[0] if lang == "go" else line
@@ -316,7 +347,92 @@ def find_tainted_vars(lines, lang):
                     continue
                 tainted[lhs] = rhs.strip()[:60]
             break
+    changed = True
+    while changed:
+        changed = False
+        for line in lines:
+            code = line.split("//")[0] if lang == "go" else line
+            copy = _copy_assign(code, lang)
+            if copy and copy[1] in tainted and copy[0] not in tainted:
+                tainted[copy[0]] = tainted[copy[1]]
+                changed = True
     return tainted
+
+
+LOOP_HEAD_RE = re.compile(r"^\s*(for|while|foreach)\b")
+
+
+def _indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def _taint_step(tainted, origin, line, lang, clear=True):
+    """Apply one source line to a running taint map, in place.
+
+    A source assignment taints its target and records the line's indent in
+    `origin`. A plain reassignment to a value that uses no tainted variable
+    clears the name only when it sits at the same or an outer indent as the
+    source: a clean reassignment nested deeper (in an if/else or other
+    block) may not run, so the flow is kept. Anything else (e.g. a call that
+    still receives a tainted argument) leaves the map unchanged. With
+    clear=False only source assignments are applied.
+    """
+    code = line.split("//")[0] if lang == "go" else line
+    single = find_tainted_vars([line], lang)
+    if single:
+        tainted.update(single)
+        for name in single:
+            origin[name] = _indent(line)
+        return
+    copy = _copy_assign(code, lang)
+    if copy and copy[1] in tainted:
+        tainted[copy[0]] = tainted[copy[1]]
+        origin[copy[0]] = _indent(line)
+        return
+    if not clear:
+        return
+    for pat in ASSIGN_PATTERNS[lang]:
+        m = re.search(pat, code)
+        if not m or "{" in pat:
+            continue
+        lhs, rhs = m.group(1), m.group(2)
+        if re.match(r"[A-Za-z_$\w]*\s*[=!<>]=\s*", code[m.start():]):
+            continue
+        if (lhs in tainted and tainted_in_call(rhs, tainted) is None
+                and _indent(line) <= origin.get(lhs, 0)):
+            del tainted[lhs]
+            origin.pop(lhs, None)
+        break
+
+
+def _enclosing_loops(lines, idx):
+    """0-based indexes of the loop headers whose body contains lines[idx],
+    innermost first. Blocks are recognised by indentation."""
+    loops = []
+    floor = _indent(lines[idx])
+    for j in range(idx - 1, -1, -1):
+        if floor == 0:
+            break
+        if not lines[j].strip():
+            continue
+        ind = _indent(lines[j])
+        if ind < floor:
+            if LOOP_HEAD_RE.match(lines[j]):
+                loops.append(j)
+            floor = ind
+    return loops
+
+
+def _loop_end(lines, j):
+    """0-based index of the last non-blank line of the loop headed at j."""
+    head = _indent(lines[j])
+    end = j
+    for k in range(j + 1, len(lines)):
+        if lines[k].strip():
+            if _indent(lines[k]) <= head:
+                break
+            end = k
+    return end
 
 
 def _php_tainted_asof(lines, upto_line):
@@ -527,19 +643,50 @@ class Ctx:
         self.lines = lines
         self.tainted = find_tainted_vars(lines, lang)
         self.formatted = find_formatted_vars(lines, lang)
+        self._asof_line = 0      # lines replayed into _asof_state so far
+        self._asof_state = {}
+        self._asof_origin = {}
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None):
         return Finding(rule_id, severity, title, self.path, lineno,
                        snippet_of(self.lines, lineno), why, fix, taint)
 
-    def flow(self, args):
+    def taint_asof(self, lineno):
+        """Tainted variables as of a sink line (1-based, inclusive).
+
+        Assignments are replayed in file order, so a source below the sink
+        does not taint it. Rules scan lines in order, so the replay is
+        incremental; going backwards restarts it. Inside a for/while body
+        the next iteration also reaches the sink with whatever taint the
+        rest of the body leaves behind (loop back-edge), so that is added.
+        """
+        if lineno < self._asof_line:
+            self._asof_line = 0
+            self._asof_state = {}
+            self._asof_origin = {}
+        while self._asof_line < lineno:
+            _taint_step(self._asof_state, self._asof_origin,
+                        self.lines[self._asof_line], self.lang)
+            self._asof_line += 1
+        result = dict(self._asof_state)
+        idx = lineno - 1
+        for j in _enclosing_loops(self.lines, idx):
+            tail, tail_origin = {}, {}
+            for line in self.lines[idx + 1:_loop_end(self.lines, j) + 1]:
+                _taint_step(tail, tail_origin, line, self.lang)
+            result.update(tail)
+        return result
+
+    def flow(self, args, lineno=None):
         """Taint flow into call arguments.
 
         Returns (var_name_or_None, source_text_or_None). Detects variables
         assigned from tainted sources AND direct source usage such as
-        query($_GET['id']) (1-hop).
+        query($_GET['id']) (1-hop). With lineno, taint is evaluated as of
+        that sink line; without it, the file-wide view is used.
         """
-        return _flow_in(args, self.tainted, self.lang)
+        tainted = self.tainted if lineno is None else self.taint_asof(lineno)
+        return _flow_in(args, tainted, self.lang)
 
 
 def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
@@ -711,7 +858,7 @@ def _sqli_js(ctx):
         if args is None:
             continue
         first = _first_arg(args).strip()
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if ("${" in first
                 or re.search(r"['\"`]\s*\+\s*|\+\s*['\"`]", first)
                 or first in ctx.formatted):
@@ -735,7 +882,7 @@ def _sqli_py(ctx):
         if args is None:
             continue
         first = _first_arg(args).strip()
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         dynamic = (re.match(r"""f['"]""", first) is not None
                    or re.search(r"""['"]\s*%\s*(\(|\w)""", first) is not None
                    or ".format(" in first
@@ -765,7 +912,7 @@ def _sqli_go(ctx):
         if args is None:
             continue
         first = _first_arg(args).strip()
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if ("fmt.Sprintf" in first
                 or re.search(r'"\s*\+\s*|\+\s*"', first) is not None
                 or first in ctx.formatted):
@@ -789,7 +936,7 @@ def _sqli_php(ctx):
         if args is None:
             continue
         # mysqli_query($conn, $sql): the query may be the 2nd arg
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         formatted_hit = any(word_in(args, v) for v in ctx.formatted)
         if (re.search(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""", args)
                 or formatted_hit):
@@ -822,7 +969,7 @@ def rule_XSS001(ctx):
         rhs_code = re.sub(r"\s*//.*$", "", rhs)  # ignore trailing comment
         if is_string_literal(rhs_code.rstrip(" ;")):
             continue  # static HTML string: safe
-        taint_var, taint_src = ctx.flow(rhs)
+        taint_var, taint_src = ctx.flow(rhs, i)
         findings.append(ctx.hit(
             "XSS001", "high", "Dynamic HTML via innerHTML", i,
             "Assigning attacker-influenced strings to innerHTML executes "
@@ -841,7 +988,7 @@ def rule_XSS002(ctx):
         args = call_args(line, r"document\.write(?:ln)?")
         if args is None or is_string_literal(args):
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         out.append(ctx.hit(
             "XSS002", "medium", "Dynamic document.write()", i,
             "document.write with dynamic content is an XSS sink and also "
@@ -862,9 +1009,21 @@ def rule_XSS003(ctx):
 
 
 def rule_XSS004(ctx):
-    """PHP echo/print of superglobals without escaping."""
+    """PHP echo/print of superglobals without escaping.
+
+    Also covers the attacker-influenced $_SERVER keys (issue #94):
+    PHP_SELF and REQUEST_URI carry the request path, HTTP_REFERER and
+    HTTP_USER_AGENT are attacker-controlled headers, so echoing any of
+    them unescaped is reflected XSS — e.g. <form action="<?php echo
+    $_SERVER['PHP_SELF']; ?>">.
+    """
+    # $_SERVER keys an attacker can influence (issue #94).
+    server_keys = r"(PHP_SELF|REQUEST_URI|HTTP_REFERER|HTTP_USER_AGENT)"
+    server = r"\$_SERVER\[['\"]?" + server_keys + r"['\"]?\]"
     pats = {"php": [r"<\?=\s*\$_(GET|POST|REQUEST|COOKIE)\b",
-                    r"\b(echo|print)\s+[^;]*\$_(GET|POST|REQUEST|COOKIE)\b"]}
+                    r"\b(echo|print)\s+[^;]*\$_(GET|POST|REQUEST|COOKIE)\b",
+                    r"<\?=\s*" + server,
+                    r"\b(echo|print)\s*\(?\s*[^;]*" + server]}
     findings = []
     for i, line in enumerate(ctx.lines, 1):
         for pat in pats["php"]:
@@ -875,8 +1034,10 @@ def rule_XSS004(ctx):
                 break  # escaped: safe
             findings.append(ctx.hit(
                 "XSS004", "high", "Unescaped echo of user input (PHP)", i,
-                "Printing $_GET/$_POST directly reflects attacker input into "
-                "the page — reflected XSS.",
+                "Printing $_GET/$_POST — or the attacker-influenced "
+                "$_SERVER keys PHP_SELF, REQUEST_URI, HTTP_REFERER and "
+                "HTTP_USER_AGENT — directly reflects attacker input into "
+                "the page: reflected XSS.",
                 "Escape with htmlspecialchars($v, ENT_QUOTES, 'UTF-8')."))
             break
     return findings
@@ -920,7 +1081,7 @@ def rule_CMD001(ctx):
             if args is None:
                 continue
             first = _first_arg(args).strip()
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             shell_true = re.search(r"shell\s*:\s*true", args) is not None
             # the *command* (first arg) must be dynamic to be injectable;
             # execFile("ls") with a literal is safe
@@ -949,7 +1110,7 @@ def rule_CMD002(ctx):
             if "subprocess" in func and not re.search(
                     r"shell\s*=\s*True", args):
                 continue  # list-form subprocess without shell: safe
-            dyn, taint_var = _cmd_dynamic(args, ctx.tainted)
+            dyn, taint_var = _cmd_dynamic(args, ctx.taint_asof(i))
             if dyn:
                 out.append(ctx.hit(
                     "CMD002", "critical",
@@ -970,7 +1131,7 @@ def rule_CMD003(ctx):
         args = call_args(line, r"exec\.Command")
         if args is None:
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if re.search(r'"sh"\s*,\s*"-c"', args) and (
                 taint_var or re.search(r",\s*[a-zA-Z_]\w*\s*\)?\s*$", args)):
             out.append(ctx.hit(
@@ -1001,7 +1162,7 @@ def rule_CMD004(ctx):
         args = call_args(line, r"(?i)\b" + m.group(1))
         if args is None or is_string_literal(args):
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if "$" in args or taint_var:
             out.append(ctx.hit(
                 "CMD004", "critical",
@@ -1045,7 +1206,7 @@ def rule_PATH001(ctx):
                 args = rest if rest else None
             if args is None or is_string_literal(args):
                 continue
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var is not None or taint_src is not None
                        or re.search(r"\+\s*|\.\s*\$|\$\{", args)
                        is not None)
@@ -1081,7 +1242,7 @@ def rule_PATH002(ctx):
                 args = rest if rest else None
             if args is None or ".." not in args:
                 continue
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             if taint_var or taint_src or re.search(
                     r"\+\s*|\.\s*\$|\$\{", args):
                 out.append(ctx.hit(
@@ -1289,7 +1450,7 @@ def rule_EVAL001(ctx):
         args = call_args(line, r"(?<![\w.])eval")
         if args is None or is_string_literal(args):
             continue  # eval("1+1") — smelly but not exploitable
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if re.search(r"\$\w+|\+\s*['\"]|['\"]\s*\+|\$\{|%s|f['\"]", args) \
                 or taint_var or taint_src or re.search(r"[A-Za-z_$][\w$]*", args):
             out.append(ctx.hit(
@@ -1312,7 +1473,7 @@ def rule_EVAL002(ctx):
         args = call_args(line, r"\bnew\s+Function")
         if args is None or is_string_literal(args):
             continue
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         out.append(ctx.hit(
             "EVAL002", "high", "new Function() with dynamic input", i,
             "new Function() compiles strings to code — same arbitrary-code-"
@@ -1341,7 +1502,7 @@ def rule_EVAL002(ctx):
                     continue  # arrow / function expression: safe
                 if re.fullmatch(r"[A-Za-z_$][\w$]*", f):
                     continue  # plain function reference, e.g. setTimeout(tick, 10)
-                taint_var, taint_src = ctx.flow(first)
+                taint_var, taint_src = ctx.flow(first, i)
                 dynamic = (
                     taint_var is not None or taint_src is not None
                     or re.search(r"\+\s*['\"]|['\"]\s*\+|\$\{|%s", f) is not None
@@ -1370,8 +1531,10 @@ def rule_SSRF001(ctx):
     """Outbound request to a user-influenced URL."""
     sinks = {
         "js": [r"(?<![\w.])fetch\s*\(", r"axios\.(get|post|request)\s*\(",
-               r"request\s*\(\s*['\"]?https?"],
+               r"request\s*\(\s*['\"]?https?",
+               r"(?<![\w.])https?\.(get|request)\s*\("],
         "py": [r"requests\.(get|post|put|delete|request)\s*\(",
+               r"httpx\.(get|post|put|delete|request|stream)\s*\(",
                r"urllib\.request\.urlopen\s*\("],
         "go": [r"http\.Get\s*\(", r"http\.Post\s*\(",
                r"http\.NewRequest\s*\("],
@@ -1390,7 +1553,7 @@ def rule_SSRF001(ctx):
                 continue
             if is_string_literal(args):
                 continue  # fixed URL: safe
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var is not None or taint_src is not None
                        or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
                                    r"%\s*\(|f['\"]", args) is not None)
@@ -1418,10 +1581,131 @@ _SENSITIVE_PATH = re.compile(
     r"(?i)/(admin|administrator|private|internal|dashboard|manage|"
     r"management|settings|config|account)(/|$|\?)")
 
+# Middleware / handler names that look like authentication, shared by the
+# Go branch of AUTH001 (gin / chi / gorilla-mux).
+_AUTH_SHAPED = re.compile(
+    r"(?i)(auth|jwt|session|login|verifyToken|ensureAuth|checkAuth|"
+    r"requireAuth|isAuthenticated|passport)")
+
+# Route-registration methods: gin (GET/POST/...), chi (Get/Post/...),
+# gorilla/mux (HandleFunc/Handle).
+_GO_ROUTE_METHODS = (
+    "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS",
+    "Get", "Post", "Put", "Patch", "Delete", "Head", "Options",
+    "HandleFunc", "Handle")
+
+
+def _auth001_go(ctx):
+    """Go branch of AUTH001: gin / chi / gorilla-mux routes.
+
+    Two passes: first collect route groups (gin ``Group``, mux
+    ``PathPrefix(...).Subrouter()``) and any ``.Use(auth...)`` middleware
+    so a group defined after its routes still counts; then scan route
+    registrations, resolving each route's full path through its group or
+    enclosing chi ``Route`` block and flagging sensitive paths with no
+    auth-shaped middleware on the line, the group, or the block.
+    """
+    out = []
+    groups = {}      # var -> {"prefix": str, "auth": bool}
+    authed_vars = set()
+    for raw in ctx.lines:
+        # trailing // comments must not count: a fixture note like
+        # "// AUTH001" contains "auth" but is not middleware
+        line = raw.split("//")[0]
+        m = re.search(
+            r"(\w+)\s*:?=\s*(\w+)\.Group\(\s*\"([^\"]*)\"\s*(?:,\s*(.*?))?\)",
+            line)
+        if m:
+            recv = m.group(2)
+            prefix = groups.get(recv, {}).get("prefix", "") + m.group(3)
+            groups[m.group(1)] = {
+                "prefix": prefix,
+                "auth": bool(m.group(4)
+                             and _AUTH_SHAPED.search(m.group(4))),
+            }
+            continue
+        m = re.search(
+            r"(\w+)\s*:?=\s*(\w+)\.PathPrefix\(\s*\"([^\"]*)\"\s*\)"
+            r"\.Subrouter\(\)", line)
+        if m:
+            recv = m.group(2)
+            prefix = groups.get(recv, {}).get("prefix", "") + m.group(3)
+            groups[m.group(1)] = {"prefix": prefix, "auth": False}
+            continue
+        m = re.search(r"(\w+)\.Use\(\s*(.*)\)", line)
+        if m and _AUTH_SHAPED.search(m.group(2)):
+            if m.group(1) in groups:
+                groups[m.group(1)]["auth"] = True
+            else:
+                authed_vars.add(m.group(1))
+    methods = "|".join(_GO_ROUTE_METHODS)
+    depth = 0
+    blocks = []  # [prefix, auth, depth-after-opening-line]
+    for i, raw in enumerate(ctx.lines, 1):
+        line = raw.split("//")[0]
+        while blocks and blocks[-1][2] > depth:
+            blocks.pop()
+        # chi Route / Group closure: r.Route("/admin", func(r chi.Router) {
+        m = re.search(
+            r"(\w+)\.Route\(\s*\"([^\"]*)\"\s*,\s*func\s*\(\s*(\w+)", line)
+        if m:
+            recv = m.group(1)
+            prefix = groups.get(recv, {}).get("prefix", "") + m.group(2)
+            blocks.append([prefix, False, 0])
+        else:
+            m = re.search(r"(\w+)\.Group\(\s*func\s*\(\s*(\w+)", line)
+            if m:
+                recv = m.group(1)
+                blocks.append([groups.get(recv, {}).get("prefix", ""),
+                               False, 0])
+        # .Use(auth...) inside a block protects the whole block
+        m = re.search(r"(\w+)\.Use\(\s*(.*)\)", line)
+        if m and blocks and _AUTH_SHAPED.search(m.group(2)):
+            blocks[-1][1] = True
+        m = re.search(
+            r"(\w+)\.(" + methods + r")\s*\(\s*\"([^\"]*)\"", line)
+        if m:
+            recv, path = m.group(1), m.group(3)
+            full = path
+            if blocks:
+                full = blocks[-1][0] + path
+            elif recv in groups:
+                full = groups[recv]["prefix"] + path
+            if _SENSITIVE_PATH.search(full):
+                # auth may sit before the call (r.With(auth).Get(...)),
+                # after the path (..., AuthMiddleware(), h), on the
+                # group, or on the enclosing block — but never in the
+                # path string itself.
+                before, rest = line[:m.start()], line[m.end():]
+                if not (_AUTH_SHAPED.search(before)
+                        or _AUTH_SHAPED.search(rest)
+                        or recv in authed_vars
+                        or (recv in groups and groups[recv]["auth"])
+                        or (blocks and blocks[-1][1])):
+                    out.append(ctx.hit(
+                        "AUTH001", "medium",
+                        "Sensitive Go route without auth middleware?", i,
+                        "A Go route under /admin (or similar) shows no auth "
+                        "middleware in its handler chain or on its route "
+                        "group — it may be exposed to anonymous users. "
+                        "(Heuristic: verify manually.)",
+                        "Add authentication middleware (e.g. "
+                        "AuthMiddleware / RequireAuth) to the route or its "
+                        "group."))
+        # brace depth AFTER this line: a block stays open while the
+        # current depth is at least the depth its opening line reached
+        delta = line.count("{") - line.count("}")
+        depth += delta
+        if blocks and blocks[-1][2] == 0:
+            blocks[-1][2] = depth
+    return out
+
 
 def rule_AUTH001(ctx):
     """Sensitive route without visible auth middleware (heuristic)."""
     out = []
+    if ctx.lang == "go":
+        return _auth001_go(ctx)
     for i, line in enumerate(ctx.lines, 1):
         # Express-style: app.get('/admin/...', handler) or with middleware
         m = re.search(
@@ -1582,7 +1866,7 @@ def rule_PROTO001(ctx):
             hit = True
         # Object.assign into a fresh object with request data flowing in
         args = call_args(line, r"Object\.assign")
-        if args is not None and ctx.flow(args) != (None, None):
+        if args is not None and ctx.flow(args, i) != (None, None):
             hit = True
         # direct __proto__ writes
         if re.search(r"\.__proto__\b|\[\s*['\"]__proto__['\"]\s*\]", line):
@@ -1731,7 +2015,7 @@ def rule_NOSQL001(ctx):
         if not m:
             continue
         args = line[m.start():]
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         if taint_var or taint_src or "$where" in args:
             out.append(ctx.hit(
                 "NOSQL001", "high", "NoSQL injection (query from input)",
@@ -1825,7 +2109,7 @@ def rule_REDIR001(ctx):
             if is_string_literal(_first_arg(
                     args[args.find("(") + 1:]) if "(" in args else args):
                 continue  # fixed target: safe
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var or taint_src
                        or re.search(r"\+\s*['\"\$]|['\"]\s*\+\s*\$|\$\{"
                                     r"|%\s*\(|f['\"]|\.\s*\$", args))
@@ -2142,6 +2426,60 @@ def rule_REDOS001(ctx):
 
 
 # ---------------------------------------------------------------------------
+# REDOS002 — RegExp built from user input (pattern injection / ReDoS)
+# ---------------------------------------------------------------------------
+
+# Recognisable regex-escaping helpers: wrapping the user input in one of
+# these is the safe idiom and stays silent (issue #92).
+_ESCAPE_REGEXP_HELPERS = re.compile(
+    r"(?:escapeRegExp|escapeRegex|escapeRegexp|escapeStringRegexp|"
+    r"escapeRegExpString|RegExp\.escape)\s*\(")
+
+
+def rule_REDOS002(ctx):
+    """new RegExp() constructed from user input (JS/TS)."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        m = re.search(r"\bnew\s+RegExp\s*\(", line)
+        if not m:
+            continue
+        args = call_args(line, r"\bnew\s+RegExp")
+        if args is None:
+            continue
+        first = _first_arg(args)
+        if first is None:
+            continue
+        f = first.strip()
+        if not f:
+            continue
+        # A literal pattern is always clean — but is_string_literal() is
+        # fooled by concatenation ('"a" + x + "b"' starts and ends with a
+        # quote) and by template literals, so use the strict check and
+        # reject interpolation explicitly.
+        if is_single_string_literal(f) and "${" not in f:
+            continue
+        if _ESCAPE_REGEXP_HELPERS.search(f):
+            continue  # escapeRegExp-wrapped: the safe idiom
+        taint_var, taint_src = ctx.flow(f)
+        dynamic = (
+            taint_var is not None or taint_src is not None
+            or re.search(r"\+\s*['\"`]|['\"`]\s*\+|\$\{", f) is not None
+        )
+        if not dynamic:
+            continue
+        out.append(ctx.hit(
+            "REDOS002", "high", "RegExp built from user input", i,
+            "Building a regular expression out of request data hands the "
+            "attacker control of a program that runs against server-side "
+            "strings: a crafted pattern can cause catastrophic backtracking "
+            "(ReDoS) or match far more than intended.",
+            "Validate the input against an allowlist, or escape it with an "
+            "escapeRegExp helper before passing it to new RegExp().",
+            taint=_taint_note(taint_var, taint_src, "new RegExp()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # JWT002 — JWT 'none' algorithm / weak secret accepted
 # ---------------------------------------------------------------------------
 
@@ -2334,7 +2672,7 @@ def rule_LDAP001(ctx):
         args = call_args(line, sink) or region
         if is_string_literal(_first_arg(args)):
             continue  # static filter: safe
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         dynamic = (taint_var or taint_src
                    or re.search(r"\$\{|['\"]\s*\+|\+\s*['\"]|%\s*\(|"
                                 r"f['\"]|\.\s*\$", args))
@@ -2358,7 +2696,8 @@ def rule_LDAP001(ctx):
 
 _HDR_MARKERS = re.compile(
     r"(?i)(helmet|Content-Security-Policy|X-Frame-Options|"
-    r"X-Content-Type-Options|Strict-Transport-Security|talisman)")
+    r"X-Content-Type-Options|Strict-Transport-Security|talisman|"
+    r"(?<![A-Za-z0-9_])secure\.New\s*\()")
 
 
 def rule_HDR001(ctx):
@@ -2399,6 +2738,39 @@ def rule_HDR001(ctx):
                     "X-Frame-Options, X-Content-Type-Options and HSTS — "
                     "or use flask-talisman."))
                 break
+    elif ctx.lang == "go":
+        if not re.search(r"ListenAndServe(TLS)?\s*\(|ServeTLS\s*\(|http\.Server\s*\{|"
+                         r"http\.HandleFunc\s*\(|(?:http|mux)\.Handle\s*\(|"
+                         r"mux\.NewRouter\s*\(|http\.NewServeMux\s*\(", text):
+            return out
+        # Report once, at the server setup line (ListenAndServe /
+        # http.Server); fall back to the first handler registration.
+        setup_re = re.compile(r"ListenAndServe(TLS)?\s*\(|ServeTLS\s*\(|http\.Server\s*\{")
+        reg_re = re.compile(r"http\.HandleFunc\s*\(|(?:http|mux)\.Handle\s*\(|"
+                            r"mux\.NewRouter\s*\(|http\.NewServeMux\s*\(")
+        target = None
+        for i, line in enumerate(ctx.lines, 1):
+            if setup_re.search(line):
+                target = i
+                break
+        if target is None:
+            for i, line in enumerate(ctx.lines, 1):
+                if reg_re.search(line):
+                    target = i
+                    break
+        if target is not None:
+            out.append(ctx.hit(
+                "HDR001", "medium",
+                "No security headers configured (Go net/http)", target,
+                "No Content-Security-Policy / X-Frame-Options / "
+                "X-Content-Type-Options / HSTS headers (or a headers "
+                "middleware) anywhere in the file — the Go service "
+                "misses the baseline browser protections against "
+                "clickjacking and MIME sniffing. Go sets none of "
+                "these by default. (Heuristic.)",
+                "Wrap handlers in middleware setting CSP, "
+                "X-Frame-Options, X-Content-Type-Options and HSTS — "
+                "or use github.com/unrolled/secure."))
     return out
 
 
@@ -2406,7 +2778,7 @@ def rule_HDR001(ctx):
 # SSTI — server-side template injection
 # ---------------------------------------------------------------------------
 
-def _dynamic_arg(ctx, args):
+def _dynamic_arg(ctx, args, lineno=None):
     """True when the FIRST call argument is not a plain literal: tainted,
     concatenated, interpolated or a bare variable/expression. (Only the
     first argument is judged — later arguments are usually data.)"""
@@ -2415,7 +2787,7 @@ def _dynamic_arg(ctx, args):
     first = _first_arg(args).strip()
     if is_string_literal(first):
         return False
-    taint_var, taint_src = ctx.flow(first)
+    taint_var, taint_src = ctx.flow(first, lineno)
     if taint_var or taint_src:
         return True
     return bool(re.search(r"\+\s*['\"]|['\"]\s*\+|\$\{|%\s*\(|\.\s*\$",
@@ -2457,7 +2829,7 @@ def rule_SSTI001(ctx):
                              r"\s*\.\s*Parse\s*\("
                              r"|\.New\s*\([^)]*\)\s*\.Parse\s*\(", line):
                 continue
-            if _dynamic_arg(ctx, call_args(line, r"\.Parse")):
+            if _dynamic_arg(ctx, call_args(line, r"\.Parse"), i):
                 out.append(ctx.hit(
                     "SSTI001", "high",
                     "Server-side template injection (input parsed as "
@@ -2468,7 +2840,7 @@ def rule_SSTI001(ctx):
     for i, line in enumerate(ctx.lines, 1):
         for pat in sinks:
             args = call_args(line, pat)
-            if args is not None and _dynamic_arg(ctx, args):
+            if args is not None and _dynamic_arg(ctx, args, i):
                 out.append(ctx.hit(
                     "SSTI001", "high",
                     "Server-side template injection (input used as "
@@ -2703,7 +3075,7 @@ def rule_CRLF001(ctx):
             continue
         if is_string_literal(args.strip().rstrip(";")):
             continue  # static value (e.g. a fixed CSP header): safe
-        taint_var, taint_src = ctx.flow(args)
+        taint_var, taint_src = ctx.flow(args, i)
         dynamic = (taint_var or taint_src
                    or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
                                 r"%\s*\(|\bf['\"]", args))
@@ -2797,13 +3169,13 @@ def rule_REDIR002(ctx):
                                r"\b", line):
             rhs = m.group(1).strip().rstrip(";")
             if not is_string_literal(rhs):
-                taint_var, taint_src = ctx.flow(rhs)
+                taint_var, taint_src = ctx.flow(rhs, i)
                 hit = bool(taint_var or taint_src
                            or re.search(r"\+|\$\{|`", rhs))
         if not hit:
             for pat in (r"location\.assign", r"location\.replace"):
                 args = call_args(line, pat)
-                if args is not None and _dynamic_arg(ctx, args):
+                if args is not None and _dynamic_arg(ctx, args, i):
                     hit = True
                     break
         if hit:
@@ -2865,7 +3237,7 @@ def rule_XSS005(ctx):
                 continue
             if is_single_string_literal(args):
                 continue  # static HTML string: safe
-            taint_var, taint_src = ctx.flow(args)
+            taint_var, taint_src = ctx.flow(args, i)
             out.append(ctx.hit(
                 "XSS005", "high",
                 "Dynamic content via template.HTML (escaping bypass)", i,
@@ -2933,7 +3305,7 @@ def rule_DESER002(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 63 rules
+# Rule registry — 64 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -2968,7 +3340,7 @@ RULES = [
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
     ("EVAL002", ("js",), rule_EVAL002),
     ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
-    ("AUTH001", ("js", "py"), rule_AUTH001),
+    ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php"), rule_JWT001),
     ("TLS001", ("js", "py", "php"), rule_TLS001),
@@ -2983,12 +3355,13 @@ RULES = [
     ("CSRF001", ("js", "py"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
+    ("REDOS002", ("js",), rule_REDOS002),
     ("JWT002", ("js", "py", "php"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
     ("CRY005", ("js", "py", "php"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
     ("LDAP001", ("js", "py", "php"), rule_LDAP001),
-    ("HDR001", ("js", "py"), rule_HDR001),
+    ("HDR001", ("js", "py", "go"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
@@ -3132,7 +3505,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 63 rules, fired or not) stays fast. Returns {} when the file
+    all 64 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
@@ -3265,9 +3638,105 @@ def _suppressed(line, rule_id):
 # Config file (.loophole.json)
 # ---------------------------------------------------------------------------
 
+# Custom rule ids: uppercase, start with a letter (e.g. ACME001).
+_CUSTOM_ID_RE = re.compile(r"[A-Z][A-Z0-9_]+$")
+
+
+def _load_custom_rules(data, path):
+    """Validate the `custom_rules` array from a config dict (issue #25).
+
+    Returns a list of rule dicts {id, severity, languages, pattern
+    (compiled), title, why, fix}. An invalid entry warns on stderr and
+    is skipped — a broken custom rule must never kill a scan.
+    """
+    raw = data.get("custom_rules")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        print(f"loophole: warning: config {path}: ignoring invalid "
+              f"custom_rules {raw!r} (expected a list)", file=sys.stderr)
+        return []
+    known = {r for r, _, _ in RULES}
+    langs = sorted(set(LANG_BY_EXT.values()))
+    rules = []
+    seen = set()
+    for i, entry in enumerate(raw):
+        if not isinstance(entry, dict):
+            print(f"loophole: warning: config {path}: ignoring invalid "
+                  f"custom rule #{i} {entry!r} (expected an object)",
+                  file=sys.stderr)
+            continue
+        rid = entry.get("id")
+        if not isinstance(rid, str) or not _CUSTOM_ID_RE.match(
+                rid.strip().upper()):
+            print(f"loophole: warning: config {path}: ignoring custom "
+                  f"rule #{i}: invalid id {rid!r} (use uppercase "
+                  f"letters/digits, e.g. ACME001)", file=sys.stderr)
+            continue
+        rid = rid.strip().upper()
+        label = f"custom rule {rid}"
+        if rid in known:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: id collides with a built-in rule",
+                  file=sys.stderr)
+            continue
+        if rid in seen:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: duplicate id", file=sys.stderr)
+            continue
+        severity = entry.get("severity", "medium")
+        if not isinstance(severity, str) \
+                or severity.strip().lower() not in SEV_ORDER:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: invalid severity {severity!r} (choose "
+                  f"from critical, high, medium)", file=sys.stderr)
+            continue
+        severity = severity.strip().lower()
+        entry_langs = entry.get("languages")
+        if entry_langs is None:
+            entry_langs = langs
+        elif not isinstance(entry_langs, list) or not entry_langs \
+                or any(not isinstance(x, str)
+                       or x.strip().lower() not in langs
+                       for x in entry_langs):
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: invalid languages {entry_langs!r} "
+                  f"(choose from {', '.join(langs)})", file=sys.stderr)
+            continue
+        else:
+            entry_langs = [x.strip().lower() for x in entry_langs]
+        pattern = entry.get("pattern")
+        if not isinstance(pattern, str) or not pattern:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: missing or invalid 'pattern'",
+                  file=sys.stderr)
+            continue
+        try:
+            compiled = re.compile(pattern)
+        except re.error as exc:
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: invalid regex {pattern!r}: {exc}",
+                  file=sys.stderr)
+            continue
+        title = entry.get("title", rid)
+        why = entry.get("why", "")
+        fix = entry.get("fix", "")
+        if not isinstance(title, str) or not isinstance(why, str) \
+                or not isinstance(fix, str):
+            print(f"loophole: warning: config {path}: ignoring "
+                  f"{label}: 'title', 'why' and 'fix' must be strings",
+                  file=sys.stderr)
+            continue
+        seen.add(rid)
+        rules.append({"id": rid, "severity": severity,
+                      "languages": entry_langs, "pattern": compiled,
+                      "title": title, "why": why, "fix": fix})
+    return rules
+
+
 def load_config(explicit_path, root):
     """Load scan config: {"exclude": [...], "disable": [rule ids],
-    "severity": {rule id: level}}.
+    "severity": {rule id: level}, "custom_rules": [...]}.
 
     --config wins; otherwise a .loophole.json in the scanned root (or
     the scanned file's directory) is picked up automatically. A broken
@@ -3293,7 +3762,8 @@ def load_config(explicit_path, root):
         print(f"loophole: warning: config {path} is not a JSON object",
               file=sys.stderr)
         return {}
-    cfg = {"exclude": [], "disable": set(), "severity": {}}
+    cfg = {"exclude": [], "disable": set(), "severity": {},
+           "custom_rules": []}
     if "exclude" in data and not isinstance(data["exclude"], list):
         print(f"loophole: warning: config {path}: ignoring invalid "
               f"exclude {data['exclude']!r} (expected a list)",
@@ -3325,6 +3795,7 @@ def load_config(explicit_path, root):
                       f"invalid severity {level!r} for rule "
                       f"{rule} (choose from critical, high, "
                       f"medium)", file=sys.stderr)
+    cfg["custom_rules"] = _load_custom_rules(data, path)
     return cfg
 
 
@@ -3477,6 +3948,9 @@ def skip_reason(path, max_size_kb=None):
     return None
 
 
+_rule_errors = []  # (rule_id, path) for every rule that raised this run
+
+
 def scan_file(path, config=None, max_size_kb=None):
     """Scan one file. Returns a list of Findings.
 
@@ -3502,9 +3976,24 @@ def scan_file(path, config=None, max_size_kb=None):
         if lang in langs and rule_id not in disabled:
             try:
                 findings.extend(func(ctx))
-            except Exception:
-                # a broken rule must never kill a scan
+            except Exception as exc:
+                # a broken rule must never kill a scan; the failure is
+                # counted in the JSON summary and, with LOOPHOLE_DEBUG
+                # set, reported on stderr (issue #103)
+                _rule_errors.append((rule_id, path))
+                if os.environ.get("LOOPHOLE_DEBUG"):
+                    print(f"loophole: rule {rule_id} raised "
+                          f"{type(exc).__name__}: {exc} on {path}",
+                          file=sys.stderr)
                 continue
+    # user-defined custom rules from .loophole.json (issue #25):
+    # one regex hit per line, exactly like a built-in regex rule, and
+    # honoring `disable` plus the severity overrides below.
+    for rule in (config.get("custom_rules", ()) if config else ()):
+        if lang in rule["languages"] and rule["id"] not in disabled:
+            findings.extend(regex_rule(
+                ctx, rule["id"], rule["severity"], rule["title"],
+                {lang: [rule["pattern"]]}, rule["why"], rule["fix"]))
     # config severity overrides (before sorting / suppression)
     for f in findings:
         if f.rule_id in overrides:
@@ -3661,6 +4150,121 @@ def _dedupe_findings(findings):
     return deduped
 
 
+def _scan_roots(plan, excludes, cache_path=None, stats=None,
+                max_size_kb=None):
+    """Scan several roots; returns (findings, ignored_count).
+
+    plan is a list of (root, config, ignore_patterns) — one entry per
+    scan root, so each root keeps its own .loophole.json and
+    .loopholeignore. --exclude and each config's 'exclude' combine
+    with the ignore patterns, as in scan_path.
+
+    Binary files and files larger than max_size_kb kilobytes (see
+    skip_reason(); default 1024, 0 disables the cap) are skipped
+    before any cache lookup and counted in stats["skipped"], under
+    their own counter so the count stays distinguishable from the
+    .loopholeignore tally in stats["ignored"].
+
+    A file reachable through two roots is scanned under each root's
+    own config and ignore policy, so the result is the union of the
+    separate runs regardless of root order; findings are deduplicated
+    afterwards, so a shared file is still reported once. When two
+    roots share the same effective config, the file is scanned once:
+    the later root reuses the earlier root's results. Within one
+    root every spelling is scanned, so a file and a symlink to it are
+    both reported, exactly as a single-path scan did before.
+
+    The --cache is loaded once and saved once, so entries from every
+    root survive. A single-root scan fingerprints the config object
+    itself, exactly as before, so an existing warm cache stays valid.
+    A multi-root scan fingerprints the ordered (root, config) pairs,
+    so moving a file between roots — same config sequence, different
+    owner — invalidates the cache instead of restoring findings
+    produced under the old owner. Each cache entry also records the
+    effective config it was produced under, and an entry is only
+    reused while that config still applies to the file. stats, when
+    given, gains stats["cached"] and stats["scanned"] (totals across
+    roots) and stats["ignored"] sums the ignored-file tallies of all
+    roots.
+    """
+    findings = []
+    if stats is None:
+        stats = {"ignored": 0}
+    stats.setdefault("ignored", 0)
+    stats.setdefault("skipped", 0)
+    cache = {}
+    config_hash = None
+    cache_abs = os.path.abspath(cache_path) if cache_path else None
+    if cache_path:
+        if len(plan) == 1:
+            # The config object itself, as before: an existing warm
+            # single-path cache stays valid after the upgrade.
+            config_hash = _config_fingerprint(plan[0][1])
+        else:
+            # Root identity rides along with each config, so a change
+            # of root ownership invalidates the cache instead of
+            # restoring findings produced under the old owner.
+            config_hash = _config_fingerprint(
+                [[os.path.abspath(root), cfg]
+                 for root, cfg, _pats in plan])
+        cache = load_cache(cache_path, config_hash)
+    kept = {}  # entries for files seen on this run only (prunes deletions)
+    # resolved path -> config fingerprints it was scanned under by
+    # earlier roots; a later root with the same config reuses those
+    # results, a later root with another config scans it again.
+    seen_cfg = {}
+    cached = 0
+    scanned = 0
+    for root, config, ignore_patterns in plan:
+        eff = _config_fingerprint(config)
+        root_excludes = list(excludes or [])
+        if config:
+            root_excludes += config.get("exclude", [])
+        root_seen = set()  # resolved paths scanned under this root
+        for path in sorted(iter_source_files(root, root_excludes,
+                                             ignore_patterns, stats)):
+            if cache_abs and os.path.abspath(path) == cache_abs:
+                continue  # never scan the cache file itself
+            if skip_reason(path, max_size_kb):
+                # Checked before the cache lookup so a skipped file is
+                # never hashed, cached, or counted as scanned.
+                stats["skipped"] += 1
+                continue
+            resolved = os.path.realpath(path)
+            if eff in seen_cfg.get(resolved, ()):
+                # Already scanned under an earlier root with the same
+                # effective config: the findings would be identical.
+                continue
+            root_seen.add(resolved)
+            scanned += 1
+            key = _file_cache_key(path) if cache_path else None
+            entry = cache.get(path) if key is not None else None
+            if (isinstance(entry, dict) and entry.get("key") == key
+                    and entry.get("cfg", eff) == eff
+                    and isinstance(entry.get("findings"), list)):
+                restored = [_finding_from_dict(d)
+                            for d in entry["findings"]]
+                if all(f is not None for f in restored):
+                    findings.extend(restored)
+                    kept[path] = entry
+                    cached += 1
+                    continue
+            fresh = scan_file(path, config, max_size_kb)
+            findings.extend(fresh)
+            if cache_path and key is not None:
+                kept[path] = {"key": key, "cfg": eff,
+                              "findings": [f.to_dict() for f in fresh]}
+        for resolved in root_seen:
+            seen_cfg.setdefault(resolved, set()).add(eff)
+    if cache_path:
+        save_cache(cache_path, kept, config_hash)
+    stats["cached"] = cached
+    stats["scanned"] = scanned
+    findings = _dedupe_findings(findings)
+    findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
+    return findings, stats["ignored"]
+
+
 def scan_path(root, excludes, config=None, ignore_patterns=None,
               cache_path=None, stats=None, max_size_kb=None):
     """Scan root; returns (findings, ignored_count). --exclude and
@@ -3680,56 +4284,8 @@ def scan_path(root, excludes, config=None, ignore_patterns=None,
     given, gains stats["cached"], the number of files served from the
     cache. Without --cache, behaviour is unchanged.
     """
-    findings = []
-    excludes = list(excludes or [])
-    if config:
-        excludes += config.get("exclude", [])
-    if stats is None:
-        stats = {"ignored": 0}
-    stats.setdefault("ignored", 0)
-    stats.setdefault("skipped", 0)
-    cache = {}
-    config_hash = None
-    cache_abs = os.path.abspath(cache_path) if cache_path else None
-    if cache_path:
-        config_hash = _config_fingerprint(config)
-        cache = load_cache(cache_path, config_hash)
-    kept = {}  # entries for files seen on this run only (prunes deletions)
-    cached = 0
-    scanned = 0
-    for path in sorted(iter_source_files(root, excludes, ignore_patterns,
-                                         stats)):
-        if cache_abs and os.path.abspath(path) == cache_abs:
-            continue  # never scan the cache file itself
-        if skip_reason(path, max_size_kb):
-            # Checked before the cache lookup so a skipped file is
-            # never hashed, cached, or counted as scanned.
-            stats["skipped"] += 1
-            continue
-        scanned += 1
-        key = _file_cache_key(path) if cache_path else None
-        entry = cache.get(path) if key is not None else None
-        if (isinstance(entry, dict) and entry.get("key") == key
-                and isinstance(entry.get("findings"), list)):
-            restored = [_finding_from_dict(d)
-                        for d in entry["findings"]]
-            if all(f is not None for f in restored):
-                findings.extend(restored)
-                kept[path] = entry
-                cached += 1
-                continue
-        fresh = scan_file(path, config, max_size_kb)
-        findings.extend(fresh)
-        if cache_path and key is not None:
-            kept[path] = {"key": key,
-                          "findings": [f.to_dict() for f in fresh]}
-    if cache_path:
-        save_cache(cache_path, kept, config_hash)
-    stats["cached"] = cached
-    stats["scanned"] = scanned
-    findings = _dedupe_findings(findings)
-    findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
-    return findings, stats["ignored"]
+    return _scan_roots([(root, config, ignore_patterns)], excludes,
+                       cache_path, stats, max_size_kb=max_size_kb)
 
 
 # ---------------------------------------------------------------------------
@@ -3834,7 +4390,8 @@ def print_annotations(findings, min_sev="medium"):
 # Output: JSON / SARIF
 # ---------------------------------------------------------------------------
 
-def write_json(findings, out_path, ignored=0, cached=0, skipped=0):
+def write_json(findings, out_path, ignored=0, cached=0, skipped=0,
+               rule_errors=0):
     data = {
         "tool": "loophole",
         "version": VERSION,
@@ -3847,6 +4404,7 @@ def write_json(findings, out_path, ignored=0, cached=0, skipped=0):
     data["summary"]["ignored"] = ignored
     data["summary"]["cached"] = cached
     data["summary"]["skipped"] = skipped
+    data["summary"]["rule_errors"] = rule_errors
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     return out_path
@@ -3855,7 +4413,7 @@ def write_json(findings, out_path, ignored=0, cached=0, skipped=0):
 _SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning"}
 
 
-def write_sarif(findings, out_path):
+def write_sarif(findings, out_path, custom_rules=None):
     """SARIF 2.1.0 report.
 
     The `rules` array carries full metadata for EVERY rule in RULES —
@@ -3866,7 +4424,8 @@ def write_sarif(findings, out_path):
     own literals via _load_all_rule_meta(). Multi-variant rules (e.g.
     DESER001, XSS005) use their first variant for the rule card; each
     individual result still carries its own variant's title and fix
-    in its message text.
+    in its message text. Custom rules from .loophole.json (issue #25)
+    get a rule card too, marked with "custom": true.
     """
     meta = _load_all_rule_meta()
     rules = []
@@ -3887,6 +4446,19 @@ def write_sarif(findings, out_path):
             # bare stub (with its doc link) rather than dropping it.
             entry["name"] = rid
             entry["shortDescription"] = {"text": rid}
+        rules.append(entry)
+    for rule in custom_rules or []:
+        entry = {"id": rule["id"], "helpUri": rule_help_uri(rule["id"]),
+                 "name": rule["title"],
+                 "shortDescription": {"text": rule["title"]},
+                 "defaultConfiguration": {
+                     "level": _SARIF_LEVEL[rule["severity"]]},
+                 "properties": {"severity": rule["severity"],
+                                "custom": True}}
+        if rule["why"]:
+            entry["fullDescription"] = {"text": rule["why"]}
+        if rule["fix"]:
+            entry["help"] = {"text": rule["fix"]}
         rules.append(entry)
     level = _SARIF_LEVEL
     results = [{
@@ -4088,18 +4660,61 @@ def write_gitlab(findings, out_path):
 # Baseline: known findings you accept today, so CI only fails on NEW ones
 # ---------------------------------------------------------------------------
 
-def _baseline_key(f):
+_BASELINE_FORMAT = 2
+
+
+def _baseline_path(path, root=None):
+    """Normalize a finding path for baseline storage and comparison.
+
+    With a scan root, return a root-relative path. A single-file root is
+    normalized against its containing directory so its filename is kept.
+    Without a root, normalize the supplied spelling; callers can still use
+    that baseline with the same path spelling, while passing root enables
+    portable root-relative matching.
+    """
+    if root is None:
+        rel = os.path.normpath(path)
+    else:
+        abs_path = os.path.abspath(path)
+        abs_root = os.path.abspath(root)
+        if os.path.isfile(abs_root):
+            abs_root = os.path.dirname(abs_root)
+        try:
+            rel = os.path.relpath(abs_path, abs_root)
+        except ValueError:  # paths on different drives (Windows)
+            rel = path
+    return rel.replace(os.sep, "/")
+
+def _baseline_root(roots):
+    """Return a stable common root for a one- or multi-path scan."""
+    roots = [os.path.abspath(root) for root in roots]
+    try:
+        return os.path.commonpath(roots)
+    except ValueError:  # roots on different drives (Windows)
+        raise ValueError("a baseline cannot span scan roots on different "
+                         "drives")
+
+
+def _baseline_key(f, root=None):
     # snippet (not just line) so a finding survives small line shifts
-    return (f.rule_id, f.path, f.snippet)
+    path = _baseline_path(f.path, root)
+    return (f.rule_id, path, f.snippet)
 
 
-def write_baseline(findings, out_path):
+def write_baseline(findings, out_path, root=None):
+    """Write a baseline, using root-relative keys when root is provided.
+
+    A rootless call normalizes each finding's existing path spelling; the
+    scanner also checks that normalized path for compatibility.
+    """
     data = {
         "tool": "loophole",
         "version": VERSION,
+        "format": _BASELINE_FORMAT,
         "entries": [
-            {"rule_id": f.rule_id, "path": f.path, "line": f.line,
-             "snippet": f.snippet}
+            {"rule_id": f.rule_id, "path": f.path,
+             "normalized_path": _baseline_path(f.path, root),
+             "line": f.line, "snippet": f.snippet}
             for f in findings
         ],
     }
@@ -4109,10 +4724,24 @@ def write_baseline(findings, out_path):
 
 
 def load_baseline(path):
-    """Return the set of (rule_id, path, snippet) keys in a baseline."""
+    """Return the set of (rule_id, path, snippet) keys in a baseline.
+
+    Format 2 entries prefer normalized_path. Root-aware entries are
+    relative to the scan root; rootless entries retain a normalized form of
+    the original finding path. Older baselines lack the format marker and
+    are rejected because their paths are not comparable safely."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
-    return {(e["rule_id"], e["path"], e["snippet"])
+    baseline_format = data.get("format", 1)
+    if baseline_format == 1:
+        raise ValueError("baseline format 1 uses legacy paths; regenerate "
+                         "it with --write-baseline")
+    if baseline_format != _BASELINE_FORMAT:
+        raise ValueError("unsupported baseline format %r (this version "
+                         "supports format %d)" %
+                         (baseline_format, _BASELINE_FORMAT))
+    return {(e["rule_id"], e.get("normalized_path", e["path"]),
+             e["snippet"])
             for e in data.get("entries", [])}
 
 
@@ -4199,10 +4828,10 @@ def build_parser():
         description="Loophole v%s — static security scanner for "
                     "JS/TS, Python, Go and PHP." % VERSION)
     sub = p.add_subparsers(dest="command", required=True)
-    s = sub.add_parser("scan", help="scan a file or directory")
-    s.add_argument("path", nargs="?",
-                   help="file or directory to scan (not needed with "
-                        "--rules or --explain)")
+    s = sub.add_parser("scan", help="scan files or directories")
+    s.add_argument("paths", nargs="*", metavar="path",
+                   help="one or more files or directories to scan "
+                        "(not needed with --rules or --explain)")
     s.add_argument("--json", dest="json_out", metavar="FILE",
                    help="write findings as JSON")
     s.add_argument("--sarif", dest="sarif_out", metavar="FILE",
@@ -4258,44 +4887,62 @@ def build_parser():
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    # each CLI run counts its own rule exceptions (issue #103)
+    _rule_errors.clear()
 
     if args.command == "scan" and args.explain:
         return explain_rule(args.explain)
 
     if args.command == "scan" and args.rules:
+        rules_config = load_config(args.config,
+                                   args.paths[0] if args.paths else ".")
         for rid, langs, _fn in RULES:
             print(f"{rid:10} {','.join(langs)}")
+        for rule in rules_config.get("custom_rules", []):
+            print(f"{rule['id']:10} {','.join(rule['languages'])} "
+                  f"(custom)")
         print(f"\n{len(RULES)} rules total.")
         return 0
 
-    if args.path is None:
+    if not args.paths:
         parser.error("the following arguments are required: path")
 
-    if not os.path.exists(args.path):
-        print(f"loophole: no such file or directory: {args.path}",
-              file=sys.stderr)
+    missing = [p for p in args.paths if not os.path.exists(p)]
+    if missing:
+        for p in missing:
+            print(f"loophole: no such file or directory: {p}",
+                  file=sys.stderr)
         return 2
 
     use_color = not args.no_color and sys.stdout.isatty()
     color = Color(use_color)
 
     excludes = [e.strip() for e in args.exclude.split(",") if e.strip()]
-    config = load_config(args.config, args.path)
-    ignore_patterns = load_ignore_patterns(args.path)
+    # Each root keeps its own .loophole.json / .loopholeignore; an
+    # explicit --config wins for every root.
+    plan = [(root, load_config(args.config, root),
+             load_ignore_patterns(root)) for root in args.paths]
     stats = {}
-    findings, ignored = scan_path(args.path, excludes, config,
-                                  ignore_patterns,
-                                  cache_path=args.cache, stats=stats,
-                                  max_size_kb=args.max_size)
+    findings, ignored = _scan_roots(plan, excludes,
+                                    cache_path=args.cache, stats=stats,
+                                    max_size_kb=args.max_size)
     cached = stats.get("cached", 0)
     skipped = stats.get("skipped", 0)
 
     if stats.get("scanned", 0) == 0:
-        print(f"loophole: warning: scanned 0 files under {args.path} "
+        print(f"loophole: warning: scanned 0 files under "
+              f"{', '.join(args.paths)} "
               f"(nothing scannable found)", file=sys.stderr)
 
     if args.write_baseline:
-        write_baseline(findings, args.write_baseline)
+        try:
+            scan_roots = getattr(args, "paths", None) or [args.path]
+            baseline_root = _baseline_root(scan_roots)
+        except ValueError as exc:
+            print(f"loophole: cannot write baseline: {exc}",
+                  file=sys.stderr)
+            return 2
+        write_baseline(findings, args.write_baseline, baseline_root)
         print(f"Baseline written: {args.write_baseline} "
               f"({len(findings)} findings recorded)")
         return 0
@@ -4306,8 +4953,16 @@ def main(argv=None):
             print(f"loophole: cannot read baseline {args.baseline}: "
                   f"{exc}", file=sys.stderr)
             return 2
+        try:
+            scan_roots = getattr(args, "paths", None) or [args.path]
+            baseline_root = _baseline_root(scan_roots)
+        except ValueError as exc:
+            print(f"loophole: cannot read baseline: {exc}",
+                  file=sys.stderr)
+            return 2
         findings = [f for f in findings
-                    if _baseline_key(f) not in known]
+                    if (_baseline_key(f, baseline_root) not in known and
+                        _baseline_key(f) not in known)]
 
     if args.format == "annotations" or args.annotations:
         print_annotations(findings, args.severity)
@@ -4323,10 +4978,19 @@ def main(argv=None):
 
     if args.json_out:
         write_json(findings, args.json_out, ignored, cached=cached,
-                   skipped=skipped)
+                   skipped=skipped, rule_errors=len(_rule_errors))
         print(f"JSON report: {args.json_out}")
     if args.sarif_out:
-        write_sarif(findings, args.sarif_out)
+        # Custom rules come from every root's config; dedupe by id so
+        # a rule defined under two roots gets one SARIF card.
+        custom_rules = []
+        seen_custom = set()
+        for _root, _cfg, _ign in plan:
+            for rule in _cfg.get("custom_rules", []):
+                if rule.get("id") not in seen_custom:
+                    seen_custom.add(rule.get("id"))
+                    custom_rules.append(rule)
+        write_sarif(findings, args.sarif_out, custom_rules)
         print(f"SARIF report: {args.sarif_out}")
     if args.html_out:
         write_html(findings, args.html_out)

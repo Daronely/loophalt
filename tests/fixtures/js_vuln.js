@@ -4,6 +4,7 @@ const { exec } = require('child_process');
 const jwt = require('jsonwebtoken');
 
 const API_KEY = "sk-live-9f2k4m7q8w3e5r6t7y2u9i4o6p1"; // SEC001
+const password = "s3cr3t-p@ssw0rd-2024"; // SEC002
 const app = express();
 
 app.get('/search', (req, res) => {
@@ -112,6 +113,10 @@ const tlsOpts = { minVersion: 'TLSv1.1' }; // TLS002
 const crypto2 = require('crypto');
 const ecbCipher = crypto2.createCipheriv('aes-256-ecb', key, null); // CRY005
 
+function hashPassword(password) {
+  return crypto2.createHash('md5').update(password).digest('hex'); // CRY001 password hash
+}
+
 const ldapClient = require('ldapjs').createClient({ url: 'ldap://dc' });
 app.post('/directory', (req, res) => {
   ldapClient.search('dc=example,dc=com', { filter: `(uid=${req.body.user})` }, () => {}); // LDAP001
@@ -121,4 +126,11 @@ app.get('/timer', (req, res) => {
   setTimeout(req.query.code, 100); // EVAL002 (tainted)
   setTimeout("run(" + x + ")", 10); // EVAL002 (dynamic)
   res.send('ok');
+});
+
+app.get('/find', (req, res) => {
+  const re = new RegExp(req.query.q); // REDOS002 (tainted)
+  const re2 = new RegExp('^' + req.query.q + '$'); // REDOS002 (concatenated)
+  const re3 = new RegExp(`^${req.query.q}$`); // REDOS002 (interpolated)
+  res.send(String(re.test('x') || re2.test('y') || re3.test('z')));
 });

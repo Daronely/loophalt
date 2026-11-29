@@ -8,8 +8,10 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"html/template"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"os"
@@ -118,3 +120,36 @@ func uploadDocSafe(w http.ResponseWriter, r *http.Request) {
 	io.Copy(out, file)
 }
 
+// --- AUTH001-safe: Go routes protected by auth middleware ---
+func goAuthRoutesClean(r *gin.Engine, mux *mux.Router) {
+	admin := r.Group("/admin", AuthMiddleware())
+	admin.GET("/users", listUsers) // AUTH001-safe: group carries auth
+	r.GET("/admin/users", AuthMiddleware(), listUsers) // AUTH001-safe: inline middleware
+	r.GET("/public/info", infoHandler) // AUTH001-safe: not a sensitive path
+	secure := mux.PathPrefix("/admin").Subrouter()
+	secure.Use(AuthMiddleware)
+	secure.HandleFunc("/panel", panelHandler) // AUTH001-safe: subrouter has auth
+	r.Route("/settings", func(r chi.Router) {
+		r.Use(AuthMiddleware)
+		r.Get("/profile", getProfile) // AUTH001-safe: block has auth middleware
+	})
+}
+
+
+// --- HDR001-safe: baseline headers set in middleware, then served ---
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func serveSecure() {
+	http.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "ok")
+	})
+	log.Fatal(http.ListenAndServe(":8080", securityHeaders(http.DefaultServeMux)))
+}

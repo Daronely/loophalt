@@ -18,6 +18,9 @@ import (
 
 var db *sql.DB
 
+const apiKey = "sk-live-9f2k4m7q8w3e5r6t7y2u9i4o6p1" // SEC001
+const password = "s3cr3t-p@ssw0rd-2024" // SEC002
+
 func getUser(name string) {
 	q := fmt.Sprintf("SELECT * FROM users WHERE name = '%s'", name) // SQLI003
 	db.Query(q)
@@ -84,3 +87,19 @@ func uploadDoc(w http.ResponseWriter, r *http.Request) {
 	io.Copy(dst, file)
 }
 
+// --- AUTH001: Go routes without auth middleware ---
+func goAuthRoutes(r *gin.Engine, mux *mux.Router) {
+	r.GET("/admin/users", listUsers) // AUTH001: gin route, no middleware
+	mux.HandleFunc("/internal/metrics", metricsHandler) // AUTH001: mux, no auth
+	r.Route("/admin", func(r chi.Router) {
+		r.Get("/users", listUsers) // AUTH001: chi route, no auth in block
+	})
+}
+
+
+// --- HDR001: HTTP server with handlers but no security headers ---
+func main() {
+	http.HandleFunc("/user", handle)
+	http.HandleFunc("/bio", renderBio)
+	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set
+}

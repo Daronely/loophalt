@@ -234,27 +234,28 @@ def validate_sarif(sarif, testcase):
 # rule -> fixtures that must trigger it (subset assertion: each listed rule
 # must appear at least once in the fixture's findings)
 EXPECTED = {
-    "js_vuln.js": {"SEC001", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003",
+    "js_vuln.js": {"SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003",
                    "CMD001", "EVAL001", "EVAL002", "JWT001", "CORS001", "TLS001",
                    "ERR001", "RAND001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
-                   "REDOS001", "LOG001", "ZIP001", "TLS002", "CRY005",
+                   "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
                    "LDAP001", "CSRF001", "HDR001", "DESER001"},
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
-    "py_vuln.py": {"SEC002", "SQLI002", "CMD002", "SSRF001", "TLS001",
+    "py_vuln.py": {"SEC001", "SEC002", "SQLI002", "CMD002", "SSRF001", "TLS001",
                    "PATH001", "EVAL001", "RAND002", "CRY001", "CRY002",
                    "AUTH001", "DBG001",
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
                    "CSRF001", "UPL001", "REDOS001", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001"},
     "mktemp_vuln.py": {"PATH003"},
-    "go_vuln.go": {"SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
-                   "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005",
-                   "UPL001"},
-    "php_vuln.php": {"SEC001", "SQLI004", "XSS004", "CMD004", "EVAL001",
-                     "CRY001", "SSRF001", "TLS001", "PATH001",
+    "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
+                   "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
+                   "HDR001", "UPL001"},
+    "go_bare_listen.go": {"HDR001", "SEC002"},
+    "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001",
+                     "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002"},
@@ -312,8 +313,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 63, "SARIF should list all 63 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 63,
+        self.assertEqual(len(rules), 64, "SARIF should list all 64 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 64,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -347,11 +348,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 35)
+        self.assertEqual(len(lines), 37)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 25)
-        self.assertEqual(len(warnings), 10)
+        self.assertEqual(len(errors), 26)
+        self.assertEqual(len(warnings), 11)
         for line in lines:
             self.assertRegex(
                 line,
@@ -384,7 +385,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 25)
+        self.assertEqual(len(lines), 26)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_annotations_flag_alias(self):
@@ -486,13 +487,13 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 63 rules with full
+        """A clean scan (0 results) still lists all 64 rules with full
         descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 63)
+        self.assertEqual(len(rules), 64)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -533,7 +534,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("63 rules total", proc.stdout)
+        self.assertIn("64 rules total", proc.stdout)
 
     def test_explain_every_rule(self):
         """--explain works for every ID from --rules: non-empty
@@ -543,8 +544,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 63,
-                         "--rules should list 63 rule IDs")
+        self.assertEqual(len(ids), 64,
+                         "--rules should list 64 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -869,6 +870,101 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_taint_is_position_aware(self):
+        """Taint is evaluated as of the sink line (issue #70): a sink above
+        the tainted assignment, or after a reassignment to a literal, is
+        not a taint-based SSRF001 finding. A sink after the source is."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "import requests\n"
+            "def before(request):\n"
+            "    r = requests.get(u)\n"
+            "    u = request.args.get('u')\n"
+            "    return r\n"
+            "def cleared(request):\n"
+            "    u = request.args.get('u')\n"
+            "    u = 'https://example.com/'\n"
+            "    requests.get(u)\n"
+            "def after(request):\n"
+            "    u = request.args.get('u')\n"
+            "    requests.get(u)\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            flagged = sorted(f.line for f in loophole.scan_file(path)
+                             if f.rule_id == "SSRF001")
+            self.assertEqual(flagged, [12])
+        finally:
+            os.unlink(path)
+
+    def test_taint_respects_branches_and_loops(self):
+        """Control flow: a clean reassignment inside a branch does not clear
+        taint for later sinks, and a sink in a loop sees taint assigned
+        later in the same loop body (next iteration)."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "import requests\n"
+            "def branch(request, c):\n"
+            "    u = request.args.get('u')\n"
+            "    if c:\n"
+            "        u = 'https://example.com/'\n"
+            "    requests.get(u)\n"
+            "def loop(request, items):\n"
+            "    for _ in items:\n"
+            "        requests.get(u)\n"
+            "        u = request.args.get('u')\n"
+            "def loop_cleared(request, items):\n"
+            "    for _ in items:\n"
+            "        requests.get(w)\n"
+            "        w = request.args.get('w')\n"
+            "        w = 'https://example.com/'\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            flagged = sorted(f.line for f in loophole.scan_file(path)
+                             if f.rule_id == "SSRF001")
+            self.assertEqual(flagged, [6, 9])
+        finally:
+            os.unlink(path)
+
+    def test_taint_propagates_through_plain_copies(self):
+        """Taint follows plain variable copies (u -> w -> sink), but not
+        through a call that may sanitise (w = sanitize(u))."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "import requests\n"
+            "def chain(request):\n"
+            "    u = request.args.get('u')\n"
+            "    w = u\n"
+            "    requests.get(w)\n"
+            "def sanitised(request):\n"
+            "    u = request.args.get('u')\n"
+            "    s = sanitize(u)\n"
+            "    requests.get(s)\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = [f for f in loophole.scan_file(path)
+                        if f.rule_id == "SSRF001"]
+            self.assertEqual(sorted(f.line for f in findings), [5],
+                             "copy chain must flag line 5 only")
+            self.assertIn("request.args.get", findings[0].taint,
+                          "taint note should name the original source")
+        finally:
+            os.unlink(path)
+
     def test_ignore_suppression(self):
         """loophole:ignore (space and = forms, plus bare) silences rules."""
         sys.path.insert(0, ROOT)
@@ -924,6 +1020,112 @@ class TestFixtures(unittest.TestCase):
                 "config severity override did not apply")
             self.assertEqual(code, 0,
                              "only-medium findings should exit 0")
+
+    def test_custom_rules(self):
+        """Issue #25: a `custom_rules` entry in .loophole.json fires on
+        its pattern, flows through JSON, SARIF and --rules, honors
+        `disable`, and stays silent on the safe counterpart."""
+        cfg = {"custom_rules": [{
+            "id": "ACME001", "severity": "high",
+            "languages": ["py", "js"],
+            "pattern": r"acme_(exec|eval)\s*\(",
+            "title": "Banned acme exec helper",
+            "why": "acme_exec runs its argument as code.",
+            "fix": "Use the safe acme.run() helper instead."}]}
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(os.path.join(FIX, "custom_rule_vuln.py"),
+                        os.path.join(d, "app.py"))
+            shutil.copy(os.path.join(FIX, "custom_rule_clean.py"),
+                        os.path.join(d, "clean.py"))
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump(cfg, fh)
+            code, findings = scan(d)
+            acme = [f for f in findings if f["rule_id"] == "ACME001"]
+            self.assertEqual(len(acme), 1,
+                             f"ACME001 should fire once: {findings}")
+            self.assertEqual(acme[0]["severity"], "high")
+            self.assertEqual(acme[0]["title"],
+                             "Banned acme exec helper")
+            self.assertTrue(acme[0]["path"].endswith("app.py"))
+            self.assertEqual(code, 1,
+                             "a high custom finding should exit 1")
+            # --rules lists it, marked as custom
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "--rules", d],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            self.assertIn("ACME001", proc.stdout)
+            self.assertIn("(custom)", proc.stdout)
+            # SARIF carries the custom rule card and the result
+            _, sarif = scan_sarif(d)
+            driver = sarif["runs"][0]["tool"]["driver"]
+            card = [r for r in driver["rules"] if r["id"] == "ACME001"]
+            self.assertEqual(len(card), 1,
+                             "SARIF should carry one ACME001 rule card")
+            self.assertTrue(card[0]["properties"]["custom"])
+            self.assertEqual(
+                [r["ruleId"] for r in sarif["runs"][0]["results"]],
+                ["ACME001"])
+            # `disable` silences a custom rule like a built-in one
+            cfg["disable"] = ["ACME001"]
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump(cfg, fh)
+            code, findings = scan(d)
+            self.assertNotIn("ACME001", rule_ids(findings),
+                             "config disable did not apply to ACME001")
+            self.assertEqual(code, 0)
+
+    def test_custom_rules_malformed(self):
+        """Issue #25: a malformed custom_rules entry warns on stderr
+        and is skipped — the scan continues, the valid rule still
+        fires, and no traceback is printed."""
+        cfg = {"custom_rules": [
+            {"id": "ACME001", "severity": "high", "languages": ["py"],
+             "pattern": r"acme_exec\s*\(",
+             "title": "Banned acme exec helper",
+             "why": "Runs its argument as code.",
+             "fix": "Use acme.run()."},
+            {"id": "ACME001", "severity": "high", "languages": ["py"],
+             "pattern": r"acme_exec\s*\(", "title": "dup",
+             "why": "x", "fix": "x"},
+            {"id": "bad-lower", "severity": "high",
+             "languages": ["py"], "pattern": "x",
+             "title": "x", "why": "x", "fix": "x"},
+            {"id": "BADPAT", "severity": "high", "languages": ["py"],
+             "pattern": "(", "title": "x", "why": "x", "fix": "x"},
+            {"id": "SEC001", "severity": "high", "languages": ["py"],
+             "pattern": "x", "title": "x", "why": "x", "fix": "x"},
+            {"id": "BADSEV", "severity": "extreme",
+             "languages": ["py"], "pattern": "x",
+             "title": "x", "why": "x", "fix": "x"},
+            {"id": "BADLANG", "severity": "high",
+             "languages": ["ruby"], "pattern": "x",
+             "title": "x", "why": "x", "fix": "x"},
+            "not an object",
+        ]}
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(os.path.join(FIX, "custom_rule_vuln.py"),
+                        os.path.join(d, "app.py"))
+            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                json.dump(cfg, fh)
+            proc, data = run_scan_full(d)
+            self.assertIsNotNone(
+                data, "malformed custom rules stopped the JSON report")
+            self.assertNotIn("Traceback", proc.stderr,
+                             "malformed custom rules crashed the scan")
+            self.assertIn("warning", proc.stderr,
+                          "malformed custom rules did not warn")
+            for needle in ("duplicate id", "bad-lower", "BADPAT",
+                           "SEC001", "BADSEV", "BADLANG",
+                           "expected an object"):
+                self.assertIn(needle, proc.stderr,
+                              f"warning did not name {needle!r}")
+            self.assertIn("ACME001", rule_ids(data["findings"]),
+                          "the valid custom rule stopped firing")
+            self.assertEqual(
+                len([f for f in data["findings"]
+                     if f["rule_id"] == "ACME001"]), 1,
+                "the duplicate ACME001 entry fired a second finding")
 
     def test_loopholeignore(self):
         """A .loopholeignore in the scanned root skips matching files
@@ -1091,8 +1293,87 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(findings, [],
                              "baseline did not suppress known findings")
             self.assertEqual(code, 0)
+
+            sys.path.insert(0, ROOT)
+            import loophole
+            direct_findings = loophole.scan_file(target)
+            loophole.write_baseline(direct_findings, base)
+            code, findings = scan(target, "--baseline", base)
+            self.assertEqual(findings, [],
+                             "rootless baseline did not match its original "
+                             "path spelling")
+            self.assertEqual(code, 0)
         finally:
             os.unlink(base)
+
+    def test_baseline_path_spellings(self):
+        """Issue #69: equivalent root spellings suppress known findings,
+        while a finding added after baseline creation remains visible."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        temp_root = tempfile.TemporaryDirectory(dir=ROOT)
+        proj = os.path.join(temp_root.name, "proj")
+        os.mkdir(proj)
+        with open(os.path.join(proj, "known.py"), "w") as fh:
+            fh.write(vuln)
+        abs_root = os.path.abspath(proj)
+        rel_root = os.path.relpath(proj, ROOT)
+        with tempfile.NamedTemporaryFile(suffix=".json",
+                                         delete=False) as tmp:
+            base = tmp.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", abs_root,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            with open(base) as fh:
+                data = json.load(fh)
+            self.assertTrue(data["entries"],
+                            "baseline file has no entries")
+            self.assertTrue(data["entries"][0]["path"].endswith(
+                os.path.join("proj", "known.py")))
+            self.assertEqual(data["entries"][0]["normalized_path"],
+                             "known.py")
+            with open(os.path.join(proj, "new.py"), "w") as fh:
+                fh.write(vuln)
+            code, findings = scan(os.path.join(".", rel_root),
+                                  "--baseline", base)
+            self.assertEqual(len(findings), 1,
+                             "baseline must suppress only known findings")
+            self.assertTrue(findings[0]["path"].endswith("new.py"),
+                            "finding added after baseline was not retained")
+            self.assertEqual(code, 1)
+        finally:
+            os.unlink(base)
+            temp_root.cleanup()
+
+    def test_baseline_single_file_root(self):
+        """A scan root that is a single file keeps its filename in the
+        baseline key, so a baseline from a.py must not hide the same
+        finding in b.py."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as d:
+            a = os.path.join(d, "a.py")
+            b = os.path.join(d, "b.py")
+            for p in (a, b):
+                with open(p, "w") as fh:
+                    fh.write(vuln)
+            base = os.path.join(d, "base.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", a,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            with open(base) as fh:
+                data = json.load(fh)
+            self.assertTrue(all(entry["normalized_path"] == "a.py"
+                                for entry in data["entries"]))
+            _, findings = scan(a, "--baseline", base)
+            self.assertEqual(findings, [],
+                             "baseline did not suppress its own file")
+            _, findings = scan(b, "--baseline", base)
+            self.assertEqual(len(findings), 1,
+                             "baseline from a.py hid a finding in b.py")
 
     def test_config_parser_edge_cases(self):
         """Issue #51: a broken .loophole.json warns on stderr and is
@@ -1315,6 +1596,17 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(findings, [],
                              "extra baseline keys broke suppression")
             self.assertEqual(code, 0)
+
+            data["format"] = 3
+            with open(base, "w") as fh:
+                json.dump(data, fh)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("unsupported baseline format 3", proc.stderr)
+            self.assertNotIn("older loophole", proc.stderr)
         finally:
             os.unlink(base)
 
@@ -1517,9 +1809,9 @@ class TestPrecommit(unittest.TestCase):
                          "hook should pass on py_clean.py:\n" + proc.stdout)
 
     def test_hook_scans_each_staged_file(self):
-        """Several staged files in one invocation: the hook scans each
-        one instead of failing with an argparse error (the scanner takes
-        a single path)."""
+        """Several staged files in one invocation: the hook scans them
+        all in a single scan (issue #47) instead of failing with an
+        argparse error."""
         proc = self._run_hook(os.path.join(FIX, "py_clean.py"),
                               os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(proc.returncode, 1,
@@ -1529,6 +1821,26 @@ class TestPrecommit(unittest.TestCase):
         self.assertEqual(proc.returncode, 0,
                          "hook should pass when every file is clean:\n"
                          + proc.stdout)
+
+    def test_hook_scans_flag_like_filename(self):
+        """A staged file literally named like an option (e.g. --rules)
+        must not make the hook skip the whole staged scan: the hook
+        passes staged names after `--`, so the scanner treats them as
+        paths instead of flags."""
+        with tempfile.TemporaryDirectory() as d:
+            flaglike = os.path.join(d, "--rules")
+            with open(flaglike, "w") as fh:
+                fh.write("x = 1\n")
+            vuln = os.path.join(d, "vuln.py")
+            with open(vuln, "w") as fh:
+                fh.write('API_KEY = "sk-live-abcdef1234567890"\n')
+            proc = subprocess.run(
+                [self.ENTRY, "--rules", "vuln.py"],
+                capture_output=True, text=True, cwd=d)
+            self.assertEqual(proc.returncode, 1,
+                             "the hook must scan the staged files even "
+                             "when one name looks like an option:\n"
+                             + proc.stdout + proc.stderr)
 
 
 class TestCache(unittest.TestCase):
@@ -1629,6 +1941,282 @@ class TestCache(unittest.TestCase):
                              "baseline must hide cached findings too")
             self.assertEqual(data["summary"]["cached"], 2)
 
+    def test_single_root_cache_keeps_old_format(self):
+        """A cache written before the multi-path change (entries with
+        no per-entry config tag) must still serve a single-root scan:
+        single-path invocations behave byte-identically to today, and
+        a warm cache must not be lost on upgrade."""
+        with tempfile.TemporaryDirectory() as d:
+            self._tree(d)
+            cache = os.path.join(d, "cache.json")
+            code1, data1 = scan_json(d, "--cache", cache)
+            self.assertEqual(data1["summary"]["cached"], 0)
+            # Rewrite the cache the way the previous version wrote
+            # it: same config fingerprint (the config object), but
+            # entries carry no per-entry config tag.
+            sys.path.insert(0, ROOT)
+            import loophole
+            with open(cache) as fh:
+                stored = json.load(fh)
+            self.assertEqual(stored["config"],
+                             loophole._config_fingerprint({}),
+                             "a single-root cache must fingerprint the "
+                             "config object, as before")
+            for entry in stored["entries"].values():
+                entry.pop("cfg", None)
+            with open(cache, "w") as fh:
+                json.dump(stored, fh)
+            code2, data2 = scan_json(d, "--cache", cache)
+            self.assertEqual(data2["summary"]["cached"], 2,
+                             "an old-format cache must still serve a "
+                             "single-root scan")
+            self.assertEqual(data1["findings"], data2["findings"])
+            self.assertEqual(code1, code2)
+
+
+def scan_many(paths, *extra):
+    """Run the scanner over several paths, return (exit_code, report)."""
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+        out = tmp.name
+    try:
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan"] + list(paths) +
+            ["--json", out, "--no-color"] + list(extra),
+            capture_output=True, text=True, cwd=ROOT)
+        with open(out) as fh:
+            return proc.returncode, json.load(fh)
+    finally:
+        os.unlink(out)
+
+
+class TestMultipleScanPaths(unittest.TestCase):
+    """One invocation may scan several paths (issue #47): findings are
+    the union of the separate runs, overlapping paths never duplicate,
+    each root keeps its own config / ignore file, and ignored tallies
+    sum across roots."""
+
+    VULN_A = 'API_KEY = "sk-live-abcdef1234567890"\n'
+    VULN_B = 'DB_PASSWORD = "hunter2hunter2"\n'
+
+    def _tree(self, base):
+        a = os.path.join(base, "a")
+        b = os.path.join(base, "b")
+        os.mkdir(a)
+        os.mkdir(b)
+        with open(os.path.join(a, "vuln.py"), "w") as fh:
+            fh.write(self.VULN_A)
+        with open(os.path.join(a, "clean.py"), "w") as fh:
+            fh.write("x = 1\n")
+        with open(os.path.join(b, "vuln.py"), "w") as fh:
+            fh.write(self.VULN_B)
+        return a, b
+
+    def test_two_directories_union_matches_separate_runs(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            code_a, data_a = scan_json(a)
+            code_b, data_b = scan_json(b)
+            code_both, data_both = scan_many([a, b])
+            self.assertEqual(
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data_a["findings"] + data_b["findings"])),
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data_both["findings"])),
+                "two roots together must yield exactly the union of "
+                "the separate runs")
+            self.assertEqual(code_both, max(code_a, code_b),
+                             "exit code must match the worst separate run")
+
+    def test_overlapping_paths_report_no_duplicates(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            sub = os.path.join(a, "sub")
+            os.mkdir(sub)
+            with open(os.path.join(sub, "deep.py"), "w") as fh:
+                fh.write(self.VULN_A)
+            _, data_a = scan_json(a)
+            _, data_base = scan_json(base)
+            for roots, expected in (
+                    ([a, a], data_a),
+                    ([a, sub], data_a),
+                    ([a, os.path.join(a, "sub", "deep.py")], data_a),
+                    ([a, base], data_base)):
+                code, data = scan_many(roots)
+                self.assertEqual(
+                    data["findings"], expected["findings"],
+                    f"overlapping roots {roots} duplicated or lost "
+                    "findings")
+                self.assertEqual(code, 1)
+
+    def test_mixed_file_and_directory(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            lone = os.path.join(b, "vuln.py")
+            _, data_a = scan_json(a)
+            _, data_lone = scan_json(lone)
+            code, data = scan_many([lone, a])
+            self.assertEqual(
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data["findings"])),
+                sorted(map(lambda f: json.dumps(f, sort_keys=True),
+                           data_a["findings"] + data_lone["findings"])),
+                "a lone file plus a directory must yield the union "
+                "of the two separate runs")
+            self.assertEqual(code, 1)
+
+    def test_per_root_config_and_ignore(self):
+        """Each root uses its own .loophole.json / .loopholeignore;
+        ignored tallies sum across roots."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            # root a: disable SEC001 and ignore one vuln copy.
+            with open(os.path.join(a, "skip.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(a, ".loophole.json"), "w") as fh:
+                json.dump({"disable": ["SEC001"]}, fh)
+            with open(os.path.join(a, ".loopholeignore"), "w") as fh:
+                fh.write("skip.py\n")
+            # root b: ignore vuln.py only; nothing disabled.
+            with open(os.path.join(b, "other.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(b, ".loopholeignore"), "w") as fh:
+                fh.write("vuln.py\n")
+            code, data = scan_many([a, b])
+            self.assertEqual(
+                [(f["rule_id"], os.path.basename(f["path"]))
+                 for f in data["findings"]],
+                [("SEC001", "other.py")],
+                "root a's disable must silence only root a, and each "
+                "root's ignore file must apply to that root alone")
+            self.assertEqual(data["summary"]["ignored"], 2,
+                             "ignored tallies must sum across roots "
+                             "(skip.py + vuln.py)")
+            self.assertEqual(code, 1)
+            # ...while a scan of b alone still fires SEC001: b must
+            # not inherit a's config.
+            _, data_b = scan_json(b)
+            self.assertTrue(any(f["rule_id"] == "SEC001"
+                                for f in data_b["findings"]),
+                            "root b must not inherit root a's config")
+
+    def test_missing_second_path_exits_2_and_names_it(self):
+        with tempfile.TemporaryDirectory() as base:
+            a, _b = self._tree(base)
+            missing = os.path.join(base, "no-such-dir")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", a, missing,
+                 "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 2,
+                             "a missing path among several must exit 2")
+            self.assertIn("no-such-dir", proc.stderr)
+            self.assertNotIn("No loopholes found", proc.stdout)
+
+    def test_cache_spans_roots(self):
+        """--cache stays warm across roots: a second multi-root run
+        serves every unchanged file from the cache."""
+        with tempfile.TemporaryDirectory() as base:
+            a, b = self._tree(base)
+            cache = os.path.join(base, "cache.json")
+            code1, data1 = scan_many([a, b], "--cache", cache)
+            self.assertEqual(data1["summary"]["cached"], 0,
+                             "cold multi-root cache should serve nothing")
+            code2, data2 = scan_many([a, b], "--cache", cache)
+            self.assertEqual(data2["summary"]["cached"], 3,
+                             "warm multi-root cache should serve all "
+                             "three files")
+            self.assertEqual(data1["findings"], data2["findings"])
+            self.assertEqual(code1, code2)
+
+    def test_shared_file_uses_each_root_config(self):
+        """A file reachable through two roots is scanned under each
+        root's config: the result is the union of the separate runs
+        in either root order, so a finding hidden by one root's
+        config is still reported by the other."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            shared = os.path.join(base, "shared")
+            os.mkdir(shared)
+            with open(os.path.join(shared, "vuln.py"), "w") as fh:
+                fh.write(vuln)
+            # Root a disables SEC001; root b (the shared dir) has no
+            # config, so it must still fire SEC001 for the shared
+            # file.
+            with open(os.path.join(base, ".loophole.json"), "w") as fh:
+                json.dump({"disable": ["SEC001"]}, fh)
+            for roots in ([base, shared], [shared, base]):
+                code, data = scan_many(roots)
+                self.assertEqual(code, 1)
+                self.assertTrue(
+                    any(f["rule_id"] == "SEC001"
+                        and f["path"].endswith(
+                            os.path.join("shared", "vuln.py"))
+                        for f in data["findings"]),
+                    f"SEC001 must fire for the shared file under "
+                    f"roots {roots}: root order must not hide it")
+
+    def test_symlink_spellings_both_scanned(self):
+        """Within one root, a file and a symlink to it are both
+        reported: a single-path scan listed both spellings before
+        multi-path, so dropping one would change single-path output."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            target = os.path.join(base, "vuln.py")
+            with open(target, "w") as fh:
+                fh.write(vuln)
+            link = os.path.join(base, "link.py")
+            try:
+                os.symlink(target, link)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not supported here")
+            code, data = scan_json(base)
+            self.assertEqual(code, 1)
+            hit = {os.path.basename(f["path"])
+                   for f in data["findings"] if f["rule_id"] == "SEC001"}
+            self.assertEqual(hit, {"vuln.py", "link.py"},
+                             "both spellings of the symlinked file "
+                             "must be reported")
+
+    def test_cache_invalidates_when_root_ownership_changes(self):
+        """Moving a file between roots must not restore findings from
+        the old owner: two root plans with the same config sequence
+        but different root identities must not share a cache."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as base:
+            p = os.path.join(base, "p")
+            pa = os.path.join(p, "a")
+            pc = os.path.join(p, "c")
+            os.makedirs(pa)
+            os.makedirs(pc)
+            with open(os.path.join(pa, "vuln.py"), "w") as fh:
+                fh.write(vuln)
+            with open(os.path.join(pc, "clean.py"), "w") as fh:
+                fh.write("x = 1\n")
+            # Identical configs disabling SEC001 for a and c; p
+            # itself has no config, so it must fire SEC001 for
+            # p/a/vuln.py.
+            for d in (pa, pc):
+                with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                    json.dump({"disable": ["SEC001"]}, fh)
+            cache = os.path.join(base, "cache.json")
+            code1, data1 = scan_many([pa, p], "--cache", cache)
+            self.assertEqual(code1, 1,
+                             "root p must fire SEC001 for p/a/vuln.py")
+            self.assertTrue(any(f["rule_id"] == "SEC001"
+                                for f in data1["findings"]))
+            # Same config sequence, different owner: the second plan
+            # must not restore the first plan's cache entries.
+            code2, data2 = scan_many([pc, p], "--cache", cache)
+            self.assertEqual(code2, 1,
+                             "the second plan must still fire SEC001")
+            self.assertTrue(any(f["rule_id"] == "SEC001"
+                                and f["path"].endswith(
+                                    os.path.join("a", "vuln.py"))
+                                for f in data2["findings"]),
+                            "stale cache entries from the old owner "
+                            "must not hide the finding")
+
 
 class TestShellCompletions(unittest.TestCase):
     """Shell completions stay in sync with the CLI (issue #52).
@@ -1672,6 +2260,17 @@ class TestShellCompletions(unittest.TestCase):
                 self.assertIn(
                     choice, text,
                     f"{name} does not offer --severity choice {choice}")
+
+    def test_zsh_completion_covers_every_scan_path(self):
+        """The zsh completion must offer file/directory completion for
+        every scan path, not just the first one: `scan` takes several
+        paths (issue #47)."""
+        text = self._completion_text("completions/_loophole")
+        self.assertIn("*:scan target:_files", text,
+                      "zsh completion must complete every scan path")
+        self.assertNotIn("1:scan target:_files", text,
+                         "zsh completion must not limit file "
+                         "completion to the first scan path")
 
     def test_bash_completion_syntax(self):
         proc = subprocess.run(
@@ -1767,6 +2366,141 @@ class TestScanTargetValidation(unittest.TestCase):
             self.assertNotIn("scanned 0", proc.stderr)
         finally:
             shutil.rmtree(d)
+
+
+class TestSSRFHttpClients(unittest.TestCase):
+    """SSRF001 must cover httpx (Python) and https/http.get (Node)."""
+
+    PY_SAMPLE = (
+        "import httpx\n"
+        "from flask import request\n"
+        "\n"
+        "@app.route('/tainted')\n"
+        "def tainted():\n"
+        "    url = request.args.get('url')\n"
+        "    return httpx.get(url).text\n"  # loophole: skip=SSRF001
+        "\n"
+        "@app.route('/literal')\n"
+        "def literal():\n"
+        "    return httpx.get('https://example.com/status').text\n"
+    )
+
+    JS_SAMPLE = (
+        "const https = require('https');\n"
+        "const http = require('http');\n"
+        "app.get('/tainted', (req, res) => {\n"
+        "  const target = req.query.url;\n"
+        "  https.get(target, (r) => r.pipe(res));\n"
+        "  http.get(target, (r) => r.pipe(res));\n"
+        "});\n"
+        "app.get('/literal', (req, res) => {\n"
+        "  https.get('https://example.com/status', (r) => r.pipe(res));\n"
+        "  http.get('http://example.com/status', (r) => r.pipe(res));\n"
+        "});\n"
+    )
+
+    def _ssrf_lines(self, sample, suffix):
+        d = tempfile.mkdtemp()
+        try:
+            path = os.path.join(d, "sample" + suffix)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(sample)
+            _, findings = scan(path)
+            return sorted(f["line"] for f in findings
+                          if f["rule_id"] == "SSRF001")
+        finally:
+            shutil.rmtree(d)
+
+    def test_httpx_and_node_http_get_flagged_only_when_dynamic(self):
+        py_lines = self._ssrf_lines(self.PY_SAMPLE, ".py")
+        js_lines = self._ssrf_lines(self.JS_SAMPLE, ".js")
+        self.assertEqual(py_lines, [7],
+                         f"httpx.get(tainted) must fire on line 7 only, "
+                         f"got lines {py_lines}")
+        self.assertEqual(js_lines, [5, 6],
+                         f"https/http.get(tainted) must fire on lines 5-6 "
+                         f"only, got lines {js_lines}")
+
+
+class TestRuleExceptionDiagnostics(unittest.TestCase):
+    """A crashing rule must not kill a scan, but must not be silent
+    either: with LOOPHOLE_DEBUG set it is reported on stderr (issue #103)."""
+
+    def test_crashing_rule_reported_with_debug(self):
+        import io
+        from contextlib import redirect_stderr
+        sys.path.insert(0, ROOT)
+        import loophole
+
+        def rule_crash(ctx):
+            raise ValueError("boom")
+
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write("x = 1\n")
+            path = tmp.name
+        lang = loophole.detect_lang(path)
+        entry = ("CRASH999", (lang,), rule_crash)
+        errors = getattr(loophole, "_rule_errors", [])
+        saved_errors = list(errors)
+        old_env = os.environ.get("LOOPHOLE_DEBUG")
+        loophole.RULES.append(entry)
+        os.environ["LOOPHOLE_DEBUG"] = "1"
+        err = io.StringIO()
+        try:
+            with redirect_stderr(err):
+                loophole.scan_file(path)
+        finally:
+            loophole.RULES.remove(entry)
+            errors[:] = saved_errors  # drop the synthetic CRASH999 entry
+            if old_env is None:
+                os.environ.pop("LOOPHOLE_DEBUG", None)
+            else:
+                os.environ["LOOPHOLE_DEBUG"] = old_env
+            os.unlink(path)
+        self.assertIn("CRASH999", err.getvalue(),
+                      "no debug diagnostic for crashing rule on stderr")
+
+
+class TestCorpusNoRuleExceptions(unittest.TestCase):
+    """Every rule runs without raising over the fixture corpus and over
+    malformed input (issue #103): a crashing rule fails CI."""
+
+    MALFORMED = {
+        "empty.py": "",
+        "unterminated.js": "function (((  \r\n`open\n'never closed\n",
+        "mixed_eol.php": "<?php\r\n$x = 'a';\r$y = \"b\n\n",
+        "long_line.go": "package main\n" + "x := " + "1+" * 50000 + "1\n",
+        "unicode.ts": "const s = \"héllo 世界\";\n\t const = ;\n",
+        "nul.py": "x = 1\n\x00\x00 eval(\n",
+    }
+
+    def test_no_rule_exceptions_on_corpus_or_malformed(self):
+        import loophole
+        fixtures = os.path.join(ROOT, "tests", "fixtures")
+        paths = [os.path.join(fixtures, n)
+                 for n in sorted(os.listdir(fixtures))
+                 if os.path.isfile(os.path.join(fixtures, n))]
+        tmpdir = tempfile.mkdtemp()
+        try:
+            for name, text in self.MALFORMED.items():
+                p = os.path.join(tmpdir, name)
+                with open(p, "w", encoding="utf-8", newline="") as f:
+                    f.write(text)
+                paths.append(p)
+            errors = loophole._rule_errors
+            saved = list(errors)
+            del errors[:]
+            try:
+                for p in paths:
+                    loophole.scan_file(p)
+                raised = list(errors)
+            finally:
+                errors[:] = saved
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        self.assertEqual(raised, [],
+                         f"rules raised exceptions: {raised}")
 
 
 if __name__ == "__main__":

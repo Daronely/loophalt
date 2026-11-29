@@ -160,3 +160,7 @@ async def fastapi_run(request):
 async def fastapi_search(request):
     body = await request.json()  # tainted (FastAPI)
     cursor.execute("SELECT * FROM items WHERE sku = %s" % body["sku"])  # SQLI002 (tainted)
+
+
+# --- Issue #96: cross-language secret fixtures ---
+API_KEY = "sk-live-9f2k4m7q8w3e5r6t7y2u9i4o6p1"  # SEC001

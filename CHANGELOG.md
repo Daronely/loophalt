@@ -4,15 +4,35 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
-### New rules (62 → 63)
+### New rules (62 → 64)
 
 - **PATH003 (Python)** — flags `tempfile.mktemp()` and bare `mktemp()`
   when `tempfile` is imported (fixes #91): the returned name is not
   created, so a symlink race can redirect the write. `mkstemp()` and
   `NamedTemporaryFile()` stay clean.
 
+- **REDOS002 (JavaScript)** — flags `new RegExp()` built from user input
+  (fixes #92): a tainted, concatenated, or interpolated pattern hands the
+  attacker control of the regex — ReDoS and pattern injection. Literal
+  patterns and `escapeRegExp()`-wrapped constructions stay clean.
+
 ### New features
 
+- **User-defined custom rules in `.loophole.json` (fixes #25)** —
+  a `custom_rules` array adds your own regex rules (`id`, `severity`,
+  `languages`, `pattern`, `title`, `why`, `fix`): custom findings
+  flow through every output (text, JSON, SARIF, HTML, baseline) like
+  built-in ones, `--rules` lists them marked `(custom)`, and `disable`
+  silences them. An invalid entry warns on stderr naming the problem
+  and is skipped — the scan never dies because of its config.
+- **Multiple scan paths in one invocation (`loophole scan src/ tools/
+  extra.py`)** — one merged report and one exit code (fixes #47): each
+  root keeps its own `.loophole.json` / `.loopholeignore`, a file
+  reachable through two paths is scanned and reported once, ignored
+  tallies sum across roots, and `--cache` stays warm across roots.
+  Single-path scans are byte-identical to before. The pre-commit hook
+  now passes all staged files to a single scan instead of scanning
+  each file in turn.
 - **JUnit XML report (`--junit`)** — test-style XML output for CI
   dashboards (Jenkins, GitLab CI, Azure DevOps, CircleCI): one
   `<testsuite>` per scan, one `<testcase>` per finding.
@@ -30,6 +50,14 @@ All notable changes to Loophole are documented here.
   plain copies and is dropped on reassignment to trusted data, taint is
   checked on the payload argument only, and sources named only in
   comments do not taint a variable.
+
+### Tests
+
+- **Cross-language secret/crypto fixtures (fixes #96)** — SEC001 now
+  fires on the Python and Go fixtures, CRY001 on the JS fixture and
+  CRY002 on the PHP fixture (mirrored in the `.phtml` twin), all
+  asserted via `EXPECTED` in `tests/selftest.py`. SEC002 coverage was
+  extended to the JS, Go and PHP fixtures at the same time.
 
 ## 1.2.2 — 2026-11-27
 

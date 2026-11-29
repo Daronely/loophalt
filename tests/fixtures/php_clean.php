@@ -48,5 +48,7 @@ $body = file_get_contents('php://input');
 $payload = json_decode($body, true); // safe: decoded, never executed
 
 $token = bin2hex(random_int(0, PHP_INT_MAX)); // RAND004-safe: CSPRNG
+
+<form action="<?php echo htmlspecialchars($_SERVER['PHP_SELF'], ENT_QUOTES, 'UTF-8'); ?>"></form> <!-- XSS004-safe: escaped -->
 $otp = random_int(100000, 999999); // RAND004-safe: CSPRNG
 

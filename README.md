@@ -39,6 +39,9 @@ noisy output. Loophole sits in the middle:
 # scan a directory or file
 python3 loophole.py scan ./src
 
+# scan several paths in one invocation — one merged report, one exit code
+python3 loophole.py scan ./src ./tools extra.py
+
 # JSON report for tooling
 python3 loophole.py scan ./src --json report.json
 
@@ -79,6 +82,14 @@ python3 loophole.py scan ./src --severity critical --exclude 'tests/*'
 
 Exit code is **1** when any critical/high finding exists (CI-friendly),
 **0** otherwise.
+
+When several paths are given, each root is scanned with its own
+`.loophole.json` and `.loopholeignore`, and all findings are merged into
+the single report pipeline (text / JSON / SARIF / HTML / JUnit / GitLab /
+baseline / exit code). A file reachable through two of the paths is
+reported once: it is scanned under each path's own config, so the
+result is the union of the separate runs regardless of path order, and
+ignored-file tallies sum across roots.
 
 ## Docker
 
@@ -181,8 +192,8 @@ The hook scans every staged JavaScript, TypeScript, Python, Go and PHP
 file and fails the commit when a file has critical or high findings
 (the scanner's default exit behaviour). Until the package is
 pip-installable (issue #21), the hook runs from a checkout of this
-repository via a small wrapper script, because `loophole scan` takes a
-single path per invocation.
+repository via a small wrapper script, because `loophole scan` is not
+yet installed as a console entry point.
 
 ## Shell completions
 
@@ -230,7 +241,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (63)
+## Rules (64)
 
 | ID | Severity | What it catches |
 |----|----------|-----------------|
@@ -246,7 +257,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-xss001"></a>XSS001 | high | Dynamic `innerHTML` / `outerHTML` assignment |
 | <a name="rule-xss002"></a>XSS002 | medium | Dynamic `document.write()` |
 | <a name="rule-xss003"></a>XSS003 | high | React `dangerouslySetInnerHTML` with dynamic value |
-| <a name="rule-xss004"></a>XSS004 | high | PHP `echo`/`<?=` of `$_GET`/`$_POST`/`$_COOKIE` |
+| <a name="rule-xss004"></a>XSS004 | high | PHP `echo`/`<?=` of `$_GET`/`$_POST`/`$_COOKIE` and `$_SERVER` (`PHP_SELF`, `REQUEST_URI`, `HTTP_REFERER`, `HTTP_USER_AGENT`) |
 | <a name="rule-cmd001"></a>CMD001 | critical | JS `child_process.exec/spawn` with dynamic command |
 | <a name="rule-cmd002"></a>CMD002 | critical | Python `os.system` / `shell=True` with dynamic command |
 | <a name="rule-cmd003"></a>CMD003 | critical | Go `exec.Command("sh","-c", …)` / tainted args |
@@ -279,12 +290,13 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-csrf001"></a>CSRF001 | medium | State-changing routes, no CSRF protection (app-level heuristic) |
 | <a name="rule-upl001"></a>UPL001 | high | File upload accepted without type validation |
 | <a name="rule-redos001"></a>REDOS001 | medium | ReDoS — regex with nested quantifiers |
+| <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS) |
 | <a name="rule-jwt002"></a>JWT002 | high | JWT `none` algorithm / weak secret / verification disabled |
 | <a name="rule-tls002"></a>TLS002 | medium | Weak/outdated TLS versions (SSLv3, TLS 1.0/1.1) |
 | <a name="rule-cry005"></a>CRY005 | medium | ECB mode or zero/static IV |
 | <a name="rule-log001"></a>LOG001 | medium | Sensitive data (passwords/tokens) written to logs |
 | <a name="rule-ldap001"></a>LDAP001 | high | LDAP injection via unescaped input |
-| <a name="rule-hdr001"></a>HDR001 | medium | Missing security headers (Express/Flask, app-level heuristic) |
+| <a name="rule-hdr001"></a>HDR001 | medium | Missing security headers (Express/Flask/Go net/http, app-level heuristic) |
 | <a name="rule-ssti001"></a>SSTI001 | high | Server-side template injection — input used AS the template (EJS/Pug/Jinja2/Go templates/Twig) |
 | <a name="rule-cookie001"></a>COOKIE001 | medium | Cookie set without HttpOnly, or the flag explicitly disabled |
 | <a name="rule-rand004"></a>RAND004 | medium | `rand()`/`mt_rand()`/`uniqid()` for tokens/secrets (PHP) |
@@ -395,7 +407,18 @@ at any file) to tune the scan per project:
 {
   "exclude": ["generated", "fixtures"],
   "disable": ["HDR001"],
-  "severity": { "SEC001": "medium", "LOG001": "critical" }
+  "severity": { "SEC001": "medium", "LOG001": "critical" },
+  "custom_rules": [
+    {
+      "id": "ACME001",
+      "severity": "high",
+      "languages": ["py", "js"],
+      "pattern": "acme_(exec|eval)\\s*\\(",
+      "title": "Banned acme exec helper",
+      "why": "acme_exec runs its argument as code.",
+      "fix": "Use the safe acme.run() helper instead."
+    }
+  ]
 }
 ```
 
@@ -404,6 +427,13 @@ at any file) to tune the scan per project:
 - `disable` — rule ids that never run for this project.
 - `severity` — per-rule severity overrides (`critical`, `high`,
   `medium`); they affect the report order and the exit code.
+- `custom_rules` — your own regex rules: each entry needs an `id`
+  (uppercase letters/digits, e.g. `ACME001`), a `pattern` (regex),
+  and a `severity`; `languages` (default: all), `title`, `why` and
+  `fix` are optional. Custom findings flow through every output
+  (text, JSON, SARIF, HTML, baseline) like built-in ones, and
+  `--rules` lists them marked `(custom)`. An invalid entry prints a
+  warning naming the problem and is skipped — the scan continues.
 
 A broken config file prints a warning and is ignored — a scan never
 dies because of its config.

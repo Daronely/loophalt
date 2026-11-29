@@ -93,3 +93,7 @@ document.write('<p>hello</p>');
 function tick() {}
 setTimeout(() => tick(), 10);
 setTimeout(tick, 10);
+
+// RegExp from a literal pattern, or with the input escaped — must NOT flag (REDOS002-safe)
+const safeRe = new RegExp('^abc$');
+const escapedRe = new RegExp('^' + escapeRegExp(req.query.q) + '$');

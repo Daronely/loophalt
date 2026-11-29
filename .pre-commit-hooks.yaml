@@ -5,11 +5,10 @@
 # hook. Once #21 lands, this should become a `language: python` hook
 # whose entry is the installed `loophole` console script.
 #
-# The scanner takes a single path per invocation, so the hook entry is a
-# small wrapper that scans each staged file in turn and fails the commit
+# The hook entry is a small wrapper around `loophole scan`, which takes
+# every staged file in one invocation (issue #47) and fails the commit
 # if any file has critical/high findings (the scanner's default exit
-# behaviour: exit 1). A plain `loophole scan` entry would fail with an
-# argparse error whenever more than one file is staged.
+# behaviour: exit 1).
 - id: loophole
   name: Loophole security scan
   description: Static security scan for hardcoded secrets, SQLi, XSS, command injection and more.

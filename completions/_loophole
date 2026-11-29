@@ -9,7 +9,8 @@
 #
 # Completes the `scan` subcommand, every `scan` flag, the `--severity`
 # choices, file paths for the report/config options, rule IDs for
-# `--explain`, and files/directories for the scan target.
+# `--explain`, and files/directories for every scan target (the scan
+# command takes several paths, issue #47).
 # See README.md ("Shell completions").
 
 _loophole_rule_ids() {
@@ -30,7 +31,7 @@ _loophole() {
     case "$words[2]" in
         scan)
             _arguments \
-                '1:scan target:_files' \
+                '*:scan target:_files' \
                 '-h[show help]' \
                 '--help[show help]' \
                 '--json[write findings as JSON]:JSON file:_files' \

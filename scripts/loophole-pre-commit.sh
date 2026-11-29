@@ -1,18 +1,17 @@
 #!/bin/sh
 # pre-commit hook entry for Loophole (issue #53).
 #
-# pre-commit passes every staged file in one invocation, but
-# `loophole scan` takes a single path, so scan each file in turn.
-# Exit with the worst scanner exit code seen: 1 when a file has
-# critical/high findings, 2 on a scanner error, 0 when all files pass.
+# pre-commit passes every staged file in one invocation, and
+# `loophole scan` takes several paths (issue #47), so one scan covers
+# them all. The scanner exits 1 when a file has critical/high findings,
+# 2 on a scanner error, 0 when all files pass.
 set -u
 ROOT="$(dirname "$0")/.."
-status=0
-for f in "$@"; do
-    "$ROOT/loophole" scan "$f" --no-color
-    rc=$?
-    if [ "$rc" -gt "$status" ]; then
-        status=$rc
-    fi
-done
-exit "$status"
+if [ "$#" -eq 0 ]; then
+    exit 0
+fi
+# The `--` separator keeps a staged filename that looks like an
+# option (e.g. a file literally named `--rules`) from being parsed
+# as a scanner flag: without it the scanner would handle --rules and
+# exit before scanning any staged file.
+exec "$ROOT/loophole" scan --no-color -- "$@"
