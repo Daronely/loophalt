@@ -46,6 +46,15 @@ All notable changes to Loophole are documented here.
 
 ### Taint & coverage
 
+- **JWT002 (Go) (fixes #167)** — the rule now covers Go
+  (`github.com/golang-jwt/jwt`): `jwt.WithValidMethods` whose list
+  contains `"none"` and `jwt.WithoutClaimsValidation()` are flagged
+  **high**; `WithValidMethods([]string{"HS256"})` and plain
+  `jwt.ParseWithClaims` with a real key function stay silent.
+  `jwt.ParseUnverified` stays out of scope (see #75). Vulnerable and
+  safe Go fixtures added and asserted in selftest; `scan --rules`
+  lists JWT002 with `go`.
+
 - **XSS005 (Go)** — `text/template` executed into an
   `http.ResponseWriter` is now flagged (fixes #90): unlike
   `html/template` it performs no contextual escaping, so user data in
