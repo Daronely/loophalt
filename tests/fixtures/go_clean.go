@@ -16,6 +16,8 @@ import (
 	"net/http"
 	"os/exec"
 	"regexp"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 var db *sql.DB
@@ -126,4 +128,10 @@ func serveSecure() {
 		fmt.Fprint(w, "ok")
 	})
 	log.Fatal(http.ListenAndServe(":8080", securityHeaders(http.DefaultServeMux)))
+}
+
+// --- Issue #167: JWT002-safe Go counterparts ---
+func parseTokenSafe(t string, claims jwt.Claims, keyFunc jwt.Keyfunc) {
+	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithValidMethods([]string{"HS256"})) // JWT002-safe
+	_, _ = jwt.ParseWithClaims(t, claims, keyFunc) // JWT002-safe: real key func, no disabling option
 }
