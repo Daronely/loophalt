@@ -5768,7 +5768,112 @@ def rule_DOCK005(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 85 rules
+# Wave 3 (competitor study §3 remainder): Brakeman's Rails XSS idiom,
+# Bearer-style browser-storage / postMessage checks, Gosec's pprof
+# exposure, and archive extraction without a path filter.
+# ---------------------------------------------------------------------------
+
+def rule_XSS007(ctx):
+    """Rails html_safe / raw() on dynamic content (Brakeman's check)."""
+    pats = {"rb": [
+        r"\.html_safe\b",
+        r"\braw\s*\(\s*(?!['\":%])",
+        r"<%==?\s*[^%]*\.html_safe",
+    ]}
+    return regex_rule(
+        ctx, "XSS007", "high",
+        "Rails html_safe / raw() bypasses output escaping", pats,
+        "html_safe and raw() mark a string as trusted HTML, disabling "
+        "Rails' automatic escaping — if any user input reaches the "
+        "string, it renders as live markup (stored/reflected XSS). "
+        "This is Brakeman's signature Rails check.",
+        "Let Rails escape output by default; sanitize rich text with "
+        "sanitize() and an allowlist instead of marking it safe.")
+
+
+def rule_LS001(ctx):
+    """Tokens/secrets stored in localStorage/sessionStorage."""
+    pats = {"js": [
+        r"\b(?:localStorage|sessionStorage)\s*\.\s*setItem\s*\(\s*['\"][^'\"]*"
+        r"(?:token|jwt|secret|password|passwd|auth|session|api[_-]?key)",
+        r"\b(?:localStorage|sessionStorage)\s*(?:\[|\.)\s*\[?\s*['\"]?"
+        r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|jwt)",
+    ]}
+    return regex_rule(
+        ctx, "LS001", "medium",
+        "Token or secret stored in web storage", pats,
+        "localStorage/sessionStorage is readable by every script on "
+        "the page, so one XSS anywhere exfiltrates stored tokens — "
+        "and unlike cookies, storage entries cannot be marked "
+        "HttpOnly.",
+        "Keep session tokens in HttpOnly, Secure, SameSite cookies; "
+        "store only non-sensitive preferences in web storage.")
+
+
+def rule_MSG001(ctx):
+    """postMessage sent without a target origin."""
+    pats = {"js": [
+        r"\.postMessage\s*\([^,]+,\s*['\"]\*['\"]\s*\)",
+    ]}
+    return regex_rule(
+        ctx, "MSG001", "medium",
+        "postMessage with wildcard target origin", pats,
+        "postMessage(data, '*') delivers the message to any window "
+        "that holds a reference — a malicious frame or popup receives "
+        "whatever the message carries, including tokens.",
+        "Pass the exact expected origin as the second argument, and "
+        "validate event.origin in every message listener.")
+
+
+def rule_PPROF001(ctx):
+    """Go net/http/pprof exposed."""
+    pats = {"go": [
+        r"_\s+\"net/http/pprof\"",
+        r"\bpprof\.(?:Handler|Index|Cmdline|Profile|Symbol|Trace)\b",
+    ]}
+    return regex_rule(
+        ctx, "PPROF001", "medium",
+        "Go pprof debug endpoints exposed", pats,
+        "net/http/pprof serves heap/goroutine profiles and the "
+        "command line over HTTP — in production it leaks memory "
+        "contents (often secrets) and enables profiling-based DoS.",
+        "Import pprof only in debug builds, or serve it on a "
+        "separate authenticated admin listener — never the public "
+        "mux.")
+
+
+def rule_EXTRACT001(ctx):
+    """Archive extraction without a path-traversal filter."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "py" and re.search(r"\.extractall\s*\(", line) \
+                and "filter=" not in line:
+            out.append(ctx.hit(
+                "EXTRACT001", "medium",
+                "zip/tar extractall without a path filter", i,
+                "extractall() without filter='data' (Python 3.12+) "
+                "extracts entries exactly as named in the archive — "
+                "a crafted ../ member writes outside the target "
+                "directory (zip-slip), overwriting code or config.",
+                "Pass filter='data' to extractall, or validate every "
+                "member name resolves inside the destination before "
+                "extracting."))
+        elif ctx.lang == "js" and re.search(
+                r"\bextractall\s*\(|\bunzipper\s*\.\s*Extract\b", line):
+            out.append(ctx.hit(
+                "EXTRACT001", "medium",
+                "Archive extraction without path validation", i,
+                "Extracting an archive without validating member "
+                "paths allows zip-slip: a ../ entry writes outside "
+                "the destination directory.",
+                "Validate each entry path resolves inside the "
+                "destination (or use a library that does) before "
+                "writing it."))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Rule registry — 90 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -5858,6 +5963,11 @@ RULES = [
     ("DOCK003", ("docker",), rule_DOCK003),
     ("DOCK004", ("docker",), rule_DOCK004),
     ("DOCK005", ("docker",), rule_DOCK005),
+    ("XSS007", ("rb",), rule_XSS007),
+    ("LS001", ("js",), rule_LS001),
+    ("MSG001", ("js",), rule_MSG001),
+    ("PPROF001", ("go",), rule_PPROF001),
+    ("EXTRACT001", ("py", "js"), rule_EXTRACT001),
 ]
 
 
@@ -5888,6 +5998,11 @@ RULE_CWE = {
     "ASSERT001": "CWE-617", "CLEAR001": "CWE-319",
     "DOCK001": "CWE-250", "DOCK002": "CWE-829", "DOCK003": "CWE-798",
     "DOCK004": "CWE-829", "DOCK005": "CWE-250",
+    # wave 3: Rails XSS (CWE-79), web-storage tokens (CWE-922),
+    # postMessage origin (CWE-707), pprof exposure (CWE-489 family —
+    # debug code in production), zip-slip extraction (CWE-22).
+    "XSS007": "CWE-79", "LS001": "CWE-922", "MSG001": "CWE-707",
+    "PPROF001": "CWE-489", "EXTRACT001": "CWE-22",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
     "SQLI004": "CWE-89", "SQLI005": "CWE-89",
@@ -5952,6 +6067,8 @@ _CWE_NAMES = {
     "CWE-319": "Cleartext Transmission of Sensitive Information",
     "CWE-400": "Uncontrolled Resource Consumption",
     "CWE-617": "Reachable Assertion",
+    "CWE-707": "Improper Neutralization",
+    "CWE-922": "Insecure Storage of Sensitive Information",
     "CWE-703": "Improper Check or Handling of Exceptional Conditions",
     "CWE-732": "Incorrect Permission Assignment for Critical Resource",
     "CWE-829": "Inclusion of Functionality from Untrusted Control "

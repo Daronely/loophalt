@@ -6,6 +6,12 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Competitor-study wave 3 (85 → 90 rules)** — XSS007 (Rails
+  `html_safe`/`raw()`, Brakeman's signature check), LS001 (tokens in
+  web storage), MSG001 (`postMessage` wildcard origin), PPROF001 (Go
+  pprof exposure), EXTRACT001 (`extractall` without a path filter /
+  zip-slip).
+
 - **Competitor-study wave 2 (78 → 85 rules) + taint traces** — new
   Dockerfile file type with DOCK001–DOCK005 (root user, unpinned base,
   baked-in secrets, curl-pipe-shell / remote ADD, sudo in image);
