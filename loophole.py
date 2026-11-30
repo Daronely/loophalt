@@ -6190,6 +6190,95 @@ def cwe_taxa(findings=()):
 # never drift from what a scan actually reports.
 # ---------------------------------------------------------------------------
 
+def _unparse(node):
+    """Source text for an AST expression node.
+
+    ``ast.unparse()`` exists only from Python 3.9 onward. On 3.8 the
+    common expression shapes are rendered by hand so ``_static_str()``
+    keeps working (rule metadata uses f-strings, and ``--explain`` must
+    still print a non-empty Why/Fix there); anything exotic falls back
+    to ``ast.dump()``. The text is only shown inside ``{...}``
+    placeholders, so it must stay readable, not byte-perfect.
+    """
+    if hasattr(ast, "unparse"):
+        return ast.unparse(node)
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Constant):
+        return repr(node.value)
+    if isinstance(node, ast.Attribute):
+        return _unparse(node.value) + "." + node.attr
+    if isinstance(node, ast.Call):
+        args = [_unparse(a) for a in node.args]
+        for kw in node.keywords:
+            if kw.arg is None:
+                args.append("**" + _unparse(kw.value))
+            else:
+                args.append(kw.arg + "=" + _unparse(kw.value))
+        return _unparse(node.func) + "(" + ", ".join(args) + ")"
+    if isinstance(node, ast.Subscript):
+        return _unparse(node.value) + "[" + _unparse(node.slice) + "]"
+    if isinstance(node, ast.Index):  # Python 3.8 wraps slices in Index
+        return _unparse(node.value)
+    if isinstance(node, ast.ExtSlice):  # Python 3.8 multi-dim slices
+        return ", ".join(_unparse(d) for d in node.dims)
+    if isinstance(node, ast.Slice):
+        parts = ["" if node.lower is None else _unparse(node.lower),
+                 "" if node.upper is None else _unparse(node.upper)]
+        if node.step is not None:
+            parts.append(_unparse(node.step))
+        return ":".join(parts)
+    if isinstance(node, ast.BinOp):
+        ops = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*",
+               ast.Div: "/", ast.Mod: "%", ast.Pow: "**",
+               ast.LShift: "<<", ast.RShift: ">>", ast.BitOr: "|",
+               ast.BitXor: "^", ast.BitAnd: "&", ast.FloorDiv: "//"}
+        return _unparse(node.left) + " " + ops[type(node.op)] + " " + _unparse(node.right)
+    if isinstance(node, ast.UnaryOp):
+        ops = {ast.USub: "-", ast.UAdd: "+", ast.Not: "not ", ast.Invert: "~"}
+        return ops[type(node.op)] + _unparse(node.operand)
+    if isinstance(node, ast.BoolOp):
+        sep = " and " if isinstance(node.op, ast.And) else " or "
+        return sep.join(_unparse(v) for v in node.values)
+    if isinstance(node, ast.Compare):
+        ops = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<",
+               ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=",
+               ast.Is: "is", ast.IsNot: "is not",
+               ast.In: "in", ast.NotIn: "not in"}
+        text = _unparse(node.left)
+        for op, comp in zip(node.ops, node.comparators):
+            text += " " + ops[type(op)] + " " + _unparse(comp)
+        return text
+    if isinstance(node, ast.IfExp):
+        return (_unparse(node.body) + " if " + _unparse(node.test) +
+                " else " + _unparse(node.orelse))
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                parts.append(val.value)
+            elif isinstance(val, ast.FormattedValue):
+                parts.append("{" + _unparse(val.value) + "}")
+            else:
+                return ast.dump(node)
+        return 'f"' + "".join(parts) + '"'
+    if isinstance(node, ast.Tuple):
+        return "(" + ", ".join(_unparse(e) for e in node.elts) + ")"
+    if isinstance(node, ast.List):
+        return "[" + ", ".join(_unparse(e) for e in node.elts) + "]"
+    if isinstance(node, ast.Dict):
+        items = []
+        for k, v in zip(node.keys, node.values):
+            if k is None:
+                items.append("**" + _unparse(v))
+            else:
+                items.append(_unparse(k) + ": " + _unparse(v))
+        return "{" + ", ".join(items) + "}"
+    if isinstance(node, ast.Starred):
+        return "*" + _unparse(node.value)
+    return ast.dump(node)
+
+
 def _static_str(node, consts, local):
     """Best-effort static string for an AST node, else None.
 
@@ -6205,7 +6294,7 @@ def _static_str(node, consts, local):
             if isinstance(val, ast.Constant) and isinstance(val.value, str):
                 parts.append(val.value)
             elif isinstance(val, ast.FormattedValue):
-                parts.append("{" + ast.unparse(val.value) + "}")
+                parts.append("{" + _unparse(val.value) + "}")
             else:
                 return None
         return "".join(parts)
