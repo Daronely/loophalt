@@ -2231,6 +2231,65 @@ def rule_CMD003(ctx):
     return out
 
 
+def _strip_php_shell_sanitizers(expr):
+    """Remove escapeshellarg()/escapeshellcmd() calls from an expression.
+
+    Both functions quote a value so it cannot break out of its shell
+    argument, so whatever they wrap is safe for the CMD rule family
+    (issue #263). Parentheses are balanced and quoted strings are
+    skipped, so a `)` inside a string literal does not end the call.
+    """
+    pat = re.compile(r"(?i)\bescapeshell(?:arg|cmd)\s*\(")
+    out = []
+    i = 0
+    while True:
+        m = pat.search(expr, i)
+        if not m:
+            out.append(expr[i:])
+            break
+        out.append(expr[i:m.start()])
+        depth = 0
+        in_str = None
+        j = m.end() - 1
+        while j < len(expr):
+            ch = expr[j]
+            if in_str:
+                if ch == "\\":
+                    j += 1
+                elif ch == in_str:
+                    in_str = None
+            elif ch in "\"'":
+                in_str = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        i = j + 1
+    return "".join(out)
+
+
+def _php_var_shell_safe(ctx, var, upto):
+    """True when a PHP variable's last assignment before line `upto`
+    builds its value only from string literals, numbers and
+    escapeshellarg()/escapeshellcmd() calls — e.g.
+    $cmd = "convert " . escapeshellarg($_GET["f"]) . " out.png";
+    """
+    rhs = None
+    for line in ctx.lines[:upto - 1]:
+        m = re.match(r"\s*" + re.escape(var) + r"\s*=\s*(.+?)\s*$", line)
+        if m:
+            rhs = m.group(1)
+    if rhs is None:
+        return False
+    cleaned = _strip_php_shell_sanitizers(rhs)
+    cleaned = re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", "", cleaned)
+    cleaned = cleaned.replace(".", " ").strip().rstrip(";").strip()
+    return cleaned == "" or cleaned.isdigit()
+
+
 def rule_CMD004(ctx):
     """PHP exec/system/shell_exec/passthru with dynamic command."""
     pats = {"php": [r"(?i)\b(exec|system|shell_exec|passthru|popen|"
@@ -2243,6 +2302,13 @@ def rule_CMD004(ctx):
         args = call_args(line, r"(?i)\b" + m.group(1))
         if args is None or is_string_literal(args):
             continue
+        # escapeshellarg()/escapeshellcmd() sanitise what they wrap, so
+        # strip those calls before judging the arguments (issue #263).
+        clean_args = _strip_php_shell_sanitizers(args)
+        bare = re.fullmatch(r"\s*(\$[A-Za-z_]\w*)\s*", clean_args)
+        if bare and _php_var_shell_safe(ctx, bare.group(1), i):
+            continue
+        args = clean_args
         taint_var, taint_src = ctx.flow(args, i)
         if "$" in args or taint_var:
             out.append(ctx.hit(
