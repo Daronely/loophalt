@@ -333,7 +333,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-eval002"></a>EVAL002 | high | `new Function()` with dynamic input |
 | <a name="rule-eval003"></a>EVAL003 | high | PHP `extract()` / `parse_str()` on request data (variable overwrite) |
 | <a name="rule-eval004"></a>EVAL004 | critical | Ruby `eval`/`instance_eval` with dynamic input |
-| <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input |
+| <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input (JS, Python, Go, PHP, Ruby) |
 | <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth (heuristic) |
 | <a name="rule-cors001"></a>CORS001 | medium | Wildcard CORS (`Access-Control-Allow-Origin: *`) |
 | <a name="rule-jwt001"></a>JWT001 | high | JWT decoded without verification (`jwt.decode`) |
