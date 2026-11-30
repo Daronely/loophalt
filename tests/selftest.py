@@ -249,6 +249,7 @@ EXPECTED = {
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006"},
+    "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
@@ -871,12 +872,15 @@ class TestFixtures(unittest.TestCase):
                 suffix=".py", mode="w", delete=False) as tmp:
             tmp.write('API_KEY = "sk-live-abcdef1234567890"  '
                       '# loophole: skip=SEC001\n')
+            # issue #144: the skip comment above now silences the
+            # next line too, so the control line sits two lines below it
+            tmp.write('\n')
             tmp.write('SECRET_KEY = "sk-live-abcdef1234567890"\n')
             path = tmp.name
         try:
             findings = loophole.scan_file(path)
             line1 = {f.rule_id for f in findings if f.line == 1}
-            line2 = {f.rule_id for f in findings if f.line == 2}
+            line2 = {f.rule_id for f in findings if f.line == 3}
             self.assertNotIn("SEC001", line1,
                              "suppression comment did not silence line 1")
             self.assertIn("SEC001", line2,
@@ -2019,6 +2023,9 @@ class TestFixtures(unittest.TestCase):
                       '# loophole:ignore=SEC001\n')
             tmp.write('AUTH_TOKEN = "sk-live-abcdef1234567890"  '
                       '# loophole:ignore\n')
+            # issue #144: the bare ignore above now silences the
+            # next line too, so the control line sits two lines below it
+            tmp.write('\n')
             tmp.write('CLIENT_SECRET = "sk-live-abcdef1234567890"\n')
             path = tmp.name
         try:
@@ -2030,8 +2037,48 @@ class TestFixtures(unittest.TestCase):
                 self.assertNotIn(
                     "SEC001", by_line.get(ln, set()),
                     f"loophole:ignore did not silence line {ln}")
-            self.assertIn("SEC001", by_line.get(4, set()),
+            self.assertIn("SEC001", by_line.get(5, set()),
                           "unsuppressed line should still fire")
+        finally:
+            os.unlink(path)
+
+    def test_suppression_next_line(self):
+        """Issue #144: a loophole:ignore comment on the line above a
+        finding suppresses it (disable-next-line style), but only the
+        next line and only the listed rule; the two forms stack."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write("import sys\n")                                   # 1
+            tmp.write("x = sys.argv[1]\n")                              # 2
+            tmp.write("# loophole:ignore EVAL001\n")                    # 3
+            tmp.write("eval(x)\n")                                      # 4 suppressed
+            tmp.write("eval(x)\n")                                      # 5 fires: two lines below
+            tmp.write("# loophole:ignore EVAL001\n")                    # 6
+            tmp.write("eval(x); API_KEY = \"sk-live-abcdefgh12345678\"\n")  # 7 EVAL001 off, SEC001 fires
+            tmp.write("eval(x)  # loophole:ignore EVAL001\n")           # 8 same-line still works
+            tmp.write("# loophole:ignore EVAL001\n")                    # 9
+            tmp.write("eval(x)  # loophole:ignore SEC001\n")           # 10 stacked: both forms
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_line = {}
+            for f in findings:
+                by_line.setdefault(f.line, set()).add(f.rule_id)
+            self.assertNotIn("EVAL001", by_line.get(4, set()),
+                             "above-line ignore did not silence line 4")
+            self.assertIn("EVAL001", by_line.get(5, set()),
+                          "ignore leaked two lines below its comment")
+            self.assertNotIn("EVAL001", by_line.get(7, set()),
+                             "above-line ignore must cover only EVAL001")
+            self.assertIn("SEC001", by_line.get(7, set()),
+                          "another rule on the ignored line must still fire")
+            self.assertNotIn("EVAL001", by_line.get(8, set()),
+                             "same-line ignore regressed")
+            self.assertNotIn("EVAL001", by_line.get(10, set()),
+                             "stacked above-line + same-line ignore "
+                             "did not silence line 10")
         finally:
             os.unlink(path)
 
