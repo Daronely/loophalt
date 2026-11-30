@@ -6,6 +6,14 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Competitor-study wave 2 (78 → 85 rules) + taint traces** — new
+  Dockerfile file type with DOCK001–DOCK005 (root user, unpinned base,
+  baked-in secrets, curl-pipe-shell / remote ADD, sudo in image);
+  ASSERT001 (`assert` as runtime validation, stripped under `-O`) and
+  CLEAR001 (cleartext FTP/Telnet); taint findings now print a
+  line-numbered trace (input → hops → sink) in text and JSON output
+  and emit multi-location SARIF codeFlows.
+
 - **Six new rules from the competitor study (72 → 78)** — SEC006
   (credentials in known provider token formats: GitHub, GitLab,
   Stripe, Slack, Google, database URIs with embedded passwords, with

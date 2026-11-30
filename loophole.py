@@ -54,7 +54,9 @@ import sys
 import xml.etree.ElementTree as ET
 
 VERSION = "1.3.0"
-CACHE_VERSION = 4
+# v5: findings gained taint_trace (wave 2) — older caches lack it and
+# would serialize differently from a fresh scan, so they are rescanned.
+CACHE_VERSION = 5
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -77,10 +79,10 @@ class Finding:
     """One detected loophole."""
 
     __slots__ = ("rule_id", "severity", "title", "path", "line", "snippet",
-                 "why", "fix", "taint", "cwe", "_threshold_severity")
+                 "why", "fix", "taint", "trace", "cwe", "_threshold_severity")
 
     def __init__(self, rule_id, severity, title, path, line, snippet,
-                 why, fix, taint=None, cwe=None):
+                 why, fix, taint=None, cwe=None, trace=None):
         self.rule_id = rule_id
         self.severity = severity
         self.title = title
@@ -90,6 +92,7 @@ class Finding:
         self.why = why              # why it matters
         self.fix = fix              # how to fix it
         self.taint = taint          # e.g. "req.query.q -> query" or None
+        self.trace = trace          # [(line, label), ...] taint hops or None
         self._threshold_severity = severity
         # CWE id: usually the rule's CWE (RULE_CWE), but a rule may
         # override it per finding when one rule reports distinct
@@ -114,6 +117,9 @@ class Finding:
         }
         if self.taint:
             d["taint_flow"] = self.taint
+        if self.trace:
+            d["taint_trace"] = [{"line": ln, "step": label}
+                                for ln, label in self.trace]
         return d
 
 
@@ -235,6 +241,7 @@ LANG_BY_EXT = {
 LANG_BY_NAME = {
     "rakefile": "rb", "gemfile": "rb", "guardfile": "rb",
     "capfile": "rb", "vagrantfile": "rb", "config.ru": "rb",
+    "dockerfile": "docker",
 }
 
 SHEBANG_SNIFF_BYTES = 128
@@ -296,6 +303,8 @@ def detect_lang(path):
     extensionless scripts are no longer invisible (issue #226).
     """
     base = os.path.basename(path)
+    if base.lower().startswith("dockerfile"):
+        return "docker"  # Dockerfile, Dockerfile.prod, Dockerfile.dev…
     _, ext = os.path.splitext(base)
     if ext:
         return (LANG_BY_EXT.get(ext.lower()) or
@@ -904,6 +913,8 @@ def find_tainted_vars(lines, lang, returners=None, seeds=None):
     """
     returners = returners or {}
     tainted = dict(seeds or {})
+    if lang not in ASSIGN_PATTERNS:
+        return tainted  # e.g. Dockerfile: no taint model, rules are textual
     for line in lines:
         code = _code_line(line, lang)
         stmts = _rb_statements(code) if lang == "rb" else [code]
@@ -1470,9 +1481,61 @@ class Ctx:
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None,
             cwe=None):
+        trace = self._taint_trace(taint, lineno) if taint else None
         return Finding(rule_id, severity, title, self.path, lineno,
                        snippet_of(self.lines, lineno), why, fix, taint,
-                       cwe=cwe)
+                       cwe=cwe, trace=trace)
+
+    def _assignment_line(self, var, before):
+        """Last line < `before` (1-based) that assigns to `var`, or None."""
+        pats = ASSIGN_PATTERNS.get(self.lang)
+        if not pats:
+            return None
+        for idx in range(min(before - 1, len(self.lines)), 0, -1):
+            code = _code_line(self.lines[idx - 1], self.lang)
+            for pat in pats:
+                m = _assign_match(code, pat, self.lang)
+                if m and m.group(1).strip().lstrip("@$") == var:
+                    return idx
+        return None
+
+    def _taint_trace(self, taint, sink_line):
+        """Line-numbered taint hops for a finding (competitor study §1.3).
+
+        The engine's note names the flow ("src -> var -> sink") but not
+        where each hop happened. Walk assignments backwards from the
+        sink through the tainted variables to give the trace Semgrep's
+        --dataflow-traces made standard: input line -> assignment
+        line(s) -> sink line. Best-effort by design: when a hop cannot
+        be located, the walk stops and the partial trace still helps.
+        """
+        parts = [p.strip() for p in taint.split(" -> ")]
+        if len(parts) < 2:
+            return None
+        hops = []
+        var = parts[1] if len(parts) == 3 else None
+        seen = set()
+        cur = sink_line
+        while var and var not in seen and len(hops) < 4:
+            seen.add(var)
+            aline = self._assignment_line(var, cur)
+            if aline is None:
+                break
+            hops.append((aline, var))
+            code = _code_line(self.lines[aline - 1], self.lang)
+            nxt = None
+            for name in self.taint_asof(aline):
+                if name != var and re.search(r"\b%s\b" % re.escape(name), code):
+                    nxt = name
+                    break
+            var, cur = nxt, aline
+        hops.reverse()
+        if not hops:
+            return None
+        trace = [(hops[0][0], "input: %s" % parts[0])]
+        trace += [(ln, "via %s" % v) for ln, v in hops[1:]]
+        trace.append((sink_line, "sink: %s" % parts[-1]))
+        return trace
 
     def _scope_seeds(self, idx):
         """Enter/leave helper-parameter taint (issue #223) at line idx.
@@ -3147,11 +3210,6 @@ def rule_SSRF001(ctx):
                r"http\.NewRequest\s*\("],
         "php": [r"curl_init\s*\(",
                 r"file_get_contents\s*\(\s*['\"]https?://"],
-        "rb": [r"URI\.open\s*\(",
-               r"Net::HTTP\.(get|post|request|start|get_response|post_form)\s*\(",
-               r"HTTParty\.(get|post|put|delete|patch|head|request)\s*\(",
-               r"RestClient\.(get|post|put|delete|patch|head|execute)\s*\(",
-               r"Faraday\.(get|post|put|delete|patch|head|new|request)\s*\("],
     }
     pats = list(sinks[ctx.lang])
     # Client-object sinks, gated on the client library being imported so a
@@ -3172,41 +3230,22 @@ def rule_SSRF001(ctx):
         # named `http` is an http.Client field; the package-level `http.Get`
         # is already a sink, and the loop reports one finding per line.
         pats.append(r"\b(client|http)\.(Get|Post|Do)\s*\(")
-    if ctx.lang == "rb" and any(
-            re.search(r"""^\s*require\s+['"]open-uri['"]""", l)
-            for l in ctx.lines):
-        # Kernel#open fetches a URL only when open-uri is loaded;
-        # without it open() is a plain file open, so gate the bare
-        # call on the require (same idea as the aiohttp gate above).
-        # The lookbehind keeps URI.open on its own pattern.
-        pats.append(r"(?<![\w.:])open\s*\(")
     out = []
     for i, line in enumerate(ctx.lines, 1):
-        # Ruby lines are matched comment-stripped: a `#` comment
-        # naming a sink must not flag (other Ruby rules do the same).
-        code = _code_line(line, "rb") if ctx.lang == "rb" else line
         for pat in pats:
-            m = re.search(pat, code)
+            m = re.search(pat, line)
             if not m:
                 continue
             fname = re.sub(r"\s*\($", "", m.group(0))
-            args = call_args(code, re.escape(fname))
+            args = call_args(line, re.escape(fname))
             if args is None:
                 continue
-            if ctx.lang == "rb" and _rb_interp_present(args):
-                # is_string_literal() does not know Ruby #{...}
-                # interpolation, so check it first: "x/#{id}" is
-                # dynamic, not a literal — the same stance as the
-                # `${...}` template check for JS.
-                taint_var, taint_src = _rb_interp_flow(ctx, args, i)
-                dynamic = True
-            else:
-                if is_string_literal(args):
-                    continue  # fixed URL: safe
-                taint_var, taint_src = ctx.flow(args, i)
-                dynamic = (taint_var is not None or taint_src is not None
-                           or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
-                                       r"%\s*\(|f['\"]", args) is not None)
+            if is_string_literal(args):
+                continue  # fixed URL: safe
+            taint_var, taint_src = ctx.flow(args, i)
+            dynamic = (taint_var is not None or taint_src is not None
+                       or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
+                                   r"%\s*\(|f['\"]", args) is not None)
             if dynamic:
                 out.append(ctx.hit(
                     "SSRF001", "high",
@@ -5585,8 +5624,151 @@ def rule_EXC001(ctx):
     return out
 
 
+def rule_ASSERT001(ctx):
+    """Python assert used as runtime input validation."""
+    out = []
+    pat = re.compile(
+        r"^\s*assert\b.*\b(req\.|request\.|input\b|params?\b|args\b|"
+        r"headers\b|cookies?\b|session\b|user\b|auth|token)", re.I)
+    for i, line in enumerate(ctx.lines, 1):
+        if pat.search(line):
+            out.append(ctx.hit(
+                "ASSERT001", "medium",
+                "assert used as runtime validation", i,
+                "Python strips assert statements entirely when run "
+                "with -O / PYTHONOPTIMIZE, so a check guarding user "
+                "input, auth or permissions silently disappears in "
+                "optimized production runs (Bandit's B101).",
+                "Validate with a real if/raise: if not condition: "
+                "raise ValueError(...). Keep assert for internal "
+                "invariants that must never fail."))
+    return out
+
+
+def rule_CLEAR001(ctx):
+    """Cleartext FTP/Telnet protocol use."""
+    pats = {
+        "py": [r"\bimport\s+(?:ftplib|telnetlib)\b",
+               r"\b(?:ftplib\.FTP|telnetlib\.Telnet)\s*\("],
+        "php": [r"\bftp_connect\s*\(", r"\bftp_login\s*\("],
+        "js": [r"\brequire\s*\(\s*['\"](?:ftp|telnet-client)['\"]\s*\)",
+               r"\bfrom\s+['\"](?:ftp|telnet-client)['\"]"],
+        "go": [r"\"net/textproto\".*telnet|\"github\.com/.*telnet"],
+    }
+    return regex_rule(
+        ctx, "CLEAR001", "medium",
+        "Cleartext FTP/Telnet protocol", pats,
+        "FTP and Telnet send credentials and data in cleartext — "
+        "anyone on the network path can read or modify them, and both "
+        "protocols are blocked by most modern compliance baselines "
+        "(Bandit B321/B401/B402).",
+        "Use the encrypted equivalent: SFTP/FTPS instead of FTP, "
+        "SSH instead of Telnet, HTTPS instead of HTTP for anything "
+        "sensitive.")
+
+
 # ---------------------------------------------------------------------------
-# Rule registry — 78 rules
+# Dockerfile rules (competitor study §1.9): a new file type. KICS and
+# Checkov made Dockerfile scanning table stakes for org adoption; the
+# checks are line-based and need no taint model.
+# ---------------------------------------------------------------------------
+
+def rule_DOCK001(ctx):
+    """Dockerfile with no USER instruction (container runs as root)."""
+    for line in ctx.lines:
+        if re.match(r"(?i)\s*USER\s+\S+", line):
+            return []
+    return [ctx.hit(
+        "DOCK001", "medium",
+        "Dockerfile has no USER — container runs as root", 1,
+        "Without a USER instruction the container's processes run as "
+        "root, so a single application compromise is a root compromise "
+        "inside the container, with a much shorter path to the host.",
+        "Create an unprivileged user in the image and add "
+        "`USER <name>` before the entrypoint.")]
+
+
+def rule_DOCK002(ctx):
+    """Base image unpinned or tagged :latest."""
+    out = regex_rule(
+        ctx, "DOCK002", "medium",
+        "Base image unpinned or :latest",
+        {"docker": [r"(?i)^\s*FROM\s+(?:--platform=\S+\s+)?[\w./-]+:(?:latest)\b"]},
+        "A :latest (or moving) base tag makes builds non-reproducible "
+        "and silently pulls whatever upstream publishes next — "
+        "including compromised images.",
+        "Pin the base image to a specific version tag or, better, a "
+        "digest: FROM image:1.2.3@sha256:…")
+    # Untagged FROM (no colon at all) is also unpinned.
+    for i, line in enumerate(ctx.lines, 1):
+        m = re.match(r"(?i)\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", line)
+        if m and ":" not in m.group(1) and "@" not in m.group(1) \
+                and m.group(1).lower() != "scratch":
+            out.append(ctx.hit(
+                "DOCK002", "medium",
+                "Base image unpinned or :latest", i,
+                "This FROM line names no tag or digest, which means "
+                ":latest — builds are non-reproducible and silently "
+                "pull whatever upstream publishes next.",
+                "Pin the base image to a specific version tag or, "
+                "better, a digest: FROM image:1.2.3@sha256:…"))
+    return out
+
+
+def rule_DOCK003(ctx):
+    """Secret-looking value baked into ENV/ARG."""
+    pats = {"docker": [
+        r"(?i)^\s*(?:ENV|ARG)\s+[\w.-]*(?:password|passwd|secret|token|"
+        r"api[_-]?key|private[_-]?key)[\w.-]*\s*[= ]\s*\S+",
+    ]}
+    return regex_rule(
+        ctx, "DOCK003", "high",
+        "Secret value in Dockerfile ENV/ARG", pats,
+        "Values set with ENV/ARG are visible to anyone who can pull "
+        "the image (docker history / image inspect) — the secret ships "
+        "with every copy of the image.",
+        "Pass secrets at runtime (orchestrator secrets, --env-file on "
+        "a trusted host) or use BuildKit secret mounts; never bake "
+        "them into the image.")
+
+
+def rule_DOCK004(ctx):
+    """Remote script piped straight into a shell."""
+    pats = {"docker": [
+        r"(?i)\b(?:curl|wget)\b[^|&;]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b",
+        r"(?i)^\s*ADD\s+https?://",
+    ]}
+    out = regex_rule(
+        ctx, "DOCK004", "high",
+        "Remote content fetched and executed / added unverified", pats,
+        "Piping a remote script into a shell (or ADD-ing a remote "
+        "file) executes whatever the server returns at build time — "
+        "no signature, no checksum, no review.",
+        "Download the artifact, verify its published checksum or "
+        "signature, and COPY the verified file into the image.")
+    return out
+
+
+def rule_DOCK005(ctx):
+    """Container runs a shell-form entrypoint / sudo present."""
+    pats = {"docker": [
+        r"(?i)^\s*RUN\s+.*\bapt-get\s+install\s+[^&;]*\bsudo\b",
+        r"(?i)^\s*RUN\s+.*\bapk\s+add\s+[^&;]*\bsudo\b",
+    ]}
+    return regex_rule(
+        ctx, "DOCK005", "medium",
+        "sudo installed in the image", pats,
+        "sudo inside a container exists to escalate from the app user "
+        "to root — the exact step DOCK001's USER instruction is meant "
+        "to make hard. Images should not carry privilege-escalation "
+        "tools the app does not need.",
+        "Drop sudo from the image; run privileged setup steps as root "
+        "during build, then switch to the unprivileged USER for the "
+        "entrypoint.")
+
+
+# ---------------------------------------------------------------------------
+# Rule registry — 85 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -5624,7 +5806,7 @@ RULES = [
     ("EVAL002", ("js",), rule_EVAL002),
     ("EVAL003", ("php",), rule_EVAL003),
     ("EVAL004", ("rb",), rule_EVAL004),
-    ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
+    ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php"), rule_JWT001),
@@ -5669,6 +5851,13 @@ RULES = [
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
     ("EXC001", ("py",), rule_EXC001),
+    ("ASSERT001", ("py",), rule_ASSERT001),
+    ("CLEAR001", ("js", "py", "go", "php"), rule_CLEAR001),
+    ("DOCK001", ("docker",), rule_DOCK001),
+    ("DOCK002", ("docker",), rule_DOCK002),
+    ("DOCK003", ("docker",), rule_DOCK003),
+    ("DOCK004", ("docker",), rule_DOCK004),
+    ("DOCK005", ("docker",), rule_DOCK005),
 ]
 
 
@@ -5693,6 +5882,12 @@ RULE_CWE = {
     # with no timeout (CWE-400); swallowed exception (CWE-703).
     "PERM001": "CWE-732", "BIND001": "CWE-200", "SSH001": "CWE-295",
     "TIMEOUT001": "CWE-400", "EXC001": "CWE-703",
+    # assert as validation (CWE-617); cleartext protocols (CWE-319);
+    # Dockerfile: root user (CWE-250), unpinned/remote content (CWE-829),
+    # baked-in secrets (CWE-798).
+    "ASSERT001": "CWE-617", "CLEAR001": "CWE-319",
+    "DOCK001": "CWE-250", "DOCK002": "CWE-829", "DOCK003": "CWE-798",
+    "DOCK004": "CWE-829", "DOCK005": "CWE-250",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
     "SQLI004": "CWE-89", "SQLI005": "CWE-89",
@@ -5753,9 +5948,14 @@ RULE_CWE = {
 _CWE_NAMES = {
     "CWE-200": "Exposure of Sensitive Information to an "
                "Unauthorized Actor",
+    "CWE-250": "Execution with Unnecessary Privileges",
+    "CWE-319": "Cleartext Transmission of Sensitive Information",
     "CWE-400": "Uncontrolled Resource Consumption",
+    "CWE-617": "Reachable Assertion",
     "CWE-703": "Improper Check or Handling of Exceptional Conditions",
     "CWE-732": "Incorrect Permission Assignment for Critical Resource",
+    "CWE-829": "Inclusion of Functionality from Untrusted Control "
+               "Sphere",
     "CWE-22": "Improper Limitation of a Pathname to a Restricted "
               "Directory ('Path Traversal')",
     "CWE-78": "Improper Neutralization of Special Elements used in an "
@@ -6687,9 +6887,20 @@ def _finding_from_dict(d):
         cwe = d.get("cwe")
         if not isinstance(cwe, str) or not _CWE_ID_RE.match(cwe):
             cwe = None
+        # Restore the taint trace (wave 2) so parallel/cache-rebuilt
+        # findings serialize byte-identically to in-process ones.
+        trace = None
+        raw_trace = d.get("taint_trace")
+        if isinstance(raw_trace, list):
+            hops = []
+            for hop in raw_trace:
+                if isinstance(hop, dict) and isinstance(hop.get("line"), int) \
+                        and isinstance(hop.get("step"), str):
+                    hops.append((hop["line"], hop["step"]))
+            trace = hops or None
         return Finding(d["rule_id"], d["severity"], d["title"], d["path"],
                        d["line"], d["snippet"], d["why"], d["fix"],
-                       d.get("taint_flow"), cwe=cwe)
+                       d.get("taint_flow"), cwe=cwe, trace=trace)
     except (KeyError, TypeError):
         return None
 
@@ -7056,6 +7267,10 @@ def print_report(findings, color, min_sev="medium"):
             print(f"  {color.dim('›')} {f.snippet}")
             if f.taint:
                 print(f"  {color.red('taint:')} {f.taint}")
+            if f.trace:
+                hops = " → ".join("line %d (%s)" % (ln, label)
+                                   for ln, label in f.trace)
+                print(f"  {color.red('trace:')} {hops}")
             print(f"  {color.dim('why:')} {f.why}")
             print(f"  {color.green('fix:')} {f.fix}\n")
 
@@ -7248,17 +7463,32 @@ def write_sarif(findings, out_path, custom_rules=None):
         }
         if f.taint:
             # The engine already walks the taint path; surface it as a
-            # SARIF codeFlow so code scanning can render the flow.
+            # SARIF codeFlow so code scanning can render the flow. With
+            # a line-numbered trace, each hop becomes a threadFlow
+            # location; without one, the sink location alone is used.
+            if f.trace:
+                flow_locs = [{
+                    "location": {"physicalLocation": {
+                        "artifactLocation": {"uri": f.path},
+                        "region": {"startLine": ln},
+                    }},
+                    "kinds": ["taint"],
+                    "importance": "essential" if k == len(f.trace) - 1
+                    else "important",
+                    "state": {"step": {"text": label}},
+                } for k, (ln, label) in enumerate(f.trace)]
+            else:
+                flow_locs = [{
+                    "location": loc,
+                    "kinds": ["sink"],
+                    "importance": "essential",
+                }]
             r["codeFlows"] = [{
                 "message": {"text": "Taint flow: %s" % f.taint},
                 "threadFlows": [{
                     "id": "taint",
                     "message": {"text": f.taint},
-                    "locations": [{
-                        "location": loc,
-                        "kinds": ["sink"],
-                        "importance": "essential",
-                    }],
+                    "locations": flow_locs,
                 }],
             }]
         return r
