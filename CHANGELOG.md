@@ -2,6 +2,17 @@
 
 All notable changes to Loophole are documented here.
 
+## Unreleased
+
+- **DISP001 (Ruby)** — flags dynamic dispatch on user-controlled input
+  (fixes #215): `send` / `public_send` / `__send__` with a tainted
+  method name (direct `params`, a tainted variable, concatenation or
+  `#{…}` interpolation, including dynamic symbols and command-style
+  calls) and `.constantize` on a tainted class name. Literal method
+  names (`:name`, `"name"`), literal class names, and names validated
+  against an allowlist (`ALLOWED.include?(name)`, `name.in?(…)`,
+  `case name`, or a trailing `if`/`unless` guard) stay clean.
+
 ## 1.3.0 — 2026-11-30
 
 ### New rules (62 → 72)
