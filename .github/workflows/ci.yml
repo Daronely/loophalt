@@ -29,6 +29,11 @@ jobs:
             os: ubuntu-22.04
           - python-version: "3.9"
             os: ubuntu-22.04
+        exclude:
+          - python-version: "3.8"
+            os: ubuntu-latest
+          - python-version: "3.9"
+            os: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
