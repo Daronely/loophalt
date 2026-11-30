@@ -2,6 +2,17 @@
 
 All notable changes to Loophole are documented here.
 
+## Unreleased
+
+### Added
+
+- **Inline suppression on the line above (fixes #144)** — a
+  `loophole:ignore` / `loophole: skip` comment on the line immediately
+  above a finding now silences it (eslint `disable-next-line` style),
+  with the same id-list semantics as the same-line form. The two forms
+  stack, and an above-line comment reaches only the next line, so it
+  never leaks onto findings two lines down.
+
 ## 1.3.0 — 2026-11-30
 
 ### New rules (62 → 72)
