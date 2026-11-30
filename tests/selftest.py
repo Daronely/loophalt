@@ -914,8 +914,8 @@ class TestFixtures(unittest.TestCase):
         self.assertIs(merged[0], less_severe)
         self.assertEqual(merged[0].severity, "medium",
                          "deduplication must preserve the first displayed severity")
-        self.assertEqual(merged[0]._threshold_severity, "critical",
-                         "threshold evaluation must retain the strongest severity")
+        self.assertEqual(merged[0]._threshold_severity, "medium",
+                         "threshold evaluation must agree with the displayed severity (issue #198)")
         deduped = loophole._dedupe_findings([
             dup,
             mk(rule_id="SEC002"),            # different rule: kept
@@ -3784,9 +3784,10 @@ class TestMultipleScanPaths(unittest.TestCase):
             self.assertEqual(code, 0,
                              "omitting --fail-on must preserve the previous exit code")
 
-    def test_explicit_fail_on_uses_strongest_overlapping_severity(self):
-        """An explicit threshold must consider the strongest duplicate
-        severity without changing the displayed finding."""
+    def test_explicit_fail_on_agrees_with_displayed_severity(self):
+        """Issue #198: an explicit --fail-on must agree with the
+        displayed finding, not with a severity hidden in a duplicate
+        from another root."""
         with tempfile.TemporaryDirectory() as base:
             shared = os.path.join(base, "shared")
             os.mkdir(shared)
@@ -3806,8 +3807,11 @@ class TestMultipleScanPaths(unittest.TestCase):
                              "the overlapping file should produce one finding")
             self.assertEqual(findings[0]["severity"], "medium",
                              "threshold metadata must not alter report output")
+            self.assertEqual(code, 0,
+                             "a medium finding must not fail --fail-on high")
+            code, _ = scan_many([base, shared], "--fail-on", "medium")
             self.assertEqual(code, 1,
-                             "the explicit high threshold must see the duplicate critical severity")
+                             "a medium finding must fail --fail-on medium")
 
     def test_symlink_spellings_both_scanned(self):
         """Within one root, a file and a symlink to it are both

@@ -7122,9 +7122,10 @@ def _dedupe_findings(findings):
         key = (os.path.abspath(f.path), f.line, f.rule_id, f.title,
                f.snippet, f.taint)
         if key in seen:
-            existing = deduped[seen[key]]
-            if SEV_ORDER[f.severity] < SEV_ORDER[existing._threshold_severity]:
-                existing._threshold_severity = f.severity
+            # Issue #198: keep the threshold severity in sync with the
+            # displayed severity. The copy kept is the first occurrence,
+            # so the exit code must agree with what the report shows
+            # instead of firing on a severity hidden in a duplicate.
             continue
         seen[key] = len(deduped)
         deduped.append(f)
@@ -7198,8 +7199,8 @@ def _scan_roots(plan, excludes, cache_path=None, stats=None,
     afterwards, so a shared file is still reported once. The copy
     kept is the one from the first root in argument order, so its
     reported severity (after that root's .loophole.json overrides) is
-    the one shown; the copies' _threshold_severity is the most severe
-    among them, so --fail-on does not depend on root order. When two
+    the one shown, and --fail-on is decided from that shown severity,
+    so the exit code agrees with the report (issue #198). When two
     roots share the same effective config, the file is scanned once:
     the later root reuses the earlier root's results. Within one
     root every spelling is scanned, so a file and a symlink to it are
