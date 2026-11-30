@@ -40,3 +40,16 @@ user_params = params.require(:user).permit(:name, :email)
 @user = User.new(user_params) # safe: Strong Parameters
 @account.update(params[:account].permit(:name)) # safe: inline permit
 User.new(name: params[:name]) # safe: explicit keys
+
+method = params[:method] || 'show'
+allowed_methods = %w[show index]
+if allowed_methods.include?(method)
+  obj.send(method) # safe: method name validated against an allowlist
+end
+obj.send(method) if allowed_methods.include?(method) # safe: trailing guard
+obj.send(:show) # safe: literal symbol
+user.public_send("show") # safe: literal string
+klass_name = params[:klass]
+raise 'bad class' unless %w[User Post].include?(klass_name)
+klass_name.constantize # safe: class name validated against an allowlist
+'User'.constantize # safe: literal class name
