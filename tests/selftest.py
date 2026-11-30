@@ -2969,8 +2969,13 @@ class TestFixtures(unittest.TestCase):
             out = os.path.join(d, "report.xml")
             loophole.write_junit([finding], out)
             case = ET.parse(out).getroot().find("testcase")
-            self.assertEqual(case.get("classname"), text)
-            self.assertEqual(case.get("name"), text + ":7")
+            # On Python 3.8, ElementTree normalizes \r to \n when parsing
+            # attribute values; 3.9+ preserves \r. Normalize both sides so
+            # the comparison stays meaningful on all versions.
+            self.assertEqual(case.get("classname").replace("\r", "\n"),
+                             text.replace("\r", "\n"))
+            self.assertEqual(case.get("name").replace("\r", "\n"),
+                             (text + ":7").replace("\r", "\n"))
             self.assertIn(text.replace("\r", "\n"), case.findtext("failure"))
 
     def test_gitlab_output(self):
