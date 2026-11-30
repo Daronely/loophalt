@@ -15,7 +15,7 @@ _loophole() {
         -h --help
         --json --sarif --format --annotations --fix-dry --severity --fail-on --exclude --max-size --no-color
         --config --baseline --write-baseline --html --junit --gitlab --cache
-        --jobs --rules --explain
+        --jobs --rules --explain --diff --history
     )
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"

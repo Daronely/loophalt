@@ -1,6 +1,8 @@
 # Fixture: vulnerable Ruby (intentionally insecure — scanner must flag)
 require 'open3'
 require 'securerandom'
+require 'open-uri'
+require 'net/http'
 
 name = params[:name] # tainted
 User.where("name = '#{name}'") # SQLI005 (tainted interpolation)
@@ -63,3 +65,11 @@ obj.send("del_" + params[:suffix]) # DISP001 (concat)
 obj.send("run_#{params[:suffix]}") # DISP001 (interpolation)
 obj.send(:name) # safe: literal symbol
 user.public_send("name") # safe: literal string
+url = params[:url] # tainted
+body = Net::HTTP.get(URI(url)) # SSRF001 (variable-mediated URL)
+feed_body = URI.open(params[:feed]).read # SSRF001 (direct source)
+resp = HTTParty.get(params[:endpoint]) # SSRF001
+RestClient.get(params[:url]) # SSRF001
+Faraday.get("https://api.example.com/#{params[:path]}") # SSRF001 (interpolation)
+data = open(params[:feed]) # SSRF001 (Kernel#open with open-uri)
+Net::HTTP.post(URI(url), "x=1") # SSRF001 (post)

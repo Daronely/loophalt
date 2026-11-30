@@ -50,11 +50,16 @@ import math
 import multiprocessing
 import os
 import re
+import shutil
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 VERSION = "1.3.0"
-CACHE_VERSION = 4
+# v5: findings gained taint_trace (wave 2) — older caches lack it and
+# would serialize differently from a fresh scan, so they are rescanned.
+CACHE_VERSION = 5
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -77,10 +82,10 @@ class Finding:
     """One detected loophole."""
 
     __slots__ = ("rule_id", "severity", "title", "path", "line", "snippet",
-                 "why", "fix", "taint", "cwe", "_threshold_severity")
+                 "why", "fix", "taint", "trace", "cwe", "_threshold_severity")
 
     def __init__(self, rule_id, severity, title, path, line, snippet,
-                 why, fix, taint=None, cwe=None):
+                 why, fix, taint=None, cwe=None, trace=None):
         self.rule_id = rule_id
         self.severity = severity
         self.title = title
@@ -90,6 +95,7 @@ class Finding:
         self.why = why              # why it matters
         self.fix = fix              # how to fix it
         self.taint = taint          # e.g. "req.query.q -> query" or None
+        self.trace = trace          # [(line, label), ...] taint hops or None
         self._threshold_severity = severity
         # CWE id: usually the rule's CWE (RULE_CWE), but a rule may
         # override it per finding when one rule reports distinct
@@ -114,6 +120,9 @@ class Finding:
         }
         if self.taint:
             d["taint_flow"] = self.taint
+        if self.trace:
+            d["taint_trace"] = [{"line": ln, "step": label}
+                                for ln, label in self.trace]
         return d
 
 
@@ -235,6 +244,7 @@ LANG_BY_EXT = {
 LANG_BY_NAME = {
     "rakefile": "rb", "gemfile": "rb", "guardfile": "rb",
     "capfile": "rb", "vagrantfile": "rb", "config.ru": "rb",
+    "dockerfile": "docker",
 }
 
 SHEBANG_SNIFF_BYTES = 128
@@ -296,6 +306,8 @@ def detect_lang(path):
     extensionless scripts are no longer invisible (issue #226).
     """
     base = os.path.basename(path)
+    if base.lower().startswith("dockerfile"):
+        return "docker"  # Dockerfile, Dockerfile.prod, Dockerfile.dev…
     _, ext = os.path.splitext(base)
     if ext:
         return (LANG_BY_EXT.get(ext.lower()) or
@@ -904,6 +916,8 @@ def find_tainted_vars(lines, lang, returners=None, seeds=None):
     """
     returners = returners or {}
     tainted = dict(seeds or {})
+    if lang not in ASSIGN_PATTERNS:
+        return tainted  # e.g. Dockerfile: no taint model, rules are textual
     for line in lines:
         code = _code_line(line, lang)
         stmts = _rb_statements(code) if lang == "rb" else [code]
@@ -1470,9 +1484,61 @@ class Ctx:
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None,
             cwe=None):
+        trace = self._taint_trace(taint, lineno) if taint else None
         return Finding(rule_id, severity, title, self.path, lineno,
                        snippet_of(self.lines, lineno), why, fix, taint,
-                       cwe=cwe)
+                       cwe=cwe, trace=trace)
+
+    def _assignment_line(self, var, before):
+        """Last line < `before` (1-based) that assigns to `var`, or None."""
+        pats = ASSIGN_PATTERNS.get(self.lang)
+        if not pats:
+            return None
+        for idx in range(min(before - 1, len(self.lines)), 0, -1):
+            code = _code_line(self.lines[idx - 1], self.lang)
+            for pat in pats:
+                m = _assign_match(code, pat, self.lang)
+                if m and m.group(1).strip().lstrip("@$") == var:
+                    return idx
+        return None
+
+    def _taint_trace(self, taint, sink_line):
+        """Line-numbered taint hops for a finding (competitor study §1.3).
+
+        The engine's note names the flow ("src -> var -> sink") but not
+        where each hop happened. Walk assignments backwards from the
+        sink through the tainted variables to give the trace Semgrep's
+        --dataflow-traces made standard: input line -> assignment
+        line(s) -> sink line. Best-effort by design: when a hop cannot
+        be located, the walk stops and the partial trace still helps.
+        """
+        parts = [p.strip() for p in taint.split(" -> ")]
+        if len(parts) < 2:
+            return None
+        hops = []
+        var = parts[1] if len(parts) == 3 else None
+        seen = set()
+        cur = sink_line
+        while var and var not in seen and len(hops) < 4:
+            seen.add(var)
+            aline = self._assignment_line(var, cur)
+            if aline is None:
+                break
+            hops.append((aline, var))
+            code = _code_line(self.lines[aline - 1], self.lang)
+            nxt = None
+            for name in self.taint_asof(aline):
+                if name != var and re.search(r"\b%s\b" % re.escape(name), code):
+                    nxt = name
+                    break
+            var, cur = nxt, aline
+        hops.reverse()
+        if not hops:
+            return None
+        trace = [(hops[0][0], "input: %s" % parts[0])]
+        trace += [(ln, "via %s" % v) for ln, v in hops[1:]]
+        trace.append((sink_line, "sink: %s" % parts[-1]))
+        return trace
 
     def _scope_seeds(self, idx):
         """Enter/leave helper-parameter taint (issue #223) at line idx.
@@ -2231,6 +2297,65 @@ def rule_CMD003(ctx):
     return out
 
 
+def _strip_php_shell_sanitizers(expr):
+    """Remove escapeshellarg()/escapeshellcmd() calls from an expression.
+
+    Both functions quote a value so it cannot break out of its shell
+    argument, so whatever they wrap is safe for the CMD rule family
+    (issue #263). Parentheses are balanced and quoted strings are
+    skipped, so a `)` inside a string literal does not end the call.
+    """
+    pat = re.compile(r"(?i)\bescapeshell(?:arg|cmd)\s*\(")
+    out = []
+    i = 0
+    while True:
+        m = pat.search(expr, i)
+        if not m:
+            out.append(expr[i:])
+            break
+        out.append(expr[i:m.start()])
+        depth = 0
+        in_str = None
+        j = m.end() - 1
+        while j < len(expr):
+            ch = expr[j]
+            if in_str:
+                if ch == "\\":
+                    j += 1
+                elif ch == in_str:
+                    in_str = None
+            elif ch in "\"'":
+                in_str = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        i = j + 1
+    return "".join(out)
+
+
+def _php_var_shell_safe(ctx, var, upto):
+    """True when a PHP variable's last assignment before line `upto`
+    builds its value only from string literals, numbers and
+    escapeshellarg()/escapeshellcmd() calls — e.g.
+    $cmd = "convert " . escapeshellarg($_GET["f"]) . " out.png";
+    """
+    rhs = None
+    for line in ctx.lines[:upto - 1]:
+        m = re.match(r"\s*" + re.escape(var) + r"\s*=\s*(.+?)\s*$", line)
+        if m:
+            rhs = m.group(1)
+    if rhs is None:
+        return False
+    cleaned = _strip_php_shell_sanitizers(rhs)
+    cleaned = re.sub(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", "", cleaned)
+    cleaned = cleaned.replace(".", " ").strip().rstrip(";").strip()
+    return cleaned == "" or cleaned.isdigit()
+
+
 def rule_CMD004(ctx):
     """PHP exec/system/shell_exec/passthru with dynamic command."""
     pats = {"php": [r"(?i)\b(exec|system|shell_exec|passthru|popen|"
@@ -2243,6 +2368,13 @@ def rule_CMD004(ctx):
         args = call_args(line, r"(?i)\b" + m.group(1))
         if args is None or is_string_literal(args):
             continue
+        # escapeshellarg()/escapeshellcmd() sanitise what they wrap, so
+        # strip those calls before judging the arguments (issue #263).
+        clean_args = _strip_php_shell_sanitizers(args)
+        bare = re.fullmatch(r"\s*(\$[A-Za-z_]\w*)\s*", clean_args)
+        if bare and _php_var_shell_safe(ctx, bare.group(1), i):
+            continue
+        args = clean_args
         taint_var, taint_src = ctx.flow(args, i)
         if "$" in args or taint_var:
             out.append(ctx.hit(
@@ -5442,7 +5574,441 @@ def rule_XSS006(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 73 rules
+# Competitor-study wave (2026-11-30): provider token formats, placeholder
+# filtering and five Bandit/Gosec idiom rules the top scanners ship and
+# Loophole lacked. See loophole-bench/competitor-study-2026-11-30.md.
+# ---------------------------------------------------------------------------
+
+# Well-known provider token formats (Gitleaks-style). A string matching
+# one of these shapes IS a credential regardless of the variable name,
+# which is exactly the gap SEC001 (name-based) cannot cover.
+_PROVIDER_TOKEN_RES = [
+    r"ghp_[A-Za-z0-9]{36}",                      # GitHub personal token
+    r"gho_[A-Za-z0-9]{36}",                      # GitHub OAuth token
+    r"ghu_[A-Za-z0-9]{36}",                      # GitHub user-to-server
+    r"ghs_[A-Za-z0-9]{36}",                      # GitHub server-to-server
+    r"ghr_[A-Za-z0-9]{36}",                      # GitHub refresh token
+    r"github_pat_[A-Za-z0-9_]{22,}",             # GitHub fine-grained PAT
+    r"glpat-[A-Za-z0-9_-]{20}",                  # GitLab PAT
+    r"sk_live_[A-Za-z0-9]{16,}",                 # Stripe live secret
+    r"rk_live_[A-Za-z0-9]{16,}",                 # Stripe restricted key
+    r"xox[baprs]-[A-Za-z0-9-]{10,}",             # Slack tokens
+    r"AIza[A-Za-z0-9_-]{35}",                    # Google API key
+    r"(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp)://"  # DB URI
+    r"[^\s:'\"@]+:[^\s:'\"@]+@[^\s/'\"]+",       #   with embedded password
+]
+
+
+def rule_SEC006(ctx):
+    """Provider token / credential in a known leaked format."""
+    pat = r"(?:%s)" % "|".join(_PROVIDER_TOKEN_RES)
+    pats = {lang: [pat] for lang in ("js", "py", "go", "php", "rb")}
+
+    def exclude(line):
+        # Documentation placeholders are the top false-positive source
+        # for format-based secret rules (Gitleaks' best-known weakness);
+        # reuse the shared placeholder filter on the matched token.
+        for m in re.finditer(pat, line):
+            if not PLACEHOLDER_RE.search(m.group(0)):
+                return False
+        return True
+
+    return regex_rule(
+        ctx, "SEC006", "critical",
+        "Credential in a known provider token format", pats,
+        "This string matches the exact format of a live provider "
+        "credential (GitHub, GitLab, Stripe, Slack, Google or a database "
+        "URI with an embedded password). Format alone is enough: anyone "
+        "who can read this file can use the credential.",
+        "Revoke the credential at the provider NOW (deleting the line "
+        "does not un-leak it), then load it from an environment variable "
+        "or a secrets manager.",
+        exclude=exclude)
+
+
+def rule_PERM001(ctx):
+    """World-writable file permissions (0777 / 0666)."""
+    pats = {
+        "py": [r"\bos\.chmod\s*\([^)]*0o?(?:777|666)\b",
+               r"\bchmod\s*\([^)]*0o?(?:777|666)\b"],
+        "js": [r"\bchmod(?:Sync)?\s*\([^)]*0o?(?:777|666)\b"],
+        "go": [r"\b(?:os\.Chmod|os\.WriteFile|os\.MkdirAll|ioutil\.WriteFile)"
+               r"\s*\([^)]*0?(?:777|666)\b"],
+        "php": [r"\bchmod\s*\([^)]*0?(?:777|666)\b"],
+        "rb": [r"\bFile\.chmod\s*\([^)]*0?(?:777|666)\b",
+               r"\bchmod\s*\([^)]*0?(?:777|666)\b"],
+    }
+    return regex_rule(
+        ctx, "PERM001", "medium",
+        "World-writable file permissions (0777/0666)", pats,
+        "Permissions 0777/0666 let ANY local user or process read, "
+        "modify or execute the file — including other tenants on a "
+        "shared host. Gosec/Bandit flag this family; only the "
+        "world-writable modes are flagged here, not ordinary 0644/0755.",
+        "Use the least privilege that works: 0644 for files, 0755 for "
+        "directories/executables, 0600 for anything credential-bearing.",
+    )
+
+
+def rule_BIND001(ctx):
+    """Service bound to 0.0.0.0 (all network interfaces)."""
+    pats = {
+        "py": [r"""(?i)\bhost\s*=\s*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\.bind\s*\(\s*\(\s*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\bHTTPServer\s*\(\s*\(\s*['"]0\.0\.0\.0['"]"""],
+        "js": [r"""(?i)\.listen\s*\([^)]*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\bhost\s*:\s*['"]0\.0\.0\.0['"]"""],
+        "go": [r"""(?i)\bListen(?:AndServe)?\s*\(\s*["`]0\.0\.0\.0:""",
+               r"""(?i)\bnet\.Listen\s*\(\s*["`]tcp["`]\s*,\s*["`]0\.0\.0\.0:"""],
+        "php": [r"""(?i)\bstream_socket_server\s*\(\s*['"]tcp://0\.0\.0\.0"""],
+        "rb": [r"""(?i)\b:Host\s*=>\s*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\bhost:\s*['"]0\.0\.0\.0['"]"""],
+    }
+    return regex_rule(
+        ctx, "BIND001", "medium",
+        "Service bound to 0.0.0.0 (all interfaces)", pats,
+        "Binding to 0.0.0.0 exposes the service on every network "
+        "interface, including public ones the developer may not know "
+        "about. Development servers and debug endpoints bound this way "
+        "are a recurring breach entry point.",
+        "Bind to 127.0.0.1 unless the service must be reachable from "
+        "other hosts; when it must, put it behind a firewall or an "
+        "authenticated reverse proxy.",
+    )
+
+
+def rule_SSH001(ctx):
+    """SSH host-key verification disabled."""
+    pats = {
+        "py": [r"\bAutoAddPolicy\b",
+               r"set_missing_host_key_policy\s*\(\s*[^)]*AutoAdd"],
+        "go": [r"\bInsecureIgnoreHostKey\b"],
+        "js": [r"""StrictHostKeyChecking\s*[:=]\s*['"]?no\b"""],
+        "php": [r"""StrictHostKeyChecking\s*[:=]\s*['"]?no\b"""],
+        "rb": [r"\bverify_host_key\s*:\s*(?:false|:never)\b",
+               r"""StrictHostKeyChecking\s*[:=]\s*['"]?no\b"""],
+    }
+    return regex_rule(
+        ctx, "SSH001", "high",
+        "SSH host-key verification disabled", pats,
+        "Accepting any host key (paramiko AutoAddPolicy, Go's "
+        "InsecureIgnoreHostKey, StrictHostKeyChecking=no) removes the "
+        "only check that the SSH server is the machine you meant to "
+        "reach — a man-in-the-middle can impersonate it and harvest "
+        "credentials or session content. The TLS rules do not cover "
+        "SSH, so this needs its own check.",
+        "Pin the server's host key: use RejectPolicy with a known_hosts "
+        "file (paramiko), a real HostKeyCallback (Go), or strict host "
+        "key checking with a provisioned known_hosts entry.",
+    )
+
+
+def rule_TIMEOUT001(ctx):
+    """Python requests call with no timeout."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        m = re.search(r"\brequests\.(get|post|put|delete|head|options|"
+                      r"patch|request)\s*\(", line)
+        if not m:
+            continue
+        args = call_args(line, r"requests\." + m.group(1))
+        if args is None:
+            continue  # call spans lines; a line scanner cannot judge it
+        if re.search(r"\btimeout\s*=", args):
+            continue
+        out.append(ctx.hit(
+            "TIMEOUT001", "medium",
+            "requests call without a timeout", i,
+            "A requests call with no timeout can hang forever on a "
+            "stalled connection, piling up workers/threads until the "
+            "service stops responding (Bandit's B113). The library "
+            "default is no timeout at all.",
+            "Pass an explicit timeout, e.g. timeout=(3.05, 10) for "
+            "connect/read, sized to the slowest legitimate response."))
+    return out
+
+
+def rule_EXC001(ctx):
+    """Python exception silently swallowed (except: pass)."""
+    out = []
+    lines = ctx.lines
+    for i, line in enumerate(lines, 1):
+        m = re.match(r"\s*except\b[^:]*:\s*(pass)?\s*$", line)
+        if not m:
+            continue
+        if m.group(1):
+            swallowed = True
+        else:
+            swallowed = False
+            for nxt in lines[i:]:
+                if not nxt.strip():
+                    continue
+                swallowed = nxt.strip() == "pass"
+                break
+        if swallowed:
+            out.append(ctx.hit(
+                "EXC001", "medium",
+                "Exception silently swallowed (except: pass)", i,
+                "Catching an exception and doing nothing hides bugs, "
+                "failed writes and security errors alike — the program "
+                "continues as if the operation succeeded (Bandit's "
+                "B110 try/except/pass).",
+                "Handle the error, re-raise it, or at minimum log it "
+                "with enough context to debug later."))
+    return out
+
+
+def rule_ASSERT001(ctx):
+    """Python assert used as runtime input validation."""
+    out = []
+    pat = re.compile(
+        r"^\s*assert\b.*\b(req\.|request\.|input\b|params?\b|args\b|"
+        r"headers\b|cookies?\b|session\b|user\b|auth|token)", re.I)
+    for i, line in enumerate(ctx.lines, 1):
+        if pat.search(line):
+            out.append(ctx.hit(
+                "ASSERT001", "medium",
+                "assert used as runtime validation", i,
+                "Python strips assert statements entirely when run "
+                "with -O / PYTHONOPTIMIZE, so a check guarding user "
+                "input, auth or permissions silently disappears in "
+                "optimized production runs (Bandit's B101).",
+                "Validate with a real if/raise: if not condition: "
+                "raise ValueError(...). Keep assert for internal "
+                "invariants that must never fail."))
+    return out
+
+
+def rule_CLEAR001(ctx):
+    """Cleartext FTP/Telnet protocol use."""
+    pats = {
+        "py": [r"\bimport\s+(?:ftplib|telnetlib)\b",
+               r"\b(?:ftplib\.FTP|telnetlib\.Telnet)\s*\("],
+        "php": [r"\bftp_connect\s*\(", r"\bftp_login\s*\("],
+        "js": [r"\brequire\s*\(\s*['\"](?:ftp|telnet-client)['\"]\s*\)",
+               r"\bfrom\s+['\"](?:ftp|telnet-client)['\"]"],
+        "go": [r"\"net/textproto\".*telnet|\"github\.com/.*telnet"],
+    }
+    return regex_rule(
+        ctx, "CLEAR001", "medium",
+        "Cleartext FTP/Telnet protocol", pats,
+        "FTP and Telnet send credentials and data in cleartext — "
+        "anyone on the network path can read or modify them, and both "
+        "protocols are blocked by most modern compliance baselines "
+        "(Bandit B321/B401/B402).",
+        "Use the encrypted equivalent: SFTP/FTPS instead of FTP, "
+        "SSH instead of Telnet, HTTPS instead of HTTP for anything "
+        "sensitive.")
+
+
+# ---------------------------------------------------------------------------
+# Dockerfile rules (competitor study §1.9): a new file type. KICS and
+# Checkov made Dockerfile scanning table stakes for org adoption; the
+# checks are line-based and need no taint model.
+# ---------------------------------------------------------------------------
+
+def rule_DOCK001(ctx):
+    """Dockerfile with no USER instruction (container runs as root)."""
+    for line in ctx.lines:
+        if re.match(r"(?i)\s*USER\s+\S+", line):
+            return []
+    return [ctx.hit(
+        "DOCK001", "medium",
+        "Dockerfile has no USER — container runs as root", 1,
+        "Without a USER instruction the container's processes run as "
+        "root, so a single application compromise is a root compromise "
+        "inside the container, with a much shorter path to the host.",
+        "Create an unprivileged user in the image and add "
+        "`USER <name>` before the entrypoint.")]
+
+
+def rule_DOCK002(ctx):
+    """Base image unpinned or tagged :latest."""
+    out = regex_rule(
+        ctx, "DOCK002", "medium",
+        "Base image unpinned or :latest",
+        {"docker": [r"(?i)^\s*FROM\s+(?:--platform=\S+\s+)?[\w./-]+:(?:latest)\b"]},
+        "A :latest (or moving) base tag makes builds non-reproducible "
+        "and silently pulls whatever upstream publishes next — "
+        "including compromised images.",
+        "Pin the base image to a specific version tag or, better, a "
+        "digest: FROM image:1.2.3@sha256:…")
+    # Untagged FROM (no colon at all) is also unpinned.
+    for i, line in enumerate(ctx.lines, 1):
+        m = re.match(r"(?i)\s*FROM\s+(?:--platform=\S+\s+)?(\S+)", line)
+        if m and ":" not in m.group(1) and "@" not in m.group(1) \
+                and m.group(1).lower() != "scratch":
+            out.append(ctx.hit(
+                "DOCK002", "medium",
+                "Base image unpinned or :latest", i,
+                "This FROM line names no tag or digest, which means "
+                ":latest — builds are non-reproducible and silently "
+                "pull whatever upstream publishes next.",
+                "Pin the base image to a specific version tag or, "
+                "better, a digest: FROM image:1.2.3@sha256:…"))
+    return out
+
+
+def rule_DOCK003(ctx):
+    """Secret-looking value baked into ENV/ARG."""
+    pats = {"docker": [
+        r"(?i)^\s*(?:ENV|ARG)\s+[\w.-]*(?:password|passwd|secret|token|"
+        r"api[_-]?key|private[_-]?key)[\w.-]*\s*[= ]\s*\S+",
+    ]}
+    return regex_rule(
+        ctx, "DOCK003", "high",
+        "Secret value in Dockerfile ENV/ARG", pats,
+        "Values set with ENV/ARG are visible to anyone who can pull "
+        "the image (docker history / image inspect) — the secret ships "
+        "with every copy of the image.",
+        "Pass secrets at runtime (orchestrator secrets, --env-file on "
+        "a trusted host) or use BuildKit secret mounts; never bake "
+        "them into the image.")
+
+
+def rule_DOCK004(ctx):
+    """Remote script piped straight into a shell."""
+    pats = {"docker": [
+        r"(?i)\b(?:curl|wget)\b[^|&;]*\|\s*(?:sudo\s+)?(?:sh|bash|zsh)\b",
+        r"(?i)^\s*ADD\s+https?://",
+    ]}
+    out = regex_rule(
+        ctx, "DOCK004", "high",
+        "Remote content fetched and executed / added unverified", pats,
+        "Piping a remote script into a shell (or ADD-ing a remote "
+        "file) executes whatever the server returns at build time — "
+        "no signature, no checksum, no review.",
+        "Download the artifact, verify its published checksum or "
+        "signature, and COPY the verified file into the image.")
+    return out
+
+
+def rule_DOCK005(ctx):
+    """Container runs a shell-form entrypoint / sudo present."""
+    pats = {"docker": [
+        r"(?i)^\s*RUN\s+.*\bapt-get\s+install\s+[^&;]*\bsudo\b",
+        r"(?i)^\s*RUN\s+.*\bapk\s+add\s+[^&;]*\bsudo\b",
+    ]}
+    return regex_rule(
+        ctx, "DOCK005", "medium",
+        "sudo installed in the image", pats,
+        "sudo inside a container exists to escalate from the app user "
+        "to root — the exact step DOCK001's USER instruction is meant "
+        "to make hard. Images should not carry privilege-escalation "
+        "tools the app does not need.",
+        "Drop sudo from the image; run privileged setup steps as root "
+        "during build, then switch to the unprivileged USER for the "
+        "entrypoint.")
+
+
+# ---------------------------------------------------------------------------
+# Wave 3 (competitor study §3 remainder): Brakeman's Rails XSS idiom,
+# Bearer-style browser-storage / postMessage checks, Gosec's pprof
+# exposure, and archive extraction without a path filter.
+# ---------------------------------------------------------------------------
+
+def rule_XSS007(ctx):
+    """Rails html_safe / raw() on dynamic content (Brakeman's check)."""
+    pats = {"rb": [
+        r"\.html_safe\b",
+        r"\braw\s*\(\s*(?!['\":%])",
+        r"<%==?\s*[^%]*\.html_safe",
+    ]}
+    return regex_rule(
+        ctx, "XSS007", "high",
+        "Rails html_safe / raw() bypasses output escaping", pats,
+        "html_safe and raw() mark a string as trusted HTML, disabling "
+        "Rails' automatic escaping — if any user input reaches the "
+        "string, it renders as live markup (stored/reflected XSS). "
+        "This is Brakeman's signature Rails check.",
+        "Let Rails escape output by default; sanitize rich text with "
+        "sanitize() and an allowlist instead of marking it safe.")
+
+
+def rule_LS001(ctx):
+    """Tokens/secrets stored in localStorage/sessionStorage."""
+    pats = {"js": [
+        r"\b(?:localStorage|sessionStorage)\s*\.\s*setItem\s*\(\s*['\"][^'\"]*"
+        r"(?:token|jwt|secret|password|passwd|auth|session|api[_-]?key)",
+        r"\b(?:localStorage|sessionStorage)\s*(?:\[|\.)\s*\[?\s*['\"]?"
+        r"(?:access[_-]?token|refresh[_-]?token|id[_-]?token|jwt)",
+    ]}
+    return regex_rule(
+        ctx, "LS001", "medium",
+        "Token or secret stored in web storage", pats,
+        "localStorage/sessionStorage is readable by every script on "
+        "the page, so one XSS anywhere exfiltrates stored tokens — "
+        "and unlike cookies, storage entries cannot be marked "
+        "HttpOnly.",
+        "Keep session tokens in HttpOnly, Secure, SameSite cookies; "
+        "store only non-sensitive preferences in web storage.")
+
+
+def rule_MSG001(ctx):
+    """postMessage sent without a target origin."""
+    pats = {"js": [
+        r"\.postMessage\s*\([^,]+,\s*['\"]\*['\"]\s*\)",
+    ]}
+    return regex_rule(
+        ctx, "MSG001", "medium",
+        "postMessage with wildcard target origin", pats,
+        "postMessage(data, '*') delivers the message to any window "
+        "that holds a reference — a malicious frame or popup receives "
+        "whatever the message carries, including tokens.",
+        "Pass the exact expected origin as the second argument, and "
+        "validate event.origin in every message listener.")
+
+
+def rule_PPROF001(ctx):
+    """Go net/http/pprof exposed."""
+    pats = {"go": [
+        r"_\s+\"net/http/pprof\"",
+        r"\bpprof\.(?:Handler|Index|Cmdline|Profile|Symbol|Trace)\b",
+    ]}
+    return regex_rule(
+        ctx, "PPROF001", "medium",
+        "Go pprof debug endpoints exposed", pats,
+        "net/http/pprof serves heap/goroutine profiles and the "
+        "command line over HTTP — in production it leaks memory "
+        "contents (often secrets) and enables profiling-based DoS.",
+        "Import pprof only in debug builds, or serve it on a "
+        "separate authenticated admin listener — never the public "
+        "mux.")
+
+
+def rule_EXTRACT001(ctx):
+    """Archive extraction without a path-traversal filter."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "py" and re.search(r"\.extractall\s*\(", line) \
+                and "filter=" not in line:
+            out.append(ctx.hit(
+                "EXTRACT001", "medium",
+                "zip/tar extractall without a path filter", i,
+                "extractall() without filter='data' (Python 3.12+) "
+                "extracts entries exactly as named in the archive — "
+                "a crafted ../ member writes outside the target "
+                "directory (zip-slip), overwriting code or config.",
+                "Pass filter='data' to extractall, or validate every "
+                "member name resolves inside the destination before "
+                "extracting."))
+        elif ctx.lang == "js" and re.search(
+                r"\bextractall\s*\(|\bunzipper\s*\.\s*Extract\b", line):
+            out.append(ctx.hit(
+                "EXTRACT001", "medium",
+                "Archive extraction without path validation", i,
+                "Extracting an archive without validating member "
+                "paths allows zip-slip: a ../ entry writes outside "
+                "the destination directory.",
+                "Validate each entry path resolves inside the "
+                "destination (or use a library that does) before "
+                "writing it."))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Rule registry — 91 rules
+
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -5520,6 +6086,25 @@ RULES = [
     ("DESER003", ("rb",), rule_DESER003),
     ("MASS001", ("rb",), rule_MASS001),
     ("DISP001", ("rb",), rule_DISP001),
+    ("SEC006", ("js", "py", "go", "php", "rb"), rule_SEC006),
+    ("PERM001", ("js", "py", "go", "php", "rb"), rule_PERM001),
+    ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
+    ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
+    ("TIMEOUT001", ("py",), rule_TIMEOUT001),
+    ("EXC001", ("py",), rule_EXC001),
+    ("ASSERT001", ("py",), rule_ASSERT001),
+    ("CLEAR001", ("js", "py", "go", "php"), rule_CLEAR001),
+    ("DOCK001", ("docker",), rule_DOCK001),
+    ("DOCK002", ("docker",), rule_DOCK002),
+    ("DOCK003", ("docker",), rule_DOCK003),
+    ("DOCK004", ("docker",), rule_DOCK004),
+    ("DOCK005", ("docker",), rule_DOCK005),
+    ("XSS007", ("rb",), rule_XSS007),
+    ("LS001", ("js",), rule_LS001),
+    ("MSG001", ("js",), rule_MSG001),
+    ("PPROF001", ("go",), rule_PPROF001),
+    ("EXTRACT001", ("py", "js"), rule_EXTRACT001),
+
 ]
 
 
@@ -5538,7 +6123,23 @@ RULES = [
 RULE_CWE = {
     # Secrets / hardcoded credentials (CWE-798); private keys (CWE-321).
     "SEC001": "CWE-798", "SEC002": "CWE-798", "SEC003": "CWE-321",
-    "SEC004": "CWE-798", "SEC005": "CWE-798",
+    "SEC004": "CWE-798", "SEC005": "CWE-798", "SEC006": "CWE-798",
+    # World-writable permissions (CWE-732); all-interfaces bind
+    # (CWE-200); SSH host-key verification off (CWE-295); HTTP call
+    # with no timeout (CWE-400); swallowed exception (CWE-703).
+    "PERM001": "CWE-732", "BIND001": "CWE-200", "SSH001": "CWE-295",
+    "TIMEOUT001": "CWE-400", "EXC001": "CWE-703",
+    # assert as validation (CWE-617); cleartext protocols (CWE-319);
+    # Dockerfile: root user (CWE-250), unpinned/remote content (CWE-829),
+    # baked-in secrets (CWE-798).
+    "ASSERT001": "CWE-617", "CLEAR001": "CWE-319",
+    "DOCK001": "CWE-250", "DOCK002": "CWE-829", "DOCK003": "CWE-798",
+    "DOCK004": "CWE-829", "DOCK005": "CWE-250",
+    # wave 3: Rails XSS (CWE-79), web-storage tokens (CWE-922),
+    # postMessage origin (CWE-707), pprof exposure (CWE-489 family —
+    # debug code in production), zip-slip extraction (CWE-22).
+    "XSS007": "CWE-79", "LS001": "CWE-922", "MSG001": "CWE-707",
+    "PPROF001": "CWE-489", "EXTRACT001": "CWE-22",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
     "SQLI004": "CWE-89", "SQLI005": "CWE-89",
@@ -5600,6 +6201,18 @@ RULE_CWE = {
 # Short names for the CWEs used above (MITRE titles, shortened).
 # Used for the SARIF taxa entries.
 _CWE_NAMES = {
+    "CWE-200": "Exposure of Sensitive Information to an "
+               "Unauthorized Actor",
+    "CWE-250": "Execution with Unnecessary Privileges",
+    "CWE-319": "Cleartext Transmission of Sensitive Information",
+    "CWE-400": "Uncontrolled Resource Consumption",
+    "CWE-617": "Reachable Assertion",
+    "CWE-707": "Improper Neutralization",
+    "CWE-922": "Insecure Storage of Sensitive Information",
+    "CWE-703": "Improper Check or Handling of Exceptional Conditions",
+    "CWE-732": "Incorrect Permission Assignment for Critical Resource",
+    "CWE-829": "Inclusion of Functionality from Untrusted Control "
+               "Sphere",
     "CWE-22": "Improper Limitation of a Pathname to a Restricted "
               "Directory ('Path Traversal')",
     "CWE-78": "Improper Neutralization of Special Elements used in an "
@@ -5834,7 +6447,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 73 rules, fired or not) stays fast. Returns {} when the file
+    all 91 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
@@ -6002,6 +6615,10 @@ def write_rules_json(out_path):
 #   # loophole: skip=SEC001,CRY003
 #   // loophole:ignore SEC001     -> space form, same effect ("ignore"
 #                                    is an alias of "skip")
+# A suppression comment may also sit on the line immediately ABOVE the
+# finding (eslint disable-next-line style, issue #144): it silences the
+# next line only, with the same id-list semantics, and stacks with a
+# same-line comment (either one suppresses).
 # ---------------------------------------------------------------------------
 
 _SKIP_RE = re.compile(r"loophole\s*:\s*(?:skip|ignore)\b(.*)",
@@ -6438,8 +7055,14 @@ def scan_file(path, config=None, max_size_kb=None):
             f.severity = overrides[f.rule_id]
             f._threshold_severity = f.severity
     # honor inline suppressions:  # loophole: skip  /  loophole:ignore ID
+    # on the finding's own line, or on the line immediately above it
+    # (eslint disable-next-line style, issue #144). The two forms stack
+    # (either one suppresses), and a comment above a non-finding line
+    # only reaches the next line, so it never leaks two lines down.
     findings = [f for f in findings
-                if not _suppressed(lines[f.line - 1], f.rule_id)]
+                if not _suppressed(lines[f.line - 1], f.rule_id)
+                and not (f.line > 1
+                         and _suppressed(lines[f.line - 2], f.rule_id))]
     findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
     return findings
 
@@ -6523,9 +7146,20 @@ def _finding_from_dict(d):
         cwe = d.get("cwe")
         if not isinstance(cwe, str) or not _CWE_ID_RE.match(cwe):
             cwe = None
+        # Restore the taint trace (wave 2) so parallel/cache-rebuilt
+        # findings serialize byte-identically to in-process ones.
+        trace = None
+        raw_trace = d.get("taint_trace")
+        if isinstance(raw_trace, list):
+            hops = []
+            for hop in raw_trace:
+                if isinstance(hop, dict) and isinstance(hop.get("line"), int) \
+                        and isinstance(hop.get("step"), str):
+                    hops.append((hop["line"], hop["step"]))
+            trace = hops or None
         return Finding(d["rule_id"], d["severity"], d["title"], d["path"],
                        d["line"], d["snippet"], d["why"], d["fix"],
-                       d.get("taint_flow"), cwe=cwe)
+                       d.get("taint_flow"), cwe=cwe, trace=trace)
     except (KeyError, TypeError):
         return None
 
@@ -6630,9 +7264,10 @@ def _dedupe_findings(findings):
         key = (os.path.abspath(f.path), f.line, f.rule_id, f.title,
                f.snippet, f.taint)
         if key in seen:
-            existing = deduped[seen[key]]
-            if SEV_ORDER[f.severity] < SEV_ORDER[existing._threshold_severity]:
-                existing._threshold_severity = f.severity
+            # Issue #198: keep the threshold severity in sync with the
+            # displayed severity. The copy kept is the first occurrence,
+            # so the exit code must agree with what the report shows
+            # instead of firing on a severity hidden in a duplicate.
             continue
         seen[key] = len(deduped)
         deduped.append(f)
@@ -6706,8 +7341,8 @@ def _scan_roots(plan, excludes, cache_path=None, stats=None,
     afterwards, so a shared file is still reported once. The copy
     kept is the one from the first root in argument order, so its
     reported severity (after that root's .loophole.json overrides) is
-    the one shown; the copies' _threshold_severity is the most severe
-    among them, so --fail-on does not depend on root order. When two
+    the one shown, and --fail-on is decided from that shown severity,
+    so the exit code agrees with the report (issue #198). When two
     roots share the same effective config, the file is scanned once:
     the later root reuses the earlier root's results. Within one
     root every spelling is scanned, so a file and a symlink to it are
@@ -6892,6 +7527,10 @@ def print_report(findings, color, min_sev="medium"):
             print(f"  {color.dim('›')} {f.snippet}")
             if f.taint:
                 print(f"  {color.red('taint:')} {f.taint}")
+            if f.trace:
+                hops = " → ".join("line %d (%s)" % (ln, label)
+                                   for ln, label in f.trace)
+                print(f"  {color.red('trace:')} {hops}")
             print(f"  {color.dim('why:')} {f.why}")
             print(f"  {color.green('fix:')} {f.fix}\n")
 
@@ -7058,21 +7697,63 @@ def write_sarif(findings, out_path, custom_rules=None):
             entry["help"] = {"text": rule["fix"]}
         rules.append(entry)
     level = _SARIF_LEVEL
-    results = [{
-        "ruleId": f.rule_id,
-        "level": level[f.severity],
-        "message": {"text": f"{f.title} — {f.fix}"},
-        "taxa": [{"id": f.cwe, "index": taxa_index[f.cwe],
-                  "toolComponent": {"guid": _CWE_TAXONOMY_GUID}}]
-        if f.cwe else [],
-        "locations": [{
-            "physicalLocation": {
-                "artifactLocation": {"uri": f.path},
-                "region": {"startLine": f.line,
-                           "snippet": {"text": f.snippet}},
-            }
-        }],
-    } for f in findings]
+
+    def _result(f):
+        loc = {"physicalLocation": {
+            "artifactLocation": {"uri": f.path},
+            "region": {"startLine": f.line,
+                       "snippet": {"text": f.snippet}},
+        }}
+        # partialFingerprints let GitHub code scanning track a finding
+        # across runs and line moves (Semgrep/CodeQL both emit them).
+        # Keyed on rule + file + the line's own text, not its number,
+        # so unrelated edits above the finding do not churn it.
+        fp = hashlib.sha1(
+            ("%s|%s|%s" % (f.rule_id, f.path, f.snippet.strip()))
+            .encode("utf-8", "replace")).hexdigest()
+        r = {
+            "ruleId": f.rule_id,
+            "level": level[f.severity],
+            "message": {"text": f"{f.title} — {f.fix}"},
+            "taxa": [{"id": f.cwe, "index": taxa_index[f.cwe],
+                      "toolComponent": {"guid": _CWE_TAXONOMY_GUID}}]
+            if f.cwe else [],
+            "locations": [loc],
+            "partialFingerprints": {"loophole/v1": fp},
+        }
+        if f.taint:
+            # The engine already walks the taint path; surface it as a
+            # SARIF codeFlow so code scanning can render the flow. With
+            # a line-numbered trace, each hop becomes a threadFlow
+            # location; without one, the sink location alone is used.
+            if f.trace:
+                flow_locs = [{
+                    "location": {"physicalLocation": {
+                        "artifactLocation": {"uri": f.path},
+                        "region": {"startLine": ln},
+                    }},
+                    "kinds": ["taint"],
+                    "importance": "essential" if k == len(f.trace) - 1
+                    else "important",
+                    "state": {"step": {"text": label}},
+                } for k, (ln, label) in enumerate(f.trace)]
+            else:
+                flow_locs = [{
+                    "location": loc,
+                    "kinds": ["sink"],
+                    "importance": "essential",
+                }]
+            r["codeFlows"] = [{
+                "message": {"text": "Taint flow: %s" % f.taint},
+                "threadFlows": [{
+                    "id": "taint",
+                    "message": {"text": f.taint},
+                    "locations": flow_locs,
+                }],
+            }]
+        return r
+
+    results = [_result(f) for f in findings]
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -7529,9 +8210,89 @@ def build_parser():
                         "are identical at any job count (see README)")
     s.add_argument("--rules", action="store_true",
                    help="list all rule IDs and exit")
+    s.add_argument("--diff", metavar="REF", default=None,
+                   help="only report findings on lines changed vs the "
+                        "given git ref (e.g. --diff HEAD, --diff "
+                        "origin/main) — for PR-scoped CI scans")
+    s.add_argument("--history", action="store_true",
+                   help="scan the git HISTORY (all refs) of the target "
+                        "repo instead of its working tree — catches "
+                        "secrets that were committed and later removed")
     s.add_argument("--explain", metavar="RULEID",
                    help="show detail for one rule ID and exit")
     return p
+
+
+def _changed_lines(root, ref):
+    """{abspath: set(line numbers)} added/modified under `root` vs the
+    git ref, from `git diff --unified=0 --relative`. Raises ValueError
+    with git's own message when the ref or repo cannot be read."""
+    proc = subprocess.run(
+        ["git", "-C", root, "diff", "--unified=0", "--no-color",
+         "--relative", ref, "--", "."],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ValueError((proc.stderr or "git diff failed").strip())
+    changed = {}
+    cur = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target == "/dev/null" or not target.startswith("b/"):
+                cur = None
+                continue
+            cur = os.path.abspath(os.path.join(root, target[2:]))
+            changed.setdefault(cur, set())
+        elif line.startswith("@@") and cur is not None:
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            if m:
+                start = int(m.group(1))
+                count = int(m.group(2)) if m.group(2) is not None else 1
+                for ln in range(start, start + count):
+                    changed[cur].add(ln)
+    return changed
+
+
+def _materialize_history(root, cap=2000):
+    """Write every unique blob from the repo's history (all refs)
+    into a temp tree as <sha12>/<path>, so the normal scanner can run
+    over history unchanged. Returns (tmpdir, {tmpfile: (path, sha)},
+    total_blobs). Raises ValueError when root is not a git repo."""
+    def git(*a):
+        proc = subprocess.run(["git", "-C", root] + list(a),
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise ValueError((proc.stderr or "git failed").strip())
+        return proc.stdout
+    git("rev-parse", "--git-dir")
+    paths = {}
+    for line in git("rev-list", "--all", "--objects").splitlines():
+        sha, _, path = line.partition(" ")
+        if path and sha not in paths:
+            paths[sha] = path
+    types = {}
+    for line in git("cat-file", "--batch-all-objects",
+                    "--batch-check=%(objectname) %(objecttype)"
+                    ).splitlines():
+        sha, _, t = line.partition(" ")
+        types[sha] = t
+    blobs = sorted(s for s, t in types.items()
+                   if t == "blob" and s in paths)
+    total = len(blobs)
+    tmpdir = tempfile.mkdtemp(prefix="loophole-history-")
+    mapping = {}
+    for sha in blobs[:cap]:
+        rel = paths[sha]
+        dest = os.path.join(tmpdir, sha[:12], rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        proc = subprocess.run(["git", "-C", root, "cat-file", "blob", sha],
+                              capture_output=True)
+        if proc.returncode != 0 or len(proc.stdout) > 1024 * 1024:
+            continue
+        with open(dest, "wb") as fh:
+            fh.write(proc.stdout)
+        mapping[os.path.abspath(dest)] = (rel, sha)
+    return tmpdir, mapping, total
 
 
 def _write_report(write, out_path, label):
@@ -7614,10 +8375,34 @@ def main(argv=None):
     color = Color(use_color)
 
     excludes = [e.strip() for e in args.exclude.split(",") if e.strip()]
+    # --history: materialize every unique blob version from the repo's
+    # git history into a temp tree and scan THAT; config/ignore still
+    # come from the real root. Findings are re-labelled path@sha after
+    # the scan (below).
+    history_map = None
+    scan_paths = args.paths
+    if getattr(args, "history", False):
+        if len(args.paths) != 1:
+            print("loophole: --history takes exactly one repo path",
+                  file=sys.stderr)
+            return 2
+        try:
+            tmpdir, history_map, total_blobs = _materialize_history(
+                args.paths[0])
+        except ValueError as exc:
+            print(f"loophole: --history: {exc}", file=sys.stderr)
+            return 2
+        import atexit
+        atexit.register(shutil.rmtree, tmpdir, ignore_errors=True)
+        print(f"loophole: scanning {len(history_map)} unique file "
+              f"version(s) from git history ({total_blobs} blobs)",
+              file=sys.stderr)
+        scan_paths = [tmpdir]
     # Each root keeps its own .loophole.json / .loopholeignore; an
     # explicit --config wins for every root.
-    plan = [(root, load_config(args.config, root),
-             load_ignore_patterns(root)) for root in args.paths]
+    plan = [(root, load_config(args.config, orig),
+             load_ignore_patterns(orig))
+            for root, orig in zip(scan_paths, args.paths)]
     stats = {}
     findings, ignored = _scan_roots(plan, excludes,
                                     cache_path=args.cache, stats=stats,
@@ -7634,6 +8419,29 @@ def main(argv=None):
     # keeps the cache severity-agnostic.
     findings = [f for f in findings
                 if SEV_ORDER[f.severity] <= SEV_ORDER[args.severity]]
+
+    if getattr(args, "diff", None):
+        # Diff-aware scan (competitor study): keep only findings on
+        # lines the change actually touched, so a PR scan is not
+        # drowned in pre-existing findings on legacy lines.
+        changed = {}
+        for root in args.paths:
+            base = root if os.path.isdir(root) else os.path.dirname(root)
+            try:
+                changed.update(_changed_lines(base, args.diff))
+            except ValueError as exc:
+                print(f"loophole: --diff {args.diff}: {exc}",
+                      file=sys.stderr)
+                return 2
+        findings = [f for f in findings
+                    if f.line in changed.get(os.path.abspath(f.path),
+                                             set())]
+
+    if history_map:
+        for f in findings:
+            orig = history_map.get(os.path.abspath(f.path))
+            if orig:
+                f.path = f"{orig[0]}@{orig[1][:8]}"
 
     if stats.get("scanned", 0) == 0:
         # A scan whose only scannable files were ignored or excluded

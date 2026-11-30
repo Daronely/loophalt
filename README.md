@@ -285,7 +285,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (73)
+## Rules (91)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -305,6 +305,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-sec003"></a>SEC003 | critical | Private key material in source |
 | <a name="rule-sec004"></a>SEC004 | high | AWS access key ID (`AKIA…`) |
 | <a name="rule-sec005"></a>SEC005 | medium | High-entropy secret-like string (Shannon entropy) |
+| <a name="rule-sec006"></a>SEC006 | critical | Credential in a known provider token format (GitHub `ghp_`/`github_pat_`, GitLab `glpat-`, Stripe `sk_live_`, Slack `xox*`, Google `AIza`, database URIs with embedded passwords) — documentation placeholders stay silent |
 | <a name="rule-sqli001"></a>SQLI001 | high | SQL string building — JS/TS (`"…"+`, template literals) |
 | <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`); also Django `.raw()`/`.extra()` and SQLAlchemy `text()` |
 | <a name="rule-sqli003"></a>SQLI003 | high | SQL string building — Go (`fmt.Sprintf`, concat) |
@@ -373,6 +374,23 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-deser003"></a>DESER003 | high | `Marshal.load` / `YAML.load` on dynamic data (Ruby) — `Marshal.load` on dynamic data of unknown origin is medium |
 | <a name="rule-xss006"></a>XSS006 | high | Python `mark_safe()` / `Markup()` on dynamic values, Jinja `safe` filter on dynamic expressions, `autoescape=False` |
 | <a name="rule-mass001"></a>MASS001 | high | Rails mass assignment — `.new` / `.create` / `.update` / `.assign_attributes` / `.update_attributes` with raw `params` (Strong Parameters `.permit(...)` stays silent) |
+| <a name="rule-perm001"></a>PERM001 | medium | World-writable file permissions — `chmod` with 0777/0666 (ordinary 0644/0755 stay silent) |
+| <a name="rule-bind001"></a>BIND001 | medium | Service bound to `0.0.0.0` (all network interfaces) instead of `127.0.0.1` |
+| <a name="rule-ssh001"></a>SSH001 | high | SSH host-key verification disabled — paramiko `AutoAddPolicy`, Go `InsecureIgnoreHostKey`, `StrictHostKeyChecking=no`, Rails `verify_host_key: false` |
+| <a name="rule-timeout001"></a>TIMEOUT001 | medium | Python `requests` call with no `timeout` (can hang forever) |
+| <a name="rule-exc001"></a>EXC001 | medium | Python exception silently swallowed (`except: pass`) |
+| <a name="rule-assert001"></a>ASSERT001 | medium | Python `assert` used as runtime validation (stripped under `-O`) |
+| <a name="rule-clear001"></a>CLEAR001 | medium | Cleartext FTP/Telnet protocol use |
+| <a name="rule-dock001"></a>DOCK001 | medium | Dockerfile with no `USER` (container runs as root) |
+| <a name="rule-dock002"></a>DOCK002 | medium | Base image unpinned or `:latest` |
+| <a name="rule-dock003"></a>DOCK003 | high | Secret value baked into Dockerfile `ENV`/`ARG` |
+| <a name="rule-dock004"></a>DOCK004 | high | Remote script piped to shell / remote `ADD` in Dockerfile |
+| <a name="rule-dock005"></a>DOCK005 | medium | `sudo` installed in the container image |
+| <a name="rule-xss007"></a>XSS007 | high | Rails `html_safe` / `raw()` bypassing output escaping |
+| <a name="rule-ls001"></a>LS001 | medium | Token or secret stored in `localStorage`/`sessionStorage` |
+| <a name="rule-msg001"></a>MSG001 | medium | `postMessage` with wildcard (`*`) target origin |
+| <a name="rule-pprof001"></a>PPROF001 | medium | Go `net/http/pprof` debug endpoints exposed |
+| <a name="rule-extract001"></a>EXTRACT001 | medium | Archive `extractall` without a path-traversal filter |
 
 Each finding carries: rule id, severity, `file:line`, code snippet, taint
 path (when tracked), *why it matters*, and a *fix suggestion*.
@@ -466,6 +484,22 @@ languages where `=` looks odd in comments:
 ```js
 res.cookie('session', id, opts);  // loophole:ignore COOKIE001
 ```
+
+A suppression comment can also sit on the line immediately **above** the
+finding, eslint `disable-next-line` style — useful on long lines (minified
+code, long SQL strings, generated code you cannot reformat) where there is
+nowhere to put a trailing comment:
+
+```python
+# loophole:ignore EVAL001
+eval(user_input)
+```
+
+The same id-list semantics apply (`skip=`, `ignore`, bare form), and the
+two forms stack: a finding is silenced when either its own line or the
+line above carries a covering comment. An above-line comment reaches only
+the next line — a suppression above a non-finding line never leaks onto
+findings two lines down.
 
 ## Configuration
 

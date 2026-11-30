@@ -2,6 +2,8 @@
 require 'open3'
 require 'securerandom'
 require 'json'
+require 'open-uri'
+require 'net/http'
 
 name = params[:name] || 'guest'
 User.where("name = ?", name)
@@ -53,3 +55,12 @@ klass_name = params[:klass]
 raise 'bad class' unless %w[User Post].include?(klass_name)
 klass_name.constantize # safe: class name validated against an allowlist
 'User'.constantize # safe: literal class name
+URI.open("https://example.com/feed.xml").read # safe: fixed URL
+feed = Net::HTTP.get(URI("https://example.com/api")) # safe: fixed URL
+HTTParty.get("https://example.com/status") # safe: fixed URL
+RestClient.get("https://example.com/status") # safe: fixed URL
+Faraday.get("https://example.com/health") # safe: fixed URL
+open("https://example.com/feed.xml") # safe: fixed URL (open-uri)
+URI.open('https://example.com/#{feed}') # safe: single quotes, no interpolation
+
+# Net::HTTP.get(params[:url]) in a comment must stay silent

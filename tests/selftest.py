@@ -249,10 +249,12 @@ EXPECTED = {
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006"},
+    "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
-                   "HDR001", "CRY005", "ERR001", "CORS001"},
+                   "HDR001", "CRY005", "ERR001", "CORS001", "SSRF001", "PATH001",
+                   "PATH002"},
     "go_bare_listen.go": {"HDR001", "SEC002"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -325,8 +327,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 73, "SARIF should list all 73 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 73,
+        self.assertEqual(len(rules), 91, "SARIF should list all 91 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 91,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -360,11 +362,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 53)
+        self.assertEqual(len(lines), 55)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
         self.assertEqual(len(errors), 40)
-        self.assertEqual(len(warnings), 13)
+        self.assertEqual(len(warnings), 15)
         for line in lines:
             self.assertRegex(
                 line,
@@ -554,13 +556,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 73 rules with full
-        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 91 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 73)
+        self.assertEqual(len(rules), 91)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -678,7 +679,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("73 rules total", proc.stdout)
+        self.assertIn("91 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -795,8 +796,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 73,
-                         "--rules should list 73 rule IDs")
+        self.assertEqual(len(ids), 91,
+                         "--rules should list 91 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -871,12 +872,15 @@ class TestFixtures(unittest.TestCase):
                 suffix=".py", mode="w", delete=False) as tmp:
             tmp.write('API_KEY = "sk-live-abcdef1234567890"  '
                       '# loophole: skip=SEC001\n')
+            # issue #144: the skip comment above now silences the
+            # next line too, so the control line sits two lines below it
+            tmp.write('\n')
             tmp.write('SECRET_KEY = "sk-live-abcdef1234567890"\n')
             path = tmp.name
         try:
             findings = loophole.scan_file(path)
             line1 = {f.rule_id for f in findings if f.line == 1}
-            line2 = {f.rule_id for f in findings if f.line == 2}
+            line2 = {f.rule_id for f in findings if f.line == 3}
             self.assertNotIn("SEC001", line1,
                              "suppression comment did not silence line 1")
             self.assertIn("SEC001", line2,
@@ -909,8 +913,8 @@ class TestFixtures(unittest.TestCase):
         self.assertIs(merged[0], less_severe)
         self.assertEqual(merged[0].severity, "medium",
                          "deduplication must preserve the first displayed severity")
-        self.assertEqual(merged[0]._threshold_severity, "critical",
-                         "threshold evaluation must retain the strongest severity")
+        self.assertEqual(merged[0]._threshold_severity, "medium",
+                         "threshold evaluation must agree with the displayed severity (issue #198)")
         deduped = loophole._dedupe_findings([
             dup,
             mk(rule_id="SEC002"),            # different rule: kept
@@ -2077,6 +2081,9 @@ class TestFixtures(unittest.TestCase):
                       '# loophole:ignore=SEC001\n')
             tmp.write('AUTH_TOKEN = "sk-live-abcdef1234567890"  '
                       '# loophole:ignore\n')
+            # issue #144: the bare ignore above now silences the
+            # next line too, so the control line sits two lines below it
+            tmp.write('\n')
             tmp.write('CLIENT_SECRET = "sk-live-abcdef1234567890"\n')
             path = tmp.name
         try:
@@ -2088,8 +2095,48 @@ class TestFixtures(unittest.TestCase):
                 self.assertNotIn(
                     "SEC001", by_line.get(ln, set()),
                     f"loophole:ignore did not silence line {ln}")
-            self.assertIn("SEC001", by_line.get(4, set()),
+            self.assertIn("SEC001", by_line.get(5, set()),
                           "unsuppressed line should still fire")
+        finally:
+            os.unlink(path)
+
+    def test_suppression_next_line(self):
+        """Issue #144: a loophole:ignore comment on the line above a
+        finding suppresses it (disable-next-line style), but only the
+        next line and only the listed rule; the two forms stack."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write("import sys\n")                                   # 1
+            tmp.write("x = sys.argv[1]\n")                              # 2
+            tmp.write("# loophole:ignore EVAL001\n")                    # 3
+            tmp.write("eval(x)\n")                                      # 4 suppressed
+            tmp.write("eval(x)\n")                                      # 5 fires: two lines below
+            tmp.write("# loophole:ignore EVAL001\n")                    # 6
+            tmp.write("eval(x); API_KEY = \"sk-live-abcdefgh12345678\"\n")  # 7 EVAL001 off, SEC001 fires
+            tmp.write("eval(x)  # loophole:ignore EVAL001\n")           # 8 same-line still works
+            tmp.write("# loophole:ignore EVAL001\n")                    # 9
+            tmp.write("eval(x)  # loophole:ignore SEC001\n")           # 10 stacked: both forms
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_line = {}
+            for f in findings:
+                by_line.setdefault(f.line, set()).add(f.rule_id)
+            self.assertNotIn("EVAL001", by_line.get(4, set()),
+                             "above-line ignore did not silence line 4")
+            self.assertIn("EVAL001", by_line.get(5, set()),
+                          "ignore leaked two lines below its comment")
+            self.assertNotIn("EVAL001", by_line.get(7, set()),
+                             "above-line ignore must cover only EVAL001")
+            self.assertIn("SEC001", by_line.get(7, set()),
+                          "another rule on the ignored line must still fire")
+            self.assertNotIn("EVAL001", by_line.get(8, set()),
+                             "same-line ignore regressed")
+            self.assertNotIn("EVAL001", by_line.get(10, set()),
+                             "stacked above-line + same-line ignore "
+                             "did not silence line 10")
         finally:
             os.unlink(path)
 
@@ -3201,8 +3248,8 @@ class TestPrecommit(unittest.TestCase):
         hook = data[0]
         self.assertEqual(hook["id"], "loophole")
         self.assertEqual(hook["name"], "Loophole security scan")
-        self.assertEqual(hook["language"], "script")
-        self.assertEqual(hook["entry"], "scripts/loophole-pre-commit.sh")
+        self.assertEqual(hook["language"], "python")
+        self.assertEqual(hook["entry"], "loophole scan")
         for tag in ("javascript", "jsx", "ts", "tsx", "python", "go",
                     "php"):
             self.assertIn(tag, hook["types_or"],
@@ -3213,8 +3260,8 @@ class TestPrecommit(unittest.TestCase):
         with open(self.HOOKS_FILE) as fh:
             text = fh.read()
         for needle in ("id: loophole", "name: Loophole security scan",
-                       "entry: scripts/loophole-pre-commit.sh",
-                       "language: script", "types_or:"):
+                       "entry: loophole scan",
+                       "language: python", "types_or:"):
             self.assertIn(needle, text)
 
     def test_hook_entry_is_executable(self):
@@ -3398,13 +3445,18 @@ class TestCache(unittest.TestCase):
         """Follow-up bot review on PR #112: CACHE_VERSION was bumped
         to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
         cache written as version 3 must be rescanned — a stale EVAL003
-        entry must not keep reporting CWE-95."""
+        entry must not keep reporting CWE-95. (Since bumped to 5 when
+        findings gained taint_trace; the version-3 rejection behaviour
+        asserted here is unchanged.)"""
         sys.path.insert(0, ROOT)
         import loophole
-        self.assertEqual(loophole.CACHE_VERSION, 4,
-                         "CACHE_VERSION must be 4 after the EVAL003 remap")
-        self.assertEqual(loophole.VERSION, "1.2.2",
-                         "VERSION must stay unchanged by the cache bump")
+        self.assertEqual(loophole.CACHE_VERSION, 5,
+                         "CACHE_VERSION must be 5 after taint_trace")
+        # The original guard pinned VERSION to the release current when
+        # PR #112 landed; releases since then (1.3.0) legitimately move
+        # VERSION, so assert its shape instead of a frozen value.
+        self.assertRegex(loophole.VERSION, r"^\d+\.\d+\.\d+$",
+                         "VERSION must be a release version string")
         with tempfile.TemporaryDirectory() as d:
             self._tree(d)
             cache = os.path.join(d, "cache.json")
@@ -3789,9 +3841,10 @@ class TestMultipleScanPaths(unittest.TestCase):
             self.assertEqual(code, 0,
                              "omitting --fail-on must preserve the previous exit code")
 
-    def test_explicit_fail_on_uses_strongest_overlapping_severity(self):
-        """An explicit threshold must consider the strongest duplicate
-        severity without changing the displayed finding."""
+    def test_explicit_fail_on_agrees_with_displayed_severity(self):
+        """Issue #198: an explicit --fail-on must agree with the
+        displayed finding, not with a severity hidden in a duplicate
+        from another root."""
         with tempfile.TemporaryDirectory() as base:
             shared = os.path.join(base, "shared")
             os.mkdir(shared)
@@ -3811,8 +3864,11 @@ class TestMultipleScanPaths(unittest.TestCase):
                              "the overlapping file should produce one finding")
             self.assertEqual(findings[0]["severity"], "medium",
                              "threshold metadata must not alter report output")
+            self.assertEqual(code, 0,
+                             "a medium finding must not fail --fail-on high")
+            code, _ = scan_many([base, shared], "--fail-on", "medium")
             self.assertEqual(code, 1,
-                             "the explicit high threshold must see the duplicate critical severity")
+                             "a medium finding must fail --fail-on medium")
 
     def test_symlink_spellings_both_scanned(self):
         """Within one root, a file and a symlink to it are both
@@ -3984,6 +4040,77 @@ class TestScanTargetValidation(unittest.TestCase):
     """A missing scan target must not look like a clean scan (issue #68):
     exit 2 and name the path; a target with nothing scannable warns but
     keeps normal scan semantics."""
+
+    def test_diff_scan_reports_only_changed_lines(self):
+        """--diff REF keeps findings on changed lines and drops the
+        pre-existing ones on untouched lines (diff-aware scan)."""
+        import shutil as _shutil
+        if _shutil.which("git") is None:
+            self.skipTest("git not available")
+        base = tempfile.mkdtemp()
+        try:
+            def git(*a):
+                subprocess.run(["git", "-C", base] + list(a),
+                               capture_output=True, text=True, check=True)
+            git("init", "-q", ".")
+            git("config", "user.email", "t@t.t")
+            git("config", "user.name", "t")
+            app = os.path.join(base, "app.py")
+            with open(app, "w") as fh:
+                fh.write('import subprocess\nx = 1\n'
+                         'subprocess.call("ls " + y, shell=True)\n')
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            with open(app, "w") as fh:
+                fh.write('import subprocess\nx = 1\n'
+                         'subprocess.call("ls " + y, shell=True)\n'
+                         'z = 2\npassword = "hunter2secret"\n')
+            code, report = scan_json(base)
+            self.assertEqual(len(report["findings"]), 2,
+                             "full scan sees both findings")
+            code, report = scan_json(base, "--diff", "HEAD")
+            findings = report["findings"]
+            self.assertEqual(len(findings), 1,
+                             "--diff keeps only the changed-line finding")
+            self.assertEqual(findings[0]["rule_id"], "SEC002")
+            self.assertEqual(findings[0]["line"], 5)
+        finally:
+            shutil.rmtree(base)
+
+    def test_history_scan_finds_removed_secret(self):
+        """--history scans committed blobs, so a secret that was
+        committed and later removed is still reported (path@sha)."""
+        import shutil as _shutil
+        if _shutil.which("git") is None:
+            self.skipTest("git not available")
+        base = tempfile.mkdtemp()
+        try:
+            def git(*a):
+                subprocess.run(["git", "-C", base] + list(a),
+                               capture_output=True, text=True, check=True)
+            git("init", "-q", ".")
+            git("config", "user.email", "t@t.t")
+            git("config", "user.name", "t")
+            app = os.path.join(base, "app.py")
+            with open(app, "w") as fh:
+                fh.write('password = "oldsecret123"\nx = 1\n')
+            git("add", "-A")
+            git("commit", "-qm", "add app with secret")
+            with open(app, "w") as fh:
+                fh.write("x = 1\n")
+            git("add", "-A")
+            git("commit", "-qm", "remove secret")
+            code, report = scan_json(base)
+            self.assertEqual(report["findings"], [],
+                             "working tree is clean after removal")
+            code, report = scan_json(base, "--history")
+            self.assertEqual(len(report["findings"]), 1)
+            f = report["findings"][0]
+            self.assertEqual(f["rule_id"], "SEC002")
+            self.assertTrue(f["path"].startswith("app.py@"),
+                            f"history finding is labelled path@sha: {f['path']}")
+        finally:
+            shutil.rmtree(base)
 
     def test_missing_path_exits_2_and_names_the_path(self):
         base = tempfile.mkdtemp()

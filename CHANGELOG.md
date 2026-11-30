@@ -4,6 +4,8 @@ All notable changes to Loophole are documented here.
 
 ## Unreleased
 
+### Added
+
 - **DISP001 (Ruby)** — flags dynamic dispatch on user-controlled input
   (fixes #215): `send` / `public_send` / `__send__` with a tainted
   method name (direct `params`, a tainted variable, concatenation or
@@ -12,6 +14,49 @@ All notable changes to Loophole are documented here.
   names (`:name`, `"name"`), literal class names, and names validated
   against an allowlist (`ALLOWED.include?(name)`, `name.in?(…)`,
   `case name`, or a trailing `if`/`unless` guard) stay clean.
+
+- **Git-history scan (`--history`)** — scan every unique blob version
+  across all refs instead of the working tree, so secrets that were
+  committed and later removed are still caught; findings are labelled
+  `path@<blob-sha>`.
+- **Diff-aware scan (`--diff REF`)** — report only findings on lines
+  changed vs a git ref, so PR/CI scans surface what the change
+  introduced instead of every pre-existing finding (Semgrep-style
+  baseline-relative scanning).
+- **Competitor-study wave 3 (85 → 90 rules)** — XSS007 (Rails
+  `html_safe`/`raw()`, Brakeman's signature check), LS001 (tokens in
+  web storage), MSG001 (`postMessage` wildcard origin), PPROF001 (Go
+  pprof exposure), EXTRACT001 (`extractall` without a path filter /
+  zip-slip).
+
+- **Competitor-study wave 2 (78 → 85 rules) + taint traces** — new
+  Dockerfile file type with DOCK001–DOCK005 (root user, unpinned base,
+  baked-in secrets, curl-pipe-shell / remote ADD, sudo in image);
+  ASSERT001 (`assert` as runtime validation, stripped under `-O`) and
+  CLEAR001 (cleartext FTP/Telnet); taint findings now print a
+  line-numbered trace (input → hops → sink) in text and JSON output
+  and emit multi-location SARIF codeFlows.
+
+- **Six new rules from the competitor study (72 → 78)** — SEC006
+  (credentials in known provider token formats: GitHub, GitLab,
+  Stripe, Slack, Google, database URIs with embedded passwords, with
+  documentation-placeholder filtering), PERM001 (world-writable
+  chmod 0777/0666), BIND001 (services bound to 0.0.0.0), SSH001 (SSH
+  host-key verification disabled), TIMEOUT001 (Python `requests`
+  without a timeout) and EXC001 (silently swallowed `except: pass`).
+- **SARIF `partialFingerprints` + taint `codeFlows`** — findings now
+  carry a stable fingerprint (rule + file + line text) so GitHub code
+  scanning can track them across runs, and taint findings emit a
+  codeFlow describing the flow.
+
+### Added (earlier)
+
+- **Inline suppression on the line above (fixes #144)** — a
+  `loophole:ignore` / `loophole: skip` comment on the line immediately
+  above a finding now silences it (eslint `disable-next-line` style),
+  with the same id-list semantics as the same-line form. The two forms
+  stack, and an above-line comment reaches only the next line, so it
+  never leaks onto findings two lines down.
 
 ## 1.3.0 — 2026-11-30
 
