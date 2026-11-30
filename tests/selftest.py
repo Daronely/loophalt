@@ -3596,13 +3596,13 @@ class TestCache(unittest.TestCase):
         """Follow-up bot review on PR #112: CACHE_VERSION was bumped
         to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
         cache written as version 3 must be rescanned — a stale EVAL003
-        entry must not keep reporting CWE-95. (Since bumped to 6 for
-        Ruby TLS findings; the version-3 rejection behaviour
-        asserted here is unchanged.)"""
+        entry must not keep reporting CWE-95. It was later bumped to 5
+        when findings gained taint_trace and to 6 for Ruby TLS checks and
+        JWT002; the version-3 rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophole
         self.assertEqual(loophole.CACHE_VERSION, 6,
-                         "CACHE_VERSION must be 6 after Ruby TLS checks")
+                         "CACHE_VERSION must be 6 after Ruby rule additions")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
