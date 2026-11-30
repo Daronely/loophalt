@@ -2,6 +2,8 @@
 require 'open3'
 require 'securerandom'
 require 'json'
+require 'open-uri'
+require 'net/http'
 
 name = params[:name] || 'guest'
 User.where("name = ?", name)
@@ -40,3 +42,13 @@ user_params = params.require(:user).permit(:name, :email)
 @user = User.new(user_params) # safe: Strong Parameters
 @account.update(params[:account].permit(:name)) # safe: inline permit
 User.new(name: params[:name]) # safe: explicit keys
+
+URI.open("https://example.com/feed.xml").read # safe: fixed URL
+feed = Net::HTTP.get(URI("https://example.com/api")) # safe: fixed URL
+HTTParty.get("https://example.com/status") # safe: fixed URL
+RestClient.get("https://example.com/status") # safe: fixed URL
+Faraday.get("https://example.com/health") # safe: fixed URL
+open("https://example.com/feed.xml") # safe: fixed URL (open-uri)
+URI.open('https://example.com/#{feed}') # safe: single quotes, no interpolation
+
+# Net::HTTP.get(params[:url]) in a comment must stay silent
