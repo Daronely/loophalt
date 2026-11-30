@@ -466,6 +466,22 @@ languages where `=` looks odd in comments:
 res.cookie('session', id, opts);  // loophole:ignore COOKIE001
 ```
 
+A suppression comment can also sit on the line immediately **above** the
+finding, eslint `disable-next-line` style — useful on long lines (minified
+code, long SQL strings, generated code you cannot reformat) where there is
+nowhere to put a trailing comment:
+
+```python
+# loophole:ignore EVAL001
+eval(user_input)
+```
+
+The same id-list semantics apply (`skip=`, `ignore`, bare form), and the
+two forms stack: a finding is silenced when either its own line or the
+line above carries a covering comment. An above-line comment reaches only
+the next line — a suppression above a non-finding line never leaks onto
+findings two lines down.
+
 ## Configuration
 
 Drop a `.loophole.json` in the directory you scan (or point `--config`
