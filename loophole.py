@@ -3808,6 +3808,7 @@ _REDIR_SINKS = {
            r"RedirectResponse\s*\("],
     "php": [r"\bheader\s*\("],
     "go": [r"http\.Redirect\s*\("],
+    "rb": [r"(?<![\w.])redirect_to\b"],
 }
 
 
@@ -3815,6 +3816,8 @@ def rule_REDIR001(ctx):
     """Redirect target taken from user input."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "rb":
+            line = _code_line(line, "rb")  # a sink named in a comment is silent
         for pat in _REDIR_SINKS[ctx.lang]:
             m = re.search(pat, line)
             if not m:
@@ -5925,7 +5928,7 @@ RULES = [
     ("DESER001", ("js", "py", "php"), rule_DESER001),
     ("NOSQL001", ("js", "py", "php"), rule_NOSQL001),
     ("XXE001", ("py", "php"), rule_XXE001),
-    ("REDIR001", ("js", "py", "go", "php"), rule_REDIR001),
+    ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php"), rule_ZIP001),
     ("CSRF001", ("js", "py"), rule_CSRF001),
     ("UPL001", ("js", "py", "php"), rule_UPL001),
