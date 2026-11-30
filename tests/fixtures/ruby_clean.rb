@@ -32,6 +32,11 @@ Digest::SHA256.hexdigest(password) # safe: SHA-256 is not in CRY001's list
 Digest::MD5.hexdigest(File.read('logo.png')) # safe: checksum of non-secret data
 otp = SecureRandom.random_number(1_000_000)
 
+# verified JWT with a real key and a pinned algorithm is safe
+claims = JWT.decode(token, key, true, algorithm: 'HS256')
+example = "JWT.decode(token, nil, false, algorithm: 'none')"
+# JWT.decode(token, nil, false, algorithm: 'none')
+
 # a dice roll for the game
 dice = rand(1..6)
 

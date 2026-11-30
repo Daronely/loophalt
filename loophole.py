@@ -61,6 +61,7 @@ VERSION = "1.3.0"
 # v5: findings gained taint_trace (wave 2) — older caches lack it and
 # would serialize differently from a fresh scan, so they are rescanned.
 # v6: Ruby TLS checks require rescanning previously clean Ruby files.
+# v6: JWT002 now checks Ruby files, so previous caches need rescanning.
 CACHE_VERSION = 6
 
 # Home of the rule docs: the README rules table carries one named anchor
@@ -4492,6 +4493,80 @@ def rule_JWT002(ctx):
         r"(?i)WithValidMethods\s*\([^)]*['\"]none['\"]")
     go_no_validation_pat = re.compile(
         r"\bWithoutClaimsValidation\s*\(")
+    if ctx.lang == "rb":
+        # Parse real ruby-jwt calls from comment-stripped source. Masking
+        # literals first prevents examples embedded in strings from firing,
+        # while preserving offsets for multiline argument extraction.
+        code = "\n".join(_code_line(line, "rb") for line in ctx.lines)
+        mask = list(code)
+        for start, end, _interp in _rb_string_spans(code):
+            for pos in range(start, end):
+                if mask[pos] != "\n":
+                    mask[pos] = " "
+        masked = "".join(mask)
+        call = re.compile(r"\bJWT\s*\.\s*(decode|encode)\s*\(", re.I)
+        literal_none = re.compile(r"(?i)^\s*['\"]none['\"]\s*$")
+
+        def split_args(start):
+            args, arg_start = [], start
+            stack = []
+            pairs = {"(": ")", "[": "]", "{": "}"}
+            for pos in range(start, len(masked)):
+                ch = masked[pos]
+                if ch in pairs:
+                    stack.append(pairs[ch])
+                elif ch in ")]}":
+                    if ch == ")" and not stack:
+                        args.append(code[arg_start:pos].strip())
+                        return args, pos
+                    if stack and stack[-1] == ch:
+                        stack.pop()
+                elif ch == "," and not stack:
+                    args.append(code[arg_start:pos].strip())
+                    arg_start = pos + 1
+            return [], len(masked)
+
+        def algorithm_is_none(option):
+            # Only inspect algorithm option values. This covers arrays and
+            # %w lists without treating an unrelated string as an algorithm.
+            for m in re.finditer(r"(?i)\balgorithms?\s*(?::|=>|=)\s*", option):
+                value = option[m.end():]
+                if re.match(r"(?i)^\s*['\"]none['\"]\s*(?:[,}]|$)", value):
+                    return True
+                if re.match(r"(?i)^\s*%w[\[(\{<]", value) and re.search(
+                        r"(?i)(?:^|[\s\[(])none(?:$|[\s\])}>)])", value):
+                    return True
+                if re.search(r"(?i)['\"]none['\"]", value):
+                    return True
+            return False
+
+        out = []
+        weak = re.compile(r"(?i)['\"](?:secret|changeme|password|123456|key)['\"]")
+        for match in call.finditer(masked):
+            args, _end = split_args(match.end())
+            if not args:
+                continue
+            kind = match.group(1).lower()
+            disabled = kind == "decode" and len(args) >= 3 and re.fullmatch(
+                r"(?i)\s*false\s*", args[2]) is not None
+            none_alg = (kind == "encode" and len(args) >= 3
+                        and literal_none.fullmatch(args[2]) is not None)
+            none_alg = none_alg or algorithm_is_none(
+                ",".join(args[3:] if kind == "decode" else args[3:]))
+            weak_secret = any(weak.search(arg) for arg in args[1:])
+            if disabled or none_alg or weak_secret:
+                line = masked.count("\n", 0, match.start()) + 1
+                out.append(ctx.hit(
+                    "JWT002", "high",
+                    "JWT 'none' algorithm or weak secret accepted", line,
+                    "Allowing the 'none' algorithm, disabling signature "
+                    "verification, or signing with a guessable secret "
+                    "('secret', 'changeme') lets anyone forge tokens for any "
+                    "user — full authentication bypass.",
+                    "Pin algorithms to ['HS256'] (or your RS256), remove "
+                    "'none', keep verification on, and use a long random "
+                    "secret from the environment / a KMS."))
+        return out
     for i, line in enumerate(ctx.lines, 1):
         if none_pat.search(line) or weak_pat.search(line) \
                 or verify_off.search(line) \
@@ -6218,7 +6293,7 @@ RULES = [
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
     ("REDOS002", ("js", "py"), rule_REDOS002),
-    ("JWT002", ("js", "py", "php", "go"), rule_JWT002),
+    ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),

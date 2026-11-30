@@ -275,7 +275,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001", "TLS001"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -338,6 +338,21 @@ class TestFixtures(unittest.TestCase):
                     f"{name}: clean fixture produced findings: "
                     f"{[(f['rule_id'], f['line']) for f in findings]}")
                 self.assertEqual(code, 0, f"{name}: exit code should be 0")
+
+    def test_ruby_jwt002_each_vulnerable_call(self):
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "JWT002 (" in line
+        }
+        self.assertTrue(expected_lines.issubset(jwt_lines),
+                        f"JWT002 missing from fixture lines {sorted(expected_lines - jwt_lines)}")
+        self.assertGreaterEqual(len(jwt_lines), 5,
+                                "Ruby JWT checks should catch each risky form")
 
     def test_sarif_output(self):
         code, sarif = scan_sarif(os.path.join(FIX, "py_vuln.py"))
@@ -3547,6 +3562,20 @@ class TestCache(unittest.TestCase):
                 "stale cache entries must never be served")
             self.assertIn("SEC001", rule_ids(data["findings"]),
                           "real findings must still be produced")
+
+    def test_rule_cache_version_bump_rejects_old_ruby_jwt_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._tree(d)
+            cache = os.path.join(d, "cache.json")
+            scan_json(d, "--cache", cache)
+            with open(cache, encoding="utf-8") as fh:
+                stored = json.load(fh)
+            stored["cache_version"] = 2
+            with open(cache, "w", encoding="utf-8") as fh:
+                json.dump(stored, fh)
+            _code, data = scan_json(d, "--cache", cache)
+            self.assertEqual(data["summary"]["cached"], 0,
+                             "cache from the previous ruleset must be rescanned")
 
     def test_old_cache_schema_falls_back_after_rule_update(self):
         with tempfile.TemporaryDirectory() as d:
