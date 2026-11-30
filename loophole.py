@@ -5865,6 +5865,10 @@ def write_rules_json(out_path):
 #   # loophole: skip=SEC001,CRY003
 #   // loophole:ignore SEC001     -> space form, same effect ("ignore"
 #                                    is an alias of "skip")
+# A suppression comment may also sit on the line immediately ABOVE the
+# finding (eslint disable-next-line style, issue #144): it silences the
+# next line only, with the same id-list semantics, and stacks with a
+# same-line comment (either one suppresses).
 # ---------------------------------------------------------------------------
 
 _SKIP_RE = re.compile(r"loophole\s*:\s*(?:skip|ignore)\b(.*)",
@@ -6301,8 +6305,14 @@ def scan_file(path, config=None, max_size_kb=None):
             f.severity = overrides[f.rule_id]
             f._threshold_severity = f.severity
     # honor inline suppressions:  # loophole: skip  /  loophole:ignore ID
+    # on the finding's own line, or on the line immediately above it
+    # (eslint disable-next-line style, issue #144). The two forms stack
+    # (either one suppresses), and a comment above a non-finding line
+    # only reaches the next line, so it never leaks two lines down.
     findings = [f for f in findings
-                if not _suppressed(lines[f.line - 1], f.rule_id)]
+                if not _suppressed(lines[f.line - 1], f.rule_id)
+                and not (f.line > 1
+                         and _suppressed(lines[f.line - 2], f.rule_id))]
     findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
     return findings
 
