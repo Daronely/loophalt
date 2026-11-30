@@ -284,6 +284,21 @@ the agent will reach for Loophole whenever a security review, a
 pre-commit check or a secrets audit comes up. The folder's
 `REFERENCE.md` carries the full command and rule tables.
 
+## MCP server
+
+`loophole_mcp.py` is a zero-dependency **MCP server** (stdio transport)
+that puts the scanner inside MCP clients such as Claude Code and
+Cursor. It exposes three tools — `scan` (full, `--diff` or `--history`
+scans), `explain_rule` and `list_rules` — and relays the scanner's own
+JSON report, so the agent sees rule IDs, severities, locations and
+fixes. Point your client at it:
+
+```json
+{ "mcpServers": { "loophole": {
+    "command": "python3",
+    "args": ["/path/to/loophole_mcp.py"] } } }
+```
+
 ## Shell completions
 
 Tab-completion for `bash` and `zsh` lives in `completions/`:

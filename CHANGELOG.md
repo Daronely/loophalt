@@ -6,6 +6,13 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **MCP server (`loophole_mcp.py`)** — a zero-dependency stdio MCP
+  server exposing `scan` (full / `--diff` / `--history`),
+  `explain_rule` and `list_rules` tools to MCP clients such as
+  Claude Code and Cursor.
+- **PyPI package renamed to `loophole-scanner`** — the name `loophole`
+  on PyPI belongs to an unrelated project; the installed command
+  stays `loophole`.
 - **Agent skill (`skills/loophole-security-scan/`)** — an installable
   SKILL.md package that teaches AI coding agents the Loophole
   workflow (full / `--diff` / `--history` scans, JSON triage with

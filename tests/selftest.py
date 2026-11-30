@@ -2969,13 +2969,8 @@ class TestFixtures(unittest.TestCase):
             out = os.path.join(d, "report.xml")
             loophole.write_junit([finding], out)
             case = ET.parse(out).getroot().find("testcase")
-            # On Python 3.8, ElementTree normalizes \r to \n when parsing
-            # attribute values; 3.9+ preserves \r. Normalize both sides so
-            # the comparison stays meaningful on all versions.
-            self.assertEqual(case.get("classname").replace("\r", "\n"),
-                             text.replace("\r", "\n"))
-            self.assertEqual(case.get("name").replace("\r", "\n"),
-                             (text + ":7").replace("\r", "\n"))
+            self.assertEqual(case.get("classname"), text)
+            self.assertEqual(case.get("name"), text + ":7")
             self.assertIn(text.replace("\r", "\n"), case.findtext("failure"))
 
     def test_gitlab_output(self):
@@ -4671,6 +4666,54 @@ class TestCWE(unittest.TestCase):
                     self.assertEqual(len(refs), 1)
                     self.assertEqual(refs[0]["id"], cwe)
                     self.assertEqual(refs[0]["index"], taxa_index[cwe])
+
+
+class TestMcpServer(unittest.TestCase):
+    """The MCP server speaks JSON-RPC and relays real scan results."""
+
+    SERVER = os.path.join(ROOT, "loophole_mcp.py")
+
+    def _session(self, messages):
+        proc = subprocess.Popen([sys.executable, self.SERVER],
+                                stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+        out = []
+        try:
+            for msg in messages:
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+                if "id" in msg:
+                    out.append(json.loads(proc.stdout.readline()))
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=30)
+        return out
+
+    def test_initialize_and_tools_list(self):
+        init, tools = self._session([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ])
+        self.assertEqual(init["result"]["serverInfo"]["name"],
+                         "loophole")
+        names = [t["name"] for t in tools["result"]["tools"]]
+        self.assertEqual(names, ["scan", "explain_rule", "list_rules"])
+
+    def test_scan_tool_reports_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "app.py")
+            with open(target, "w") as fh:
+                fh.write('import os\nos.system("ping " + host)\n')
+            (resp,) = self._session([
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "scan",
+                            "arguments": {"path": tmp}}},
+            ])
+        text = resp["result"]["content"][0]["text"]
+        self.assertFalse(resp["result"]["isError"])
+        self.assertIn("CMD002", text)
 
 
 if __name__ == "__main__":

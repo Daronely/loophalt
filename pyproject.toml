@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "loophole"
+name = "loophole-scanner"
 version = "1.3.0"
 description = "Zero-dependency static security scanner for JS/TS, Python, Go, PHP, Ruby and Dockerfiles — 90 rules, taint tracking, SARIF output."
 readme = "README.md"
@@ -20,4 +20,4 @@ Repository = "https://github.com/rootsiemen/loophole"
 loophole = "loophole:main"
 
 [tool.setuptools]
-py-modules = ["loophole"]
+py-modules = ["loophole", "loophole_mcp"]
