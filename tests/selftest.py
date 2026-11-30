@@ -268,7 +268,7 @@ EXPECTED = {
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
-    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001"},
+    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001", "DISP001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -325,8 +325,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 72, "SARIF should list all 72 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 72,
+        self.assertEqual(len(rules), 73, "SARIF should list all 73 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 73,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -554,13 +554,13 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 72 rules with full
+        """A clean scan (0 results) still lists all 73 rules with full
         descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 72)
+        self.assertEqual(len(rules), 73)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -678,7 +678,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("72 rules total", proc.stdout)
+        self.assertIn("73 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -795,8 +795,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 72,
-                         "--rules should list 72 rule IDs")
+        self.assertEqual(len(ids), 73,
+                         "--rules should list 73 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -1704,6 +1704,64 @@ class TestFixtures(unittest.TestCase):
                 [f.rule_id for f in findings if f.line == 11], [])
             self.assertEqual(
                 [f.rule_id for f in findings if f.line == 19], [])
+        finally:
+            os.unlink(path)
+
+    def test_disp001_ruby_dynamic_dispatch(self):
+        """DISP001 (issue #215): send / public_send / __send__ with a
+        tainted method name and .constantize on a tainted class name
+        fire; literal names, allowlisted names, string-literal
+        mentions and comments stay silent."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "obj.send(params[:method])\n"                        # 1 DISP001
+            "user.public_send(params[:action])\n"                # 2 DISP001
+            "target.__send__(params[:op])\n"                     # 3 DISP001
+            "klass = params[:klass].constantize\n"              # 4 DISP001
+            "record = klass.new\n"                               # 5 silent
+            "method_name = params[:method]\n"                    # 6
+            "obj.send(method_name)\n"                            # 7 DISP001
+            "obj.send(\"del_\" + params[:suffix])\n"             # 8 DISP001
+            "obj.send(\"run_#{params[:suffix]}\")\n"             # 9 DISP001
+            "obj.send(:name)\n"                                 # 10 silent
+            "user.public_send(\"name\")\n"                        # 11 silent
+            "allowed = %w[show index]\n"                        # 12
+            "m = params[:method]\n"                              # 13
+            "if allowed.include?(m)\n"                           # 14
+            "  obj.send(m)\n"                                   # 15 silent
+            "end\n"                                              # 16
+            "obj.send(m) if allowed.include?(m)\n"              # 17 silent
+            "s = \"obj.send(params[:method])\"\n"                # 18 silent
+            "# obj.send(params[:method])\n"                      # 19 silent
+            "name = \"User\"\n"                                  # 20
+            "name.constantize\n"                                # 21 silent
+            "send = params[:x]\n"                               # 22 silent
+            "obj.send(:\"del_#{params[:suffix]}\")\n"            # 23 DISP001
+            "obj.send params[:method]\n"                         # 24 DISP001
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for ln in (1, 2, 3, 4, 7, 8, 9, 23, 24):
+                self.assertIn(("DISP001", ln), by_key,
+                              f"DISP001 line {ln} missing")
+                self.assertEqual(by_key[("DISP001", ln)].severity, "high")
+            self.assertIn("params", by_key[("DISP001", 1)].taint)
+            self.assertIn("method_name", by_key[("DISP001", 7)].taint)
+            self.assertEqual(by_key[("DISP001", 4)].taint,
+                             "params -> constantize()")
+            for ln in (5, 10, 11, 15, 17, 18, 19, 21, 22):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            # only DISP001 flags on the constantize line, not MASS001
+            self.assertEqual(
+                [f.rule_id for f in findings if f.line == 4],
+                ["DISP001"])
         finally:
             os.unlink(path)
 
