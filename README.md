@@ -1,12 +1,19 @@
 # 🕳️ Loophole
 
-🌐 **Website:** https://frinjo.me/loophole · 📦 **Latest release:** [v1.2.2](https://github.com/rootsiemen/loophole/releases/tag/v1.2.2)
+[![CI](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml/badge.svg)](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/releases)
+[![License: MIT](https://img.shields.io/github/license/rootsiemen/loophole)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/stargazers)
+
+🌐 **Website:** https://frinjo.me/loophole · 📦 **Latest release:** [v1.3.0](https://github.com/rootsiemen/loophole/releases/tag/v1.3.0)
 
 This project is tested with BrowserStack.
 
 **Loophole** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
-crypto and more — across **JavaScript/TypeScript, Python, Go, PHP and Ruby**.
+crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
+and Dockerfiles**. 90 rules, taint tracking, SARIF output — one Python file,
+no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
 
@@ -15,6 +22,30 @@ python3 loophole.py scan ./src
 # or, with the wrapper on your PATH:
 loophole scan ./src
 ```
+
+```text
+$ loophole scan ./app.py
+Loophole found 3 issue(s): 1 critical, 2 high
+
+── CRITICAL (1) ──────────────────────────────────────────────────
+  CMD002 Command injection via shell (Python)
+  app.py:9
+  › os.system("ping -c1 " + host)
+
+── HIGH (2) ──────────────────────────────────────────────────────
+  SEC002 Hardcoded password
+  app.py:3
+  › password = "hunter2secret"
+
+  SQLI002 SQL injection via string formatting (Python)
+  app.py:6
+  › return conn.execute("SELECT * FROM users WHERE name = '" + name + "'")
+```
+
+📊 **Measured, not marketed:** on a hand-labelled corpus Loophole detects
+72% of vulnerable files — 100% when the dangerous value is built at the
+sink — with the misses published too. Full method and numbers:
+[BENCHMARK.md](BENCHMARK.md).
 
 ## Why another scanner?
 
