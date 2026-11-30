@@ -290,6 +290,18 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 
 
 class TestFixtures(unittest.TestCase):
+    @staticmethod
+    def _scan_source(code, suffix):
+        with tempfile.NamedTemporaryFile(suffix=suffix, mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return findings
+
     def test_vulnerable_fixtures(self):
         for name, expected in EXPECTED.items():
             with self.subTest(fixture=name):
@@ -353,6 +365,33 @@ class TestFixtures(unittest.TestCase):
                         f"JWT002 missing from fixture lines {sorted(expected_lines - jwt_lines)}")
         self.assertGreaterEqual(len(jwt_lines), 5,
                                 "Ruby JWT checks should catch each risky form")
+
+    def test_ruby_jwt002_interpolation_and_command_calls(self):
+        code = (
+            'plain = "JWT.decode(token, nil, false)"\n'
+            'active = "#{JWT.decode(token, nil, false)}"\n'
+            r'escaped = "\#{JWT.decode(token, nil, false)}"' + "\n"
+            "JWT.decode token, nil, false\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        self.assertEqual(jwt_lines, {2, 4},
+                         "only executable interpolations and command calls fire")
+
+    def test_ruby_jwt002_limits_options_to_key_and_algorithm_values(self):
+        code = (
+            "JWT.decode(token, key, true, algorithm: 'HS256', aud: 'none')\n"
+            "JWT.decode(token, key, true, algorithm: 'HS256', aud: 'secret')\n"
+            "JWT.decode(token, key, true, algorithms: ['HS256', 'none'])\n"
+            "JWT.decode(token, key, true, algorithms: %w[HS256 none])\n"
+            "JWT.decode(token, 'secret', true, algorithm: 'HS256')\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        self.assertEqual(jwt_lines, {3, 4, 5},
+                         "only an insecure algorithm or key should fire")
 
     def test_sarif_output(self):
         code, sarif = scan_sarif(os.path.join(FIX, "py_vuln.py"))

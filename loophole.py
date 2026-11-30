@@ -622,6 +622,60 @@ def _rb_string_spans(text):
     return spans
 
 
+def _rb_interpolation_spans(text, start, end):
+    """Return code-expression spans inside an interpolating Ruby string."""
+    spans = []
+    i = start + 1
+    while i < end - 1:
+        if text[i] == "\\":
+            i += 2
+            continue
+        if not text.startswith("#{", i):
+            i += 1
+            continue
+
+        depth = 1
+        j = i + 2
+        quote = None
+        while j < end - 1 and depth:
+            ch = text[j]
+            if ch == "\\":
+                j += 2
+                continue
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in "\"'`":
+                quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            j += 1
+        if depth == 0:
+            spans.append((i + 2, j - 1))
+            i = j
+        else:
+            i += 2
+    return spans
+
+
+def _rb_mask_string_contents(text):
+    """Mask Ruby string text while leaving executable interpolation visible."""
+    masked = list(text)
+    for start, end, interpolates in _rb_string_spans(text):
+        for pos in range(start, end):
+            if masked[pos] != "\n":
+                masked[pos] = " "
+        if interpolates:
+            for expr_start, expr_end in _rb_interpolation_spans(
+                    text, start, end):
+                expr = _rb_mask_string_contents(
+                    text[expr_start:expr_end])
+                masked[expr_start:expr_end] = expr
+    return "".join(masked)
+
+
 def _rb_has_live_interp(span_text):
     """True if an interpolating string span holds an unescaped #{...}."""
     return re.search(r"(?<!\\)#\{", span_text) is not None
@@ -4498,16 +4552,12 @@ def rule_JWT002(ctx):
         # literals first prevents examples embedded in strings from firing,
         # while preserving offsets for multiline argument extraction.
         code = "\n".join(_code_line(line, "rb") for line in ctx.lines)
-        mask = list(code)
-        for start, end, _interp in _rb_string_spans(code):
-            for pos in range(start, end):
-                if mask[pos] != "\n":
-                    mask[pos] = " "
-        masked = "".join(mask)
-        call = re.compile(r"\bJWT\s*\.\s*(decode|encode)\s*\(", re.I)
+        masked = _rb_mask_string_contents(code)
+        call = re.compile(
+            r"\bJWT\s*\.\s*(decode|encode)(?:\s*(\()|[ \t]+)", re.I)
         literal_none = re.compile(r"(?i)^\s*['\"]none['\"]\s*$")
 
-        def split_args(start):
+        def split_args(start, parenthesized):
             args, arg_start = [], start
             stack = []
             pairs = {"(": ")", "[": "]", "{": "}"}
@@ -4516,7 +4566,7 @@ def rule_JWT002(ctx):
                 if ch in pairs:
                     stack.append(pairs[ch])
                 elif ch in ")]}":
-                    if ch == ")" and not stack:
+                    if parenthesized and ch == ")" and not stack:
                         args.append(code[arg_start:pos].strip())
                         return args, pos
                     if stack and stack[-1] == ch:
@@ -4524,26 +4574,47 @@ def rule_JWT002(ctx):
                 elif ch == "," and not stack:
                     args.append(code[arg_start:pos].strip())
                     arg_start = pos + 1
+                elif not parenthesized and ch in "\n;" and not stack:
+                    args.append(code[arg_start:pos].strip())
+                    return args, pos
+            if not parenthesized:
+                args.append(code[arg_start:].strip())
+                return args, len(masked)
             return [], len(masked)
 
-        def algorithm_is_none(option):
-            # Only inspect algorithm option values. This covers arrays and
-            # %w lists without treating an unrelated string as an algorithm.
-            for m in re.finditer(r"(?i)\balgorithms?\s*(?::|=>|=)\s*", option):
-                value = option[m.end():]
-                if re.match(r"(?i)^\s*['\"]none['\"]\s*(?:[,}]|$)", value):
-                    return True
-                if re.match(r"(?i)^\s*%w[\[(\{<]", value) and re.search(
-                        r"(?i)(?:^|[\s\[(])none(?:$|[\s\])}>)])", value):
-                    return True
-                if re.search(r"(?i)['\"]none['\"]", value):
-                    return True
+        def algorithm_is_none(options):
+            # Only inspect each algorithms option's value, never neighboring
+            # keyword metadata such as aud: 'none'.
+            for option in options:
+                for m in re.finditer(
+                        r"(?i)\balgorithms?\s*(?::|=>|=)\s*", option):
+                    value = option[m.end():].lstrip()
+                    if value.startswith("%w") and len(value) > 2:
+                        closing = {"[": "]", "(": ")", "{": "}",
+                                   "<": ">"}.get(value[2])
+                        if closing:
+                            close = value.find(closing, 3)
+                            words = value[3:close if close >= 0 else None]
+                            if any(word.lower() == "none"
+                                   for word in words.split()):
+                                return True
+                    elif value.startswith("["):
+                        close = value.find("]")
+                        items = value[:close + 1] if close >= 0 else value
+                        if re.search(r"(?i)['\"]none['\"]", items):
+                            return True
+                    else:
+                        scalar = re.match(
+                            r"(?is)^(['\"])(.*?)\1(?:\s*[,}]|$)", value)
+                        if scalar and scalar.group(2).lower() == "none":
+                            return True
             return False
 
         out = []
         weak = re.compile(r"(?i)['\"](?:secret|changeme|password|123456|key)['\"]")
         for match in call.finditer(masked):
-            args, _end = split_args(match.end())
+            parenthesized = match.group(2) == "("
+            args, _end = split_args(match.end(), parenthesized)
             if not args:
                 continue
             kind = match.group(1).lower()
@@ -4551,9 +4622,8 @@ def rule_JWT002(ctx):
                 r"(?i)\s*false\s*", args[2]) is not None
             none_alg = (kind == "encode" and len(args) >= 3
                         and literal_none.fullmatch(args[2]) is not None)
-            none_alg = none_alg or algorithm_is_none(
-                ",".join(args[3:] if kind == "decode" else args[3:]))
-            weak_secret = any(weak.search(arg) for arg in args[1:])
+            none_alg = none_alg or algorithm_is_none(args[3:])
+            weak_secret = len(args) > 1 and weak.search(args[1]) is not None
             if disabled or none_alg or weak_secret:
                 line = masked.count("\n", 0, match.start()) + 1
                 out.append(ctx.hit(
