@@ -4020,6 +4020,41 @@ class TestScanTargetValidation(unittest.TestCase):
         finally:
             shutil.rmtree(base)
 
+    def test_history_scan_finds_removed_secret(self):
+        """--history scans committed blobs, so a secret that was
+        committed and later removed is still reported (path@sha)."""
+        import shutil as _shutil
+        if _shutil.which("git") is None:
+            self.skipTest("git not available")
+        base = tempfile.mkdtemp()
+        try:
+            def git(*a):
+                subprocess.run(["git", "-C", base] + list(a),
+                               capture_output=True, text=True, check=True)
+            git("init", "-q", ".")
+            git("config", "user.email", "t@t.t")
+            git("config", "user.name", "t")
+            app = os.path.join(base, "app.py")
+            with open(app, "w") as fh:
+                fh.write('password = "oldsecret123"\nx = 1\n')
+            git("add", "-A")
+            git("commit", "-qm", "add app with secret")
+            with open(app, "w") as fh:
+                fh.write("x = 1\n")
+            git("add", "-A")
+            git("commit", "-qm", "remove secret")
+            code, report = scan_json(base)
+            self.assertEqual(report["findings"], [],
+                             "working tree is clean after removal")
+            code, report = scan_json(base, "--history")
+            self.assertEqual(len(report["findings"]), 1)
+            f = report["findings"][0]
+            self.assertEqual(f["rule_id"], "SEC002")
+            self.assertTrue(f["path"].startswith("app.py@"),
+                            f"history finding is labelled path@sha: {f['path']}")
+        finally:
+            shutil.rmtree(base)
+
     def test_missing_path_exits_2_and_names_the_path(self):
         base = tempfile.mkdtemp()
         missing = os.path.join(base, "no-such-dir")

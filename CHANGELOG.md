@@ -6,6 +6,10 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Git-history scan (`--history`)** — scan every unique blob version
+  across all refs instead of the working tree, so secrets that were
+  committed and later removed are still caught; findings are labelled
+  `path@<blob-sha>`.
 - **Diff-aware scan (`--diff REF`)** — report only findings on lines
   changed vs a git ref, so PR/CI scans surface what the change
   introduced instead of every pre-existing finding (Semgrep-style

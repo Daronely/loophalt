@@ -50,8 +50,10 @@ import math
 import multiprocessing
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 VERSION = "1.3.0"
@@ -8073,6 +8075,10 @@ def build_parser():
                    help="only report findings on lines changed vs the "
                         "given git ref (e.g. --diff HEAD, --diff "
                         "origin/main) — for PR-scoped CI scans")
+    s.add_argument("--history", action="store_true",
+                   help="scan the git HISTORY (all refs) of the target "
+                        "repo instead of its working tree — catches "
+                        "secrets that were committed and later removed")
     s.add_argument("--explain", metavar="RULEID",
                    help="show detail for one rule ID and exit")
     return p
@@ -8106,6 +8112,48 @@ def _changed_lines(root, ref):
                 for ln in range(start, start + count):
                     changed[cur].add(ln)
     return changed
+
+
+def _materialize_history(root, cap=2000):
+    """Write every unique blob from the repo's history (all refs)
+    into a temp tree as <sha12>/<path>, so the normal scanner can run
+    over history unchanged. Returns (tmpdir, {tmpfile: (path, sha)},
+    total_blobs). Raises ValueError when root is not a git repo."""
+    def git(*a):
+        proc = subprocess.run(["git", "-C", root] + list(a),
+                              capture_output=True, text=True)
+        if proc.returncode != 0:
+            raise ValueError((proc.stderr or "git failed").strip())
+        return proc.stdout
+    git("rev-parse", "--git-dir")
+    paths = {}
+    for line in git("rev-list", "--all", "--objects").splitlines():
+        sha, _, path = line.partition(" ")
+        if path and sha not in paths:
+            paths[sha] = path
+    types = {}
+    for line in git("cat-file", "--batch-all-objects",
+                    "--batch-check=%(objectname) %(objecttype)"
+                    ).splitlines():
+        sha, _, t = line.partition(" ")
+        types[sha] = t
+    blobs = sorted(s for s, t in types.items()
+                   if t == "blob" and s in paths)
+    total = len(blobs)
+    tmpdir = tempfile.mkdtemp(prefix="loophole-history-")
+    mapping = {}
+    for sha in blobs[:cap]:
+        rel = paths[sha]
+        dest = os.path.join(tmpdir, sha[:12], rel)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        proc = subprocess.run(["git", "-C", root, "cat-file", "blob", sha],
+                              capture_output=True)
+        if proc.returncode != 0 or len(proc.stdout) > 1024 * 1024:
+            continue
+        with open(dest, "wb") as fh:
+            fh.write(proc.stdout)
+        mapping[os.path.abspath(dest)] = (rel, sha)
+    return tmpdir, mapping, total
 
 
 def _write_report(write, out_path, label):
@@ -8188,10 +8236,34 @@ def main(argv=None):
     color = Color(use_color)
 
     excludes = [e.strip() for e in args.exclude.split(",") if e.strip()]
+    # --history: materialize every unique blob version from the repo's
+    # git history into a temp tree and scan THAT; config/ignore still
+    # come from the real root. Findings are re-labelled path@sha after
+    # the scan (below).
+    history_map = None
+    scan_paths = args.paths
+    if getattr(args, "history", False):
+        if len(args.paths) != 1:
+            print("loophole: --history takes exactly one repo path",
+                  file=sys.stderr)
+            return 2
+        try:
+            tmpdir, history_map, total_blobs = _materialize_history(
+                args.paths[0])
+        except ValueError as exc:
+            print(f"loophole: --history: {exc}", file=sys.stderr)
+            return 2
+        import atexit
+        atexit.register(shutil.rmtree, tmpdir, ignore_errors=True)
+        print(f"loophole: scanning {len(history_map)} unique file "
+              f"version(s) from git history ({total_blobs} blobs)",
+              file=sys.stderr)
+        scan_paths = [tmpdir]
     # Each root keeps its own .loophole.json / .loopholeignore; an
     # explicit --config wins for every root.
-    plan = [(root, load_config(args.config, root),
-             load_ignore_patterns(root)) for root in args.paths]
+    plan = [(root, load_config(args.config, orig),
+             load_ignore_patterns(orig))
+            for root, orig in zip(scan_paths, args.paths)]
     stats = {}
     findings, ignored = _scan_roots(plan, excludes,
                                     cache_path=args.cache, stats=stats,
@@ -8225,6 +8297,12 @@ def main(argv=None):
         findings = [f for f in findings
                     if f.line in changed.get(os.path.abspath(f.path),
                                              set())]
+
+    if history_map:
+        for f in findings:
+            orig = history_map.get(os.path.abspath(f.path))
+            if orig:
+                f.path = f"{orig[0]}@{orig[1][:8]}"
 
     if stats.get("scanned", 0) == 0:
         # A scan whose only scannable files were ignored or excluded
