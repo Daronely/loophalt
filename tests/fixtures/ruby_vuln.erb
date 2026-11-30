@@ -1,0 +1,9 @@
+<%# Fixture: vulnerable ERB (intentionally insecure — scanner must flag) %>
+<% name = params[:name] %>
+<%= User.where("name = '#{name}'") %>
+<% system("ls #{params[:dir]}") %>
+<%= eval(params[:q]) %>
+<% instance_eval(params[:code]) %>
+<%= Marshal.load(params[:data]) %>
+<%= YAML.load(params[:cfg]) %>
+<% token = rand(1000000) %>

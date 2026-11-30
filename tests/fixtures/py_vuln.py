@@ -141,6 +141,30 @@ def ldap_lookup(user):
 
 EMAIL_RE = re.compile(r"(a+)+$")  # REDOS001
 
+
+# --- Issue #160: REDOS002 ported to Python (re.* built from user input) ---
+def search_users(request):
+    pattern = request.args.get("pattern")  # tainted
+    rx = re.compile(pattern)  # REDOS002 (tainted)
+    return [u for u in ["alice", "bob"] if rx.search(u)]
+
+
+def find_text(request):
+    # re.search() takes the same shape (verified against the issue repro);
+    # spelled re.match() here because this file is LDAP-gated and
+    # LDAP001's generic .search() sink would also fire on re.search().
+    user_pat = request.form["pat"]  # tainted
+    m = re.match(user_pat, "some text here")  # REDOS002 (tainted)
+    return m
+
+
+def find_text_concat(request):
+    q = request.args.get("q")  # tainted
+    rx = re.compile("^" + q + "$")  # REDOS002 (concatenated)
+    rx2 = re.compile(f"^{q}$")  # REDOS002 (interpolated)
+    return rx, rx2
+
+
 doc = xml.dom.minidom.parseString(xml_data)  # XXE001
 
 
@@ -187,3 +211,63 @@ def show_error():
         risky()
     except Exception:
         return traceback.format_exc()  # ERR001
+
+
+# --- Issue #85: XSS006 — Python template escaping bypasses ---
+from django.utils.safestring import mark_safe
+from markupsafe import Markup
+from jinja2 import Environment
+from flask import render_template_string
+
+
+def hello(request):
+    return mark_safe(request.GET['q'])  # XSS006 (tainted)
+
+
+def welcome(request):
+    name = request.GET['name']  # tainted (Django)
+    return Markup(f"<b>{name}</b>")  # XSS006 (interpolated)
+
+
+@app.route('/shout')
+def shout():
+    q = request.args.get('q')  # tainted
+    return mark_safe("<b>" + q + "</b>")  # XSS006 (concatenated)
+
+
+@app.route('/greet')
+def greet():
+    name = request.args.get('name')  # tainted
+    html = "<b>" + name + "</b>"
+    return mark_safe(html)  # XSS006 (non-literal variable)
+
+
+@app.route('/tpl')
+def tpl():
+    name = request.args.get('name')  # tainted
+    return render_template_string("Hello {{ name|safe }}", name=name)  # XSS006 (|safe)
+
+
+env = Environment(autoescape=False)  # XSS006 (autoescape off)
+
+
+# --- Issue #89: Django .raw()/.extra() and SQLAlchemy text() SQLi ---
+from sqlalchemy import text
+
+
+def django_raw_vuln(request):
+    name = request.GET["name"]  # tainted (Django)
+    users = User.objects.raw("SELECT * FROM users WHERE name = '%s'" % name)  # SQLI002 % format
+    return users
+
+
+def django_extra_vuln(request):
+    name = request.GET["name"]  # tainted (Django)
+    users = User.objects.extra(where=["name = '%s'" % name])  # SQLI002 % format
+    return users
+
+
+def sqlalchemy_text_vuln(request):
+    name = request.GET["name"]  # tainted (Django)
+    q = text(f"SELECT * FROM users WHERE name = '{name}'")  # SQLI002 f-string
+    return q

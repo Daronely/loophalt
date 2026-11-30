@@ -60,6 +60,11 @@ $users->find(['_id' => $uid]);
 $users->updateOne(['age' => (int) $_POST['age']], ['$set' => ['seen' => true]]);
 
 
+// --- Issue #263: escapeshellarg() sanitises shell arguments (must stay silent) ---
+$imgCmd = "convert " . escapeshellarg($_GET["file"]) . " out.png";
+shell_exec($imgCmd); // CMD004-safe: argument passed through escapeshellarg()
+shell_exec("convert " . escapeshellarg($_GET["thumb"]) . " thumb.png"); // CMD004-safe: direct
+
 // --- Issue #86: safe counterparts (must stay silent) ---
 parse_str($query, $out); // EVAL003-safe: second argument captures into array
 $row = ['id' => 7, 'name' => 'alice'];

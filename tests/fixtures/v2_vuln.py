@@ -22,6 +22,7 @@ def page():
 def cookies():
     resp = make_response("ok")
     resp.set_cookie("session", "abc123")
+    resp.set_cookie("session", "abc123", httponly=True, secure=False)
     resp.headers["Access-Control-Allow-Origin"] = request.headers.get("Origin")
     resp.headers["X-User"] = request.args.get("name")
     return resp

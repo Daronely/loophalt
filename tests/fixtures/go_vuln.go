@@ -12,6 +12,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"os"
 	"os/exec"
 	"regexp"
 	texttemplate "text/template"
@@ -137,4 +138,32 @@ var corsConfig = struct {
 func parseToken(t string, claims jwt.Claims, keyFunc jwt.Keyfunc) {
 	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithValidMethods([]string{"none"})) // JWT002
 	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithoutClaimsValidation()) // JWT002
+}
+
+// --- Issue #95: Go taint sinks SSRF001/PATH001/PATH002 ---
+func fetchRemote(w http.ResponseWriter, r *http.Request) {
+	u := r.URL.Query().Get("u") // tainted
+	resp, _ := http.Get(u) // SSRF001: user-influenced URL in outbound request
+	_ = resp
+}
+
+func fetchRemoteDirect(w http.ResponseWriter, r *http.Request) {
+	_, _ = http.Get(r.URL.Query().Get("u")) // SSRF001: tainted source inline
+}
+
+func readUserFile(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("f") // tainted
+	data, _ := os.ReadFile(name) // PATH001: file access with user-influenced path
+	_ = data
+}
+
+func readArgFile() {
+	data, _ := os.ReadFile(os.Args[1]) // PATH001: path from command-line argument
+	_ = data
+}
+
+func readTraversalFile(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("f") // tainted
+	f, _ := os.Open("../data/" + name) // PATH002: '..' traversal with user input
+	_ = f
 }

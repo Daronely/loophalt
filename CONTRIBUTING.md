@@ -26,21 +26,51 @@ def rule_SEC042(ctx):
     ...
 ```
 
+One exception: the SQL-injection family (SQLI001–SQLI005) is implemented
+as per-language helpers `_sqli_js`, `_sqli_py`, `_sqli_go`, `_sqli_php`
+and `_sqli_rb` instead of a single `rule_SQLI...` function.
+
 Rule IDs are grouped by family:
 
-| Prefix  | Family                                   |
-|---------|------------------------------------------|
-| `SEC`   | secrets, credentials, general security   |
-| `XSS`   | cross-site scripting                     |
-| `CMD`   | command injection                        |
-| `PATH`  | path traversal / file handling           |
-| `CRY`   | weak cryptography                        |
-| `RAND`  | insecure randomness                      |
-| `SSRF`  | server-side request forgery              |
-| others  | single-purpose families: `AUTH`, `CORS`, `DBG`, `ERR`, `EVAL`, `JWT`, `TLS` |
+| Prefix  | Family                                          |
+|---------|-------------------------------------------------|
+| `AUTH`  | missing authentication on sensitive routes      |
+| `CMD`   | command injection                               |
+| `CMP`   | timing-unsafe secret/token comparison           |
+| `COOKIE`| insecure cookies                                |
+| `CORS`  | CORS misconfiguration                           |
+| `CRLF`  | user input written into response headers        |
+| `CRY`   | weak cryptography                               |
+| `CSRF`  | cross-site request forgery                      |
+| `DBG`   | debug mode / endpoints exposed                  |
+| `DESER` | insecure deserialization                        |
+| `ERR`   | stack traces / exception details sent to clients|
+| `EVAL`  | dynamic code evaluation                         |
+| `HDR`   | missing security headers                        |
+| `JWT`   | JWT validation flaws                            |
+| `LDAP`  | LDAP injection                                  |
+| `LOG`   | secrets passed to logging calls                 |
+| `NOSQL` | NoSQL injection                                 |
+| `PATH`  | path traversal / file handling                  |
+| `PROTO` | prototype pollution                             |
+| `RAND`  | insecure randomness                             |
+| `REDIR` | open redirect                                   |
+| `REDOS` | regular-expression denial of service            |
+| `SEC`   | secrets, credentials, general security          |
+| `SQLI`  | SQL injection                                   |
+| `SSRF`  | server-side request forgery                     |
+| `SSTI`  | server-side template injection                  |
+| `TLS`   | TLS verification flaws                          |
+| `UPL`   | insecure file upload                            |
+| `XSS`   | cross-site scripting                            |
+| `XXE`   | XML external entities                           |
+| `ZIP`   | unsafe archive extraction (Zip Slip)            |
+
+Run `python3 loophole.py scan --rules` for the authoritative list of rules
+and families — it always reflects the scanner, even if this table lags.
 
 A rule reports a `Finding` with a rule id, severity
-(`critical` / `high` / `medium` / `low`), a plain-English title, file and line,
+(`critical` / `high` / `medium`), a plain-English title, file and line,
 the offending snippet — and, most importantly, **why it is dangerous and how to
 fix it**. A finding without a fix suggestion is incomplete.
 

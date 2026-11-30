@@ -51,8 +51,11 @@ _loophole() {
                 '--junit[also write a JUnit XML report]:JUnit file:_files' \
                 '--gitlab[also write a GitLab SAST report]:GitLab SAST file:_files' \
                 '--cache[opt-in incremental cache file]:cache file:_files' \
+                '--jobs[scan files with N parallel workers]:workers:' \
                 '--rules[list all rule IDs and exit]' \
-                '--explain[show detail for one rule ID and exit]:rule ID:_loophole_rule_ids'
+                '--explain[show detail for one rule ID and exit]:rule ID:_loophole_rule_ids' \
+                '--diff[only report findings on lines changed vs this git ref]:ref:' \
+                '--history[scan git history (all refs) instead of the working tree]'
             ;;
     esac
 }
