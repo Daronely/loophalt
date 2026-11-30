@@ -3144,8 +3144,8 @@ class TestPrecommit(unittest.TestCase):
         hook = data[0]
         self.assertEqual(hook["id"], "loophole")
         self.assertEqual(hook["name"], "Loophole security scan")
-        self.assertEqual(hook["language"], "script")
-        self.assertEqual(hook["entry"], "scripts/loophole-pre-commit.sh")
+        self.assertEqual(hook["language"], "python")
+        self.assertEqual(hook["entry"], "loophole scan")
         for tag in ("javascript", "jsx", "ts", "tsx", "python", "go",
                     "php"):
             self.assertIn(tag, hook["types_or"],
@@ -3156,8 +3156,8 @@ class TestPrecommit(unittest.TestCase):
         with open(self.HOOKS_FILE) as fh:
             text = fh.read()
         for needle in ("id: loophole", "name: Loophole security scan",
-                       "entry: scripts/loophole-pre-commit.sh",
-                       "language: script", "types_or:"):
+                       "entry: loophole scan",
+                       "language: python", "types_or:"):
             self.assertIn(needle, text)
 
     def test_hook_entry_is_executable(self):
@@ -3346,8 +3346,11 @@ class TestCache(unittest.TestCase):
         import loophole
         self.assertEqual(loophole.CACHE_VERSION, 4,
                          "CACHE_VERSION must be 4 after the EVAL003 remap")
-        self.assertEqual(loophole.VERSION, "1.2.2",
-                         "VERSION must stay unchanged by the cache bump")
+        # The original guard pinned VERSION to the release current when
+        # PR #112 landed; releases since then (1.3.0) legitimately move
+        # VERSION, so assert its shape instead of a frozen value.
+        self.assertRegex(loophole.VERSION, r"^\d+\.\d+\.\d+$",
+                         "VERSION must be a release version string")
         with tempfile.TemporaryDirectory() as d:
             self._tree(d)
             cache = os.path.join(d, "cache.json")
