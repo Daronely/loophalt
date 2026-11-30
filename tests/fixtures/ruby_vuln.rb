@@ -62,3 +62,10 @@ RestClient.get(params[:url]) # SSRF001
 Faraday.get("https://api.example.com/#{params[:path]}") # SSRF001 (interpolation)
 data = open(params[:feed]) # SSRF001 (Kernel#open with open-uri)
 Net::HTTP.post(URI(url), "x=1") # SSRF001 (post)
+
+redirect_to params[:return_to] # REDIR001 (direct source)
+redirect_to(params[:next]) # REDIR001 (parenthesised)
+back = params[:back] # tainted
+redirect_to back, notice: "Welcome back" # REDIR001 (tainted var)
+redirect_to "/users/#{params[:id]}" # REDIR001 (interpolation)
+redirect_to root_path # safe: fixed route helper
