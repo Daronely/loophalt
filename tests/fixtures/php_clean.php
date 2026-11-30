@@ -69,3 +69,9 @@ shell_exec("convert " . escapeshellarg($_GET["thumb"]) . " thumb.png"); // CMD00
 parse_str($query, $out); // EVAL003-safe: second argument captures into array
 $row = ['id' => 7, 'name' => 'alice'];
 extract($row); // EVAL003-safe: local array, not request-tainted
+
+// --- Issue #161: XPath injection safe form (XPATH001-safe) ---
+$doc = new DOMDocument();
+$doc->load('users.xml');
+$xpath = new DOMXPath($doc);
+$safe = $xpath->query("//user[username='alice']/email");

@@ -280,3 +280,14 @@ def sqlalchemy_text_vuln(request):
 def get_user_by_name(username):
     query = "SELECT * FROM users WHERE username = '%s'" % username
     cursor.execute(query)  # SQLI002 via % formatted var
+
+
+# --- Issue #161: XPath injection (XPATH001) ---
+from lxml import etree
+
+
+def xpath_vuln(request):
+    username = request.args.get("user")  # tainted
+    tree = etree.parse("users.xml", etree.XMLParser(resolve_entities=False))
+    result = tree.xpath("//user[name='" + username + "']/email")  # XPATH001 NOSONAR
+    return result

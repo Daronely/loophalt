@@ -193,3 +193,15 @@ def sqlalchemy_text_safe(request):
     uid = request.GET["id"]
     q = text("SELECT * FROM users WHERE id = :id").bindparams(id=uid)  # SQLI002-safe
     return q
+
+
+# --- Issue #161: XPath injection safe forms (XPATH001-safe) ---
+from lxml import etree
+
+
+def xpath_safe(request):
+    uid = request.args.get("user")
+    tree = etree.parse("users.xml", etree.XMLParser(resolve_entities=False))
+    safe = tree.xpath("//user[username/text()='alice']/email/text()")  # XPATH001-safe: literal
+    bound = tree.xpath("//user[username/text()=$u]/email/text()", u=uid)  # XPATH001-safe: bound variable
+    return safe, bound

@@ -240,7 +240,7 @@ EXPECTED = {
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
                    "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
                    "LDAP001", "CSRF001", "HDR001", "DESER001", "DBG001",
-                   "CRY002", "CRY003", "SEC003", "SEC004"},
+                   "CRY002", "CRY003", "SEC003", "SEC004", "XPATH001"},
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
@@ -250,7 +250,7 @@ EXPECTED = {
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006",
-                   "CRY003", "CRY004"},
+                   "CRY003", "CRY004", "XPATH001"},
     "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
@@ -266,7 +266,7 @@ EXPECTED = {
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
-                     "CRY003", "CRY004", "SEC003", "SEC004", "PATH002"},
+                     "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -507,8 +507,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 99, "SARIF should list all 99 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 99,
+        self.assertEqual(len(rules), 100, "SARIF should list all 100 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 100,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -542,10 +542,10 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 58)
+        self.assertEqual(len(lines), 59)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 41)
+        self.assertEqual(len(errors), 42)
         self.assertEqual(len(warnings), 17)
         for line in lines:
             self.assertRegex(
@@ -579,7 +579,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 41)
+        self.assertEqual(len(lines), 42)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_severity_filters_whole_run(self):
@@ -736,12 +736,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 99 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 100 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 99)
+        self.assertEqual(len(rules), 100)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -892,7 +892,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("99 rules total", proc.stdout)
+        self.assertIn("100 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -1009,8 +1009,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 99,
-                         "--rules should list 99 rule IDs")
+        self.assertEqual(len(ids), 100,
+                         "--rules should list 100 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -3424,6 +3424,142 @@ class TestNosqlPhp(unittest.TestCase):
             "$repo = $em->getRepository(User::class);\n"
             "$repo->find($_GET['id']);\n")
         self.assertNotIn("NOSQL001", got)
+
+
+class TestXpath001(unittest.TestCase):
+    """XPATH001 (issue #161): XPath injection via user input in queries
+    (Python lxml, JS document.evaluate, PHP DOMXPath::query)."""
+
+    def _xpath_ids(self, source, suffix):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app" + suffix)
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return rule_ids(findings)
+
+    def test_py_concat_flagged(self):
+        got = self._xpath_ids(
+            "from lxml import etree\n"
+            "username = request.args.get(\"user\")\n"
+            "tree = etree.parse(\"users.xml\")\n"
+            "result = tree.xpath(\"//user[username/text()='\" + username + \"']/email/text()\")\n",
+            ".py")
+        self.assertIn("XPATH001", got)
+
+    def test_py_fstring_and_tainted_var_flagged(self):
+        got = self._xpath_ids(
+            "from lxml import etree\n"
+            "username = request.args.get(\"user\")\n"
+            "tree = etree.parse(\"users.xml\")\n"
+            "a = tree.xpath(f\"//user[username/text()='{username}']/email/text()\")\n"
+            "b = tree.xpath(username)\n",
+            ".py")
+        self.assertIn("XPATH001", got)
+
+    def test_py_literal_and_bound_var_silent(self):
+        got = self._xpath_ids(
+            "from lxml import etree\n"
+            "username = request.args.get(\"user\")\n"
+            "tree = etree.parse(\"users.xml\")\n"
+            "a = tree.xpath(\"//user[username/text()='alice']/email/text()\")\n"
+            "b = tree.xpath(\"//user[username/text()=$u]/email/text()\", u=username)\n",
+            ".py")
+        self.assertNotIn("XPATH001", got)
+
+    def test_py_no_lxml_import_silent(self):
+        # A .xpath( call with no lxml import is not an lxml sink.
+        got = self._xpath_ids(
+            "username = request.args.get(\"user\")\n"
+            "result = tree.xpath(\"//user[username/text()='\" + username + \"']/email/text()\")\n",
+            ".py")
+        self.assertNotIn("XPATH001", got)
+
+    def test_js_evaluate_concat_flagged_literal_silent(self):
+        got = self._xpath_ids(
+            "const user = req.query.user;\n"
+            "document.evaluate(\"//user[username='\" + user + \"']/email\", document, null, XPathResult.ANY_TYPE, null);\n",
+            ".js")
+        self.assertIn("XPATH001", got)
+        got = self._xpath_ids(
+            "document.evaluate(\"//user[username='alice']/email\", document, null, XPathResult.ANY_TYPE, null);\n",
+            ".js")
+        self.assertNotIn("XPATH001", got)
+
+    def test_php_domxpath_flagged_and_not_sqli004(self):
+        got = self._xpath_ids(
+            "<?php\n"
+            "$user = $_GET['user'];\n"
+            "$doc = new DOMDocument();\n"
+            "$doc->load('users.xml');\n"
+            "$xpath = new DOMXPath($doc);\n"
+            "$result = $xpath->query(\"//user[username='\" . $user . \"']/email\");\n",
+            ".php")
+        self.assertIn("XPATH001", got)
+        self.assertNotIn("SQLI004", got)
+
+    def test_php_domxpath_literal_silent(self):
+        got = self._xpath_ids(
+            "<?php\n"
+            "$doc = new DOMDocument();\n"
+            "$doc->load('users.xml');\n"
+            "$xpath = new DOMXPath($doc);\n"
+            "$safe = $xpath->query(\"//user[username='alice']/email\");\n",
+            ".php")
+        self.assertNotIn("XPATH001", got)
+        self.assertNotIn("SQLI004", got)
+
+    def test_php_non_domxpath_query_still_sqli004(self):
+        # The SQLI004 exclusion must only cover DOMXPath receivers.
+        got = self._xpath_ids(
+            "<?php\n"
+            "$id = $_GET['id'];\n"
+            "$result = $db->query(\"SELECT * FROM users WHERE id = \" . $id);\n",
+            ".php")
+        self.assertIn("SQLI004", got)
+        self.assertNotIn("XPATH001", got)
+
+    def test_php_sqli004_fires_alongside_domxpath_same_line(self):
+        # Regression (PR #276 review): the DOMXPath exclusion is scoped
+        # to the DOMXPath sink call, so a mysqli_query SQLi sharing the
+        # line with a literal DOMXPath query must still fire SQLI004.
+        got = self._xpath_ids(
+            "<?php\n"
+            "$doc = new DOMDocument();\n"
+            "$doc->load('users.xml');\n"
+            "$xp = new DOMXPath($doc);\n"
+            "mysqli_query($db, \"SELECT * FROM users WHERE id=\" . $_GET['id']); $xp->query(\"//user\");\n",
+            ".php")
+        self.assertIn("SQLI004", got)
+        self.assertNotIn("XPATH001", got)
+
+    def test_php_db_query_after_domxpath_same_line(self):
+        # Same scoping, other order: a literal DOMXPath query first on
+        # the line must not hide a database ->query() after it.
+        got = self._xpath_ids(
+            "<?php\n"
+            "$id = $_GET['id'];\n"
+            "$doc = new DOMDocument();\n"
+            "$doc->load('users.xml');\n"
+            "$xp = new DOMXPath($doc);\n"
+            "$xp->query(\"//user\"); $db->query(\"SELECT * FROM users WHERE id = \" . $id);\n",
+            ".php")
+        self.assertIn("SQLI004", got)
+        self.assertNotIn("XPATH001", got)
+
+    def test_php_xpath_fires_after_db_query_same_line(self):
+        # Mirror case: a literal database ->query() first on the line
+        # must not hide a DOMXPath injection after it.
+        got = self._xpath_ids(
+            "<?php\n"
+            "$user = $_GET['user'];\n"
+            "$doc = new DOMDocument();\n"
+            "$doc->load('users.xml');\n"
+            "$xp = new DOMXPath($doc);\n"
+            "$db->query(\"SELECT * FROM users WHERE id = 1\"); $xp->query(\"//user[username='\" . $user . \"']/email\");\n",
+            ".php")
+        self.assertIn("XPATH001", got)
+        self.assertNotIn("SQLI004", got)
 
 
 class TestCookieSecureExplicitOff(unittest.TestCase):
