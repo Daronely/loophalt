@@ -50,6 +50,7 @@ import math
 import multiprocessing
 import os
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
@@ -8068,9 +8069,43 @@ def build_parser():
                         "are identical at any job count (see README)")
     s.add_argument("--rules", action="store_true",
                    help="list all rule IDs and exit")
+    s.add_argument("--diff", metavar="REF", default=None,
+                   help="only report findings on lines changed vs the "
+                        "given git ref (e.g. --diff HEAD, --diff "
+                        "origin/main) — for PR-scoped CI scans")
     s.add_argument("--explain", metavar="RULEID",
                    help="show detail for one rule ID and exit")
     return p
+
+
+def _changed_lines(root, ref):
+    """{abspath: set(line numbers)} added/modified under `root` vs the
+    git ref, from `git diff --unified=0 --relative`. Raises ValueError
+    with git's own message when the ref or repo cannot be read."""
+    proc = subprocess.run(
+        ["git", "-C", root, "diff", "--unified=0", "--no-color",
+         "--relative", ref, "--", "."],
+        capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise ValueError((proc.stderr or "git diff failed").strip())
+    changed = {}
+    cur = None
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ "):
+            target = line[4:].strip()
+            if target == "/dev/null" or not target.startswith("b/"):
+                cur = None
+                continue
+            cur = os.path.abspath(os.path.join(root, target[2:]))
+            changed.setdefault(cur, set())
+        elif line.startswith("@@") and cur is not None:
+            m = re.search(r"\+(\d+)(?:,(\d+))?", line)
+            if m:
+                start = int(m.group(1))
+                count = int(m.group(2)) if m.group(2) is not None else 1
+                for ln in range(start, start + count):
+                    changed[cur].add(ln)
+    return changed
 
 
 def _write_report(write, out_path, label):
@@ -8173,6 +8208,23 @@ def main(argv=None):
     # keeps the cache severity-agnostic.
     findings = [f for f in findings
                 if SEV_ORDER[f.severity] <= SEV_ORDER[args.severity]]
+
+    if getattr(args, "diff", None):
+        # Diff-aware scan (competitor study): keep only findings on
+        # lines the change actually touched, so a PR scan is not
+        # drowned in pre-existing findings on legacy lines.
+        changed = {}
+        for root in args.paths:
+            base = root if os.path.isdir(root) else os.path.dirname(root)
+            try:
+                changed.update(_changed_lines(base, args.diff))
+            except ValueError as exc:
+                print(f"loophole: --diff {args.diff}: {exc}",
+                      file=sys.stderr)
+                return 2
+        findings = [f for f in findings
+                    if f.line in changed.get(os.path.abspath(f.path),
+                                             set())]
 
     if stats.get("scanned", 0) == 0:
         # A scan whose only scannable files were ignored or excluded

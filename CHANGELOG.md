@@ -6,6 +6,10 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Diff-aware scan (`--diff REF`)** — report only findings on lines
+  changed vs a git ref, so PR/CI scans surface what the change
+  introduced instead of every pre-existing finding (Semgrep-style
+  baseline-relative scanning).
 - **Competitor-study wave 3 (85 → 90 rules)** — XSS007 (Rails
   `html_safe`/`raw()`, Brakeman's signature check), LS001 (tokens in
   web storage), MSG001 (`postMessage` wildcard origin), PPROF001 (Go

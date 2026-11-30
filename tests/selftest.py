@@ -3984,6 +3984,42 @@ class TestScanTargetValidation(unittest.TestCase):
     exit 2 and name the path; a target with nothing scannable warns but
     keeps normal scan semantics."""
 
+    def test_diff_scan_reports_only_changed_lines(self):
+        """--diff REF keeps findings on changed lines and drops the
+        pre-existing ones on untouched lines (diff-aware scan)."""
+        import shutil as _shutil
+        if _shutil.which("git") is None:
+            self.skipTest("git not available")
+        base = tempfile.mkdtemp()
+        try:
+            def git(*a):
+                subprocess.run(["git", "-C", base] + list(a),
+                               capture_output=True, text=True, check=True)
+            git("init", "-q", ".")
+            git("config", "user.email", "t@t.t")
+            git("config", "user.name", "t")
+            app = os.path.join(base, "app.py")
+            with open(app, "w") as fh:
+                fh.write('import subprocess\nx = 1\n'
+                         'subprocess.call("ls " + y, shell=True)\n')
+            git("add", "-A")
+            git("commit", "-qm", "base")
+            with open(app, "w") as fh:
+                fh.write('import subprocess\nx = 1\n'
+                         'subprocess.call("ls " + y, shell=True)\n'
+                         'z = 2\npassword = "hunter2secret"\n')
+            code, report = scan_json(base)
+            self.assertEqual(len(report["findings"]), 2,
+                             "full scan sees both findings")
+            code, report = scan_json(base, "--diff", "HEAD")
+            findings = report["findings"]
+            self.assertEqual(len(findings), 1,
+                             "--diff keeps only the changed-line finding")
+            self.assertEqual(findings[0]["rule_id"], "SEC002")
+            self.assertEqual(findings[0]["line"], 5)
+        finally:
+            shutil.rmtree(base)
+
     def test_missing_path_exits_2_and_names_the_path(self):
         base = tempfile.mkdtemp()
         missing = os.path.join(base, "no-such-dir")
