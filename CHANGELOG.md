@@ -6,6 +6,20 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Six new rules from the competitor study (72 → 78)** — SEC006
+  (credentials in known provider token formats: GitHub, GitLab,
+  Stripe, Slack, Google, database URIs with embedded passwords, with
+  documentation-placeholder filtering), PERM001 (world-writable
+  chmod 0777/0666), BIND001 (services bound to 0.0.0.0), SSH001 (SSH
+  host-key verification disabled), TIMEOUT001 (Python `requests`
+  without a timeout) and EXC001 (silently swallowed `except: pass`).
+- **SARIF `partialFingerprints` + taint `codeFlows`** — findings now
+  carry a stable fingerprint (rule + file + line text) so GitHub code
+  scanning can track them across runs, and taint findings emit a
+  codeFlow describing the flow.
+
+### Added (earlier)
+
 - **Inline suppression on the line above (fixes #144)** — a
   `loophole:ignore` / `loophole: skip` comment on the line immediately
   above a finding now silences it (eslint `disable-next-line` style),

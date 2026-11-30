@@ -5377,7 +5377,192 @@ def rule_XSS006(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 72 rules
+# Competitor-study wave (2026-11-30): provider token formats, placeholder
+# filtering and five Bandit/Gosec idiom rules the top scanners ship and
+# Loophole lacked. See loophole-bench/competitor-study-2026-11-30.md.
+# ---------------------------------------------------------------------------
+
+# Well-known provider token formats (Gitleaks-style). A string matching
+# one of these shapes IS a credential regardless of the variable name,
+# which is exactly the gap SEC001 (name-based) cannot cover.
+_PROVIDER_TOKEN_RES = [
+    r"ghp_[A-Za-z0-9]{36}",                      # GitHub personal token
+    r"gho_[A-Za-z0-9]{36}",                      # GitHub OAuth token
+    r"ghu_[A-Za-z0-9]{36}",                      # GitHub user-to-server
+    r"ghs_[A-Za-z0-9]{36}",                      # GitHub server-to-server
+    r"ghr_[A-Za-z0-9]{36}",                      # GitHub refresh token
+    r"github_pat_[A-Za-z0-9_]{22,}",             # GitHub fine-grained PAT
+    r"glpat-[A-Za-z0-9_-]{20}",                  # GitLab PAT
+    r"sk_live_[A-Za-z0-9]{16,}",                 # Stripe live secret
+    r"rk_live_[A-Za-z0-9]{16,}",                 # Stripe restricted key
+    r"xox[baprs]-[A-Za-z0-9-]{10,}",             # Slack tokens
+    r"AIza[A-Za-z0-9_-]{35}",                    # Google API key
+    r"(?:postgres|postgresql|mysql|mongodb(?:\+srv)?|redis|amqp)://"  # DB URI
+    r"[^\s:'\"@]+:[^\s:'\"@]+@[^\s/'\"]+",       #   with embedded password
+]
+
+
+def rule_SEC006(ctx):
+    """Provider token / credential in a known leaked format."""
+    pat = r"(?:%s)" % "|".join(_PROVIDER_TOKEN_RES)
+    pats = {lang: [pat] for lang in ("js", "py", "go", "php", "rb")}
+
+    def exclude(line):
+        # Documentation placeholders are the top false-positive source
+        # for format-based secret rules (Gitleaks' best-known weakness);
+        # reuse the shared placeholder filter on the matched token.
+        for m in re.finditer(pat, line):
+            if not PLACEHOLDER_RE.search(m.group(0)):
+                return False
+        return True
+
+    return regex_rule(
+        ctx, "SEC006", "critical",
+        "Credential in a known provider token format", pats,
+        "This string matches the exact format of a live provider "
+        "credential (GitHub, GitLab, Stripe, Slack, Google or a database "
+        "URI with an embedded password). Format alone is enough: anyone "
+        "who can read this file can use the credential.",
+        "Revoke the credential at the provider NOW (deleting the line "
+        "does not un-leak it), then load it from an environment variable "
+        "or a secrets manager.",
+        exclude=exclude)
+
+
+def rule_PERM001(ctx):
+    """World-writable file permissions (0777 / 0666)."""
+    pats = {
+        "py": [r"\bos\.chmod\s*\([^)]*0o?(?:777|666)\b",
+               r"\bchmod\s*\([^)]*0o?(?:777|666)\b"],
+        "js": [r"\bchmod(?:Sync)?\s*\([^)]*0o?(?:777|666)\b"],
+        "go": [r"\b(?:os\.Chmod|os\.WriteFile|os\.MkdirAll|ioutil\.WriteFile)"
+               r"\s*\([^)]*0?(?:777|666)\b"],
+        "php": [r"\bchmod\s*\([^)]*0?(?:777|666)\b"],
+        "rb": [r"\bFile\.chmod\s*\([^)]*0?(?:777|666)\b",
+               r"\bchmod\s*\([^)]*0?(?:777|666)\b"],
+    }
+    return regex_rule(
+        ctx, "PERM001", "medium",
+        "World-writable file permissions (0777/0666)", pats,
+        "Permissions 0777/0666 let ANY local user or process read, "
+        "modify or execute the file — including other tenants on a "
+        "shared host. Gosec/Bandit flag this family; only the "
+        "world-writable modes are flagged here, not ordinary 0644/0755.",
+        "Use the least privilege that works: 0644 for files, 0755 for "
+        "directories/executables, 0600 for anything credential-bearing.",
+    )
+
+
+def rule_BIND001(ctx):
+    """Service bound to 0.0.0.0 (all network interfaces)."""
+    pats = {
+        "py": [r"""(?i)\bhost\s*=\s*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\.bind\s*\(\s*\(\s*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\bHTTPServer\s*\(\s*\(\s*['"]0\.0\.0\.0['"]"""],
+        "js": [r"""(?i)\.listen\s*\([^)]*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\bhost\s*:\s*['"]0\.0\.0\.0['"]"""],
+        "go": [r"""(?i)\bListen(?:AndServe)?\s*\(\s*["`]0\.0\.0\.0:""",
+               r"""(?i)\bnet\.Listen\s*\(\s*["`]tcp["`]\s*,\s*["`]0\.0\.0\.0:"""],
+        "php": [r"""(?i)\bstream_socket_server\s*\(\s*['"]tcp://0\.0\.0\.0"""],
+        "rb": [r"""(?i)\b:Host\s*=>\s*['"]0\.0\.0\.0['"]""",
+               r"""(?i)\bhost:\s*['"]0\.0\.0\.0['"]"""],
+    }
+    return regex_rule(
+        ctx, "BIND001", "medium",
+        "Service bound to 0.0.0.0 (all interfaces)", pats,
+        "Binding to 0.0.0.0 exposes the service on every network "
+        "interface, including public ones the developer may not know "
+        "about. Development servers and debug endpoints bound this way "
+        "are a recurring breach entry point.",
+        "Bind to 127.0.0.1 unless the service must be reachable from "
+        "other hosts; when it must, put it behind a firewall or an "
+        "authenticated reverse proxy.",
+    )
+
+
+def rule_SSH001(ctx):
+    """SSH host-key verification disabled."""
+    pats = {
+        "py": [r"\bAutoAddPolicy\b",
+               r"set_missing_host_key_policy\s*\(\s*[^)]*AutoAdd"],
+        "go": [r"\bInsecureIgnoreHostKey\b"],
+        "js": [r"""StrictHostKeyChecking\s*[:=]\s*['"]?no\b"""],
+        "php": [r"""StrictHostKeyChecking\s*[:=]\s*['"]?no\b"""],
+        "rb": [r"\bverify_host_key\s*:\s*(?:false|:never)\b",
+               r"""StrictHostKeyChecking\s*[:=]\s*['"]?no\b"""],
+    }
+    return regex_rule(
+        ctx, "SSH001", "high",
+        "SSH host-key verification disabled", pats,
+        "Accepting any host key (paramiko AutoAddPolicy, Go's "
+        "InsecureIgnoreHostKey, StrictHostKeyChecking=no) removes the "
+        "only check that the SSH server is the machine you meant to "
+        "reach — a man-in-the-middle can impersonate it and harvest "
+        "credentials or session content. The TLS rules do not cover "
+        "SSH, so this needs its own check.",
+        "Pin the server's host key: use RejectPolicy with a known_hosts "
+        "file (paramiko), a real HostKeyCallback (Go), or strict host "
+        "key checking with a provisioned known_hosts entry.",
+    )
+
+
+def rule_TIMEOUT001(ctx):
+    """Python requests call with no timeout."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        m = re.search(r"\brequests\.(get|post|put|delete|head|options|"
+                      r"patch|request)\s*\(", line)
+        if not m:
+            continue
+        args = call_args(line, r"requests\." + m.group(1))
+        if args is None:
+            continue  # call spans lines; a line scanner cannot judge it
+        if re.search(r"\btimeout\s*=", args):
+            continue
+        out.append(ctx.hit(
+            "TIMEOUT001", "medium",
+            "requests call without a timeout", i,
+            "A requests call with no timeout can hang forever on a "
+            "stalled connection, piling up workers/threads until the "
+            "service stops responding (Bandit's B113). The library "
+            "default is no timeout at all.",
+            "Pass an explicit timeout, e.g. timeout=(3.05, 10) for "
+            "connect/read, sized to the slowest legitimate response."))
+    return out
+
+
+def rule_EXC001(ctx):
+    """Python exception silently swallowed (except: pass)."""
+    out = []
+    lines = ctx.lines
+    for i, line in enumerate(lines, 1):
+        m = re.match(r"\s*except\b[^:]*:\s*(pass)?\s*$", line)
+        if not m:
+            continue
+        if m.group(1):
+            swallowed = True
+        else:
+            swallowed = False
+            for nxt in lines[i:]:
+                if not nxt.strip():
+                    continue
+                swallowed = nxt.strip() == "pass"
+                break
+        if swallowed:
+            out.append(ctx.hit(
+                "EXC001", "medium",
+                "Exception silently swallowed (except: pass)", i,
+                "Catching an exception and doing nothing hides bugs, "
+                "failed writes and security errors alike — the program "
+                "continues as if the operation succeeded (Bandit's "
+                "B110 try/except/pass).",
+                "Handle the error, re-raise it, or at minimum log it "
+                "with enough context to debug later."))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Rule registry — 78 rules
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -5454,6 +5639,12 @@ RULES = [
     ("XSS006", ("py",), rule_XSS006),
     ("DESER003", ("rb",), rule_DESER003),
     ("MASS001", ("rb",), rule_MASS001),
+    ("SEC006", ("js", "py", "go", "php", "rb"), rule_SEC006),
+    ("PERM001", ("js", "py", "go", "php", "rb"), rule_PERM001),
+    ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
+    ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
+    ("TIMEOUT001", ("py",), rule_TIMEOUT001),
+    ("EXC001", ("py",), rule_EXC001),
 ]
 
 
@@ -5472,7 +5663,12 @@ RULES = [
 RULE_CWE = {
     # Secrets / hardcoded credentials (CWE-798); private keys (CWE-321).
     "SEC001": "CWE-798", "SEC002": "CWE-798", "SEC003": "CWE-321",
-    "SEC004": "CWE-798", "SEC005": "CWE-798",
+    "SEC004": "CWE-798", "SEC005": "CWE-798", "SEC006": "CWE-798",
+    # World-writable permissions (CWE-732); all-interfaces bind
+    # (CWE-200); SSH host-key verification off (CWE-295); HTTP call
+    # with no timeout (CWE-400); swallowed exception (CWE-703).
+    "PERM001": "CWE-732", "BIND001": "CWE-200", "SSH001": "CWE-295",
+    "TIMEOUT001": "CWE-400", "EXC001": "CWE-703",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
     "SQLI004": "CWE-89", "SQLI005": "CWE-89",
@@ -5531,6 +5727,11 @@ RULE_CWE = {
 # Short names for the CWEs used above (MITRE titles, shortened).
 # Used for the SARIF taxa entries.
 _CWE_NAMES = {
+    "CWE-200": "Exposure of Sensitive Information to an "
+               "Unauthorized Actor",
+    "CWE-400": "Uncontrolled Resource Consumption",
+    "CWE-703": "Improper Check or Handling of Exceptional Conditions",
+    "CWE-732": "Incorrect Permission Assignment for Critical Resource",
     "CWE-22": "Improper Limitation of a Pathname to a Restricted "
               "Directory ('Path Traversal')",
     "CWE-78": "Improper Neutralization of Special Elements used in an "
@@ -6997,21 +7198,48 @@ def write_sarif(findings, out_path, custom_rules=None):
             entry["help"] = {"text": rule["fix"]}
         rules.append(entry)
     level = _SARIF_LEVEL
-    results = [{
-        "ruleId": f.rule_id,
-        "level": level[f.severity],
-        "message": {"text": f"{f.title} — {f.fix}"},
-        "taxa": [{"id": f.cwe, "index": taxa_index[f.cwe],
-                  "toolComponent": {"guid": _CWE_TAXONOMY_GUID}}]
-        if f.cwe else [],
-        "locations": [{
-            "physicalLocation": {
-                "artifactLocation": {"uri": f.path},
-                "region": {"startLine": f.line,
-                           "snippet": {"text": f.snippet}},
-            }
-        }],
-    } for f in findings]
+
+    def _result(f):
+        loc = {"physicalLocation": {
+            "artifactLocation": {"uri": f.path},
+            "region": {"startLine": f.line,
+                       "snippet": {"text": f.snippet}},
+        }}
+        # partialFingerprints let GitHub code scanning track a finding
+        # across runs and line moves (Semgrep/CodeQL both emit them).
+        # Keyed on rule + file + the line's own text, not its number,
+        # so unrelated edits above the finding do not churn it.
+        fp = hashlib.sha1(
+            ("%s|%s|%s" % (f.rule_id, f.path, f.snippet.strip()))
+            .encode("utf-8", "replace")).hexdigest()
+        r = {
+            "ruleId": f.rule_id,
+            "level": level[f.severity],
+            "message": {"text": f"{f.title} — {f.fix}"},
+            "taxa": [{"id": f.cwe, "index": taxa_index[f.cwe],
+                      "toolComponent": {"guid": _CWE_TAXONOMY_GUID}}]
+            if f.cwe else [],
+            "locations": [loc],
+            "partialFingerprints": {"loophole/v1": fp},
+        }
+        if f.taint:
+            # The engine already walks the taint path; surface it as a
+            # SARIF codeFlow so code scanning can render the flow.
+            r["codeFlows"] = [{
+                "message": {"text": "Taint flow: %s" % f.taint},
+                "threadFlows": [{
+                    "id": "taint",
+                    "message": {"text": f.taint},
+                    "locations": [{
+                        "location": loc,
+                        "kinds": ["sink"],
+                        "importance": "essential",
+                    }],
+                }],
+            }]
+        return r
+
+    results = [_result(f) for f in findings]
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",

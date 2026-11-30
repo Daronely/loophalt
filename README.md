@@ -285,7 +285,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (72)
+## Rules (78)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -305,6 +305,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-sec003"></a>SEC003 | critical | Private key material in source |
 | <a name="rule-sec004"></a>SEC004 | high | AWS access key ID (`AKIA…`) |
 | <a name="rule-sec005"></a>SEC005 | medium | High-entropy secret-like string (Shannon entropy) |
+| <a name="rule-sec006"></a>SEC006 | critical | Credential in a known provider token format (GitHub `ghp_`/`github_pat_`, GitLab `glpat-`, Stripe `sk_live_`, Slack `xox*`, Google `AIza`, database URIs with embedded passwords) — documentation placeholders stay silent |
 | <a name="rule-sqli001"></a>SQLI001 | high | SQL string building — JS/TS (`"…"+`, template literals) |
 | <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`); also Django `.raw()`/`.extra()` and SQLAlchemy `text()` |
 | <a name="rule-sqli003"></a>SQLI003 | high | SQL string building — Go (`fmt.Sprintf`, concat) |
@@ -372,6 +373,11 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-deser003"></a>DESER003 | high | `Marshal.load` / `YAML.load` on dynamic data (Ruby) — `Marshal.load` on dynamic data of unknown origin is medium |
 | <a name="rule-xss006"></a>XSS006 | high | Python `mark_safe()` / `Markup()` on dynamic values, Jinja `safe` filter on dynamic expressions, `autoescape=False` |
 | <a name="rule-mass001"></a>MASS001 | high | Rails mass assignment — `.new` / `.create` / `.update` / `.assign_attributes` / `.update_attributes` with raw `params` (Strong Parameters `.permit(...)` stays silent) |
+| <a name="rule-perm001"></a>PERM001 | medium | World-writable file permissions — `chmod` with 0777/0666 (ordinary 0644/0755 stay silent) |
+| <a name="rule-bind001"></a>BIND001 | medium | Service bound to `0.0.0.0` (all network interfaces) instead of `127.0.0.1` |
+| <a name="rule-ssh001"></a>SSH001 | high | SSH host-key verification disabled — paramiko `AutoAddPolicy`, Go `InsecureIgnoreHostKey`, `StrictHostKeyChecking=no`, Rails `verify_host_key: false` |
+| <a name="rule-timeout001"></a>TIMEOUT001 | medium | Python `requests` call with no `timeout` (can hang forever) |
+| <a name="rule-exc001"></a>EXC001 | medium | Python exception silently swallowed (`except: pass`) |
 
 Each finding carries: rule id, severity, `file:line`, code snippet, taint
 path (when tracked), *why it matters*, and a *fix suggestion*.
