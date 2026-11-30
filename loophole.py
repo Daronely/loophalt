@@ -4552,13 +4552,31 @@ def rule_JWT002(ctx):
         # literals first prevents examples embedded in strings from firing,
         # while preserving offsets for multiline argument extraction.
         code = "\n".join(_code_line(line, "rb") for line in ctx.lines)
+        # Ruby's =begin/=end block comments must be removed before call
+        # matching, while retaining line numbers and offsets.
+        block_comment = False
+        code_lines = []
+        for line in code.splitlines(keepends=True):
+            marker = line.rstrip("\r\n")
+            if block_comment:
+                code_lines.append("".join(
+                    ch if ch in "\r\n" else " " for ch in line))
+                if marker == "=end" or marker.startswith("=end "):
+                    block_comment = False
+            elif marker == "=begin" or marker.startswith("=begin "):
+                code_lines.append("".join(
+                    ch if ch in "\r\n" else " " for ch in line))
+                block_comment = True
+            else:
+                code_lines.append(line)
+        code = "".join(code_lines)
         masked = _rb_mask_string_contents(code)
         call = re.compile(
             r"\bJWT\s*\.\s*(decode|encode)(?:\s*(\()|[ \t]+)", re.I)
         literal_none = re.compile(r"(?i)^\s*['\"]none['\"]\s*$")
 
         def split_args(start, parenthesized):
-            args, arg_start = [], start
+            args, masked_args, arg_start = [], [], start
             stack = []
             pairs = {"(": ")", "[": "]", "{": "}"}
             for pos in range(start, len(masked)):
@@ -4568,27 +4586,32 @@ def rule_JWT002(ctx):
                 elif ch in ")]}":
                     if parenthesized and ch == ")" and not stack:
                         args.append(code[arg_start:pos].strip())
-                        return args, pos
+                        masked_args.append(masked[arg_start:pos].strip())
+                        return args, masked_args, pos
                     if stack and stack[-1] == ch:
                         stack.pop()
                 elif ch == "," and not stack:
                     args.append(code[arg_start:pos].strip())
+                    masked_args.append(masked[arg_start:pos].strip())
                     arg_start = pos + 1
                 elif not parenthesized and ch in "\n;" and not stack:
                     args.append(code[arg_start:pos].strip())
-                    return args, pos
+                    masked_args.append(masked[arg_start:pos].strip())
+                    return args, masked_args, pos
             if not parenthesized:
                 args.append(code[arg_start:].strip())
-                return args, len(masked)
-            return [], len(masked)
+                masked_args.append(masked[arg_start:].strip())
+                return args, masked_args, len(masked)
+            return [], [], len(masked)
 
-        def algorithm_is_none(options):
+        def algorithm_is_none(options, masked_options):
             # Only inspect each algorithms option's value, never neighboring
             # keyword metadata such as aud: 'none'.
-            for option in options:
+            for option, masked_option in zip(options, masked_options):
                 for m in re.finditer(
                         r"(?i)\balgorithms?\s*(?::|=>|=)\s*", option):
                     value = option[m.end():].lstrip()
+                    shape = masked_option[m.end():].lstrip()
                     if value.startswith("%w") and len(value) > 2:
                         closing = {"[": "]", "(": ")", "{": "}",
                                    "<": ">"}.get(value[2])
@@ -4599,7 +4622,16 @@ def rule_JWT002(ctx):
                                    for word in words.split()):
                                 return True
                     elif value.startswith("["):
-                        close = value.find("]")
+                        depth = 0
+                        close = -1
+                        for pos, ch in enumerate(shape):
+                            if ch == "[":
+                                depth += 1
+                            elif ch == "]":
+                                depth -= 1
+                                if depth == 0:
+                                    close = pos
+                                    break
                         items = value[:close + 1] if close >= 0 else value
                         if re.search(r"(?i)['\"]none['\"]", items):
                             return True
@@ -4611,10 +4643,11 @@ def rule_JWT002(ctx):
             return False
 
         out = []
-        weak = re.compile(r"(?i)['\"](?:secret|changeme|password|123456|key)['\"]")
+        weak = re.compile(
+            r"(?i)^\s*(['\"])(?:secret|changeme|password|123456|key)\1\s*$")
         for match in call.finditer(masked):
             parenthesized = match.group(2) == "("
-            args, _end = split_args(match.end(), parenthesized)
+            args, masked_args, _end = split_args(match.end(), parenthesized)
             if not args:
                 continue
             kind = match.group(1).lower()
@@ -4622,8 +4655,8 @@ def rule_JWT002(ctx):
                 r"(?i)\s*false\s*", args[2]) is not None
             none_alg = (kind == "encode" and len(args) >= 3
                         and literal_none.fullmatch(args[2]) is not None)
-            none_alg = none_alg or algorithm_is_none(args[3:])
-            weak_secret = len(args) > 1 and weak.search(args[1]) is not None
+            none_alg = none_alg or algorithm_is_none(args[3:], masked_args[3:])
+            weak_secret = len(args) > 1 and weak.fullmatch(args[1]) is not None
             if disabled or none_alg or weak_secret:
                 line = masked.count("\n", 0, match.start()) + 1
                 out.append(ctx.hit(

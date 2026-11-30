@@ -393,6 +393,35 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(jwt_lines, {3, 4, 5},
                          "only an insecure algorithm or key should fire")
 
+    def test_ruby_jwt002_multiline_nested_algorithm_list(self):
+        code = (
+            "JWT.decode(token, key, true, algorithms: [\n"
+            "  allowed[0],\n"
+            "  'none'\n"
+            "])\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
+
+    def test_ruby_jwt002_ignores_block_comments_and_lookup_labels(self):
+        code = (
+            "=begin\n"
+            "JWT.decode(token, nil, false)\n"
+            "JWT.decode(token, key, true, algorithms: ['none'])\n"
+            "=end\n"
+            "JWT.decode(token, keys['secret'], true, algorithm: 'HS256')\n"
+            "JWT.decode(token, 'secret', true, algorithm: 'HS256')\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        self.assertEqual(jwt_lines, {6})
+
+    def test_ruby_jwt002_disabled_verify_with_nested_token_expression(self):
+        findings = self._scan_source(
+            "JWT.decode(token.strip(), nil, false)\n", ".rb")
+        self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
+
     def test_sarif_output(self):
         code, sarif = scan_sarif(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
