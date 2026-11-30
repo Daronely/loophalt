@@ -51,3 +51,15 @@ attrs = params[:user] # tainted
 User.new(attrs) # MASS001 (tainted var)
 @user.update_attributes(params[:user]) # MASS001
 User.create!(params[:user]) # MASS001 (bang variant)
+
+obj.send(params[:method]) # DISP001 (tainted method name)
+user.public_send(params[:action]) # DISP001
+target.__send__(params[:op]) # DISP001
+klass = params[:klass].constantize # DISP001
+record = klass.new
+method_name = params[:method] # tainted
+obj.send(method_name) # DISP001 (tainted var)
+obj.send("del_" + params[:suffix]) # DISP001 (concat)
+obj.send("run_#{params[:suffix]}") # DISP001 (interpolation)
+obj.send(:name) # safe: literal symbol
+user.public_send("name") # safe: literal string
