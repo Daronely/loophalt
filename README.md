@@ -239,6 +239,20 @@ pip-installable (issue #21), the hook runs from a checkout of this
 repository via a small wrapper script, because `loophole scan` is not
 yet installed as a console entry point.
 
+## AI agent skill
+
+Loophole ships as an installable **agent skill** (the open SKILL.md
+format used by Claude Code and other coding agents):
+[`skills/loophole-security-scan/`](skills/loophole-security-scan/SKILL.md)
+teaches an agent the full workflow — choosing between a full scan, a
+`--diff` PR scan and a `--history` secrets audit, triaging findings
+from the JSON report (including taint traces), fixing them with each
+finding's own guidance, and proving every fix with a re-scan. Copy the
+folder into your agent's skills directory (e.g. `.claude/skills/`) and
+the agent will reach for Loophole whenever a security review, a
+pre-commit check or a secrets audit comes up. The folder's
+`REFERENCE.md` carries the full command and rule tables.
+
 ## Shell completions
 
 Tab-completion for `bash` and `zsh` lives in `completions/`:

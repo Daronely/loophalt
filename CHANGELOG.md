@@ -6,6 +6,11 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Agent skill (`skills/loophole-security-scan/`)** — an installable
+  SKILL.md package that teaches AI coding agents the Loophole
+  workflow (full / `--diff` / `--history` scans, JSON triage with
+  taint traces, fix-and-rescan verification), with a generated
+  command + rule reference.
 - **Git-history scan (`--history`)** — scan every unique blob version
   across all refs instead of the working tree, so secrets that were
   committed and later removed are still caught; findings are labelled
