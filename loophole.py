@@ -3147,6 +3147,11 @@ def rule_SSRF001(ctx):
                r"http\.NewRequest\s*\("],
         "php": [r"curl_init\s*\(",
                 r"file_get_contents\s*\(\s*['\"]https?://"],
+        "rb": [r"URI\.open\s*\(",
+               r"Net::HTTP\.(get|post|request|start|get_response|post_form)\s*\(",
+               r"HTTParty\.(get|post|put|delete|patch|head|request)\s*\(",
+               r"RestClient\.(get|post|put|delete|patch|head|execute)\s*\(",
+               r"Faraday\.(get|post|put|delete|patch|head|new|request)\s*\("],
     }
     pats = list(sinks[ctx.lang])
     # Client-object sinks, gated on the client library being imported so a
@@ -3167,22 +3172,41 @@ def rule_SSRF001(ctx):
         # named `http` is an http.Client field; the package-level `http.Get`
         # is already a sink, and the loop reports one finding per line.
         pats.append(r"\b(client|http)\.(Get|Post|Do)\s*\(")
+    if ctx.lang == "rb" and any(
+            re.search(r"""^\s*require\s+['"]open-uri['"]""", l)
+            for l in ctx.lines):
+        # Kernel#open fetches a URL only when open-uri is loaded;
+        # without it open() is a plain file open, so gate the bare
+        # call on the require (same idea as the aiohttp gate above).
+        # The lookbehind keeps URI.open on its own pattern.
+        pats.append(r"(?<![\w.:])open\s*\(")
     out = []
     for i, line in enumerate(ctx.lines, 1):
+        # Ruby lines are matched comment-stripped: a `#` comment
+        # naming a sink must not flag (other Ruby rules do the same).
+        code = _code_line(line, "rb") if ctx.lang == "rb" else line
         for pat in pats:
-            m = re.search(pat, line)
+            m = re.search(pat, code)
             if not m:
                 continue
             fname = re.sub(r"\s*\($", "", m.group(0))
-            args = call_args(line, re.escape(fname))
+            args = call_args(code, re.escape(fname))
             if args is None:
                 continue
-            if is_string_literal(args):
-                continue  # fixed URL: safe
-            taint_var, taint_src = ctx.flow(args, i)
-            dynamic = (taint_var is not None or taint_src is not None
-                       or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
-                                   r"%\s*\(|f['\"]", args) is not None)
+            if ctx.lang == "rb" and _rb_interp_present(args):
+                # is_string_literal() does not know Ruby #{...}
+                # interpolation, so check it first: "x/#{id}" is
+                # dynamic, not a literal — the same stance as the
+                # `${...}` template check for JS.
+                taint_var, taint_src = _rb_interp_flow(ctx, args, i)
+                dynamic = True
+            else:
+                if is_string_literal(args):
+                    continue  # fixed URL: safe
+                taint_var, taint_src = ctx.flow(args, i)
+                dynamic = (taint_var is not None or taint_src is not None
+                           or re.search(r"\+\s*['\"]|['\"]\s*\+|\.\s*\$|\$\{|"
+                                       r"%\s*\(|f['\"]", args) is not None)
             if dynamic:
                 out.append(ctx.hit(
                     "SSRF001", "high",
@@ -5600,7 +5624,7 @@ RULES = [
     ("EVAL002", ("js",), rule_EVAL002),
     ("EVAL003", ("php",), rule_EVAL003),
     ("EVAL004", ("rb",), rule_EVAL004),
-    ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
+    ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php"), rule_JWT001),
