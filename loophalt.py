@@ -1690,22 +1690,47 @@ def find_formatted_vars(lines, lang):
     q = f"SELECT ...{x}" / q = `...${x}` / q := fmt.Sprintf(...) /
     $q = "...$x..." — string-built before reaching a sink (SQLi-relevant).
     """
+    dq = r'"(?:[^"\\]|\\.)*"'
+    sq = r"'(?:[^'\\]|\\.)*'"
+    qstr = f"(?:{dq}|{sq})"
+    eq = r"(?<![=!<>])=(?!=)"
     pats = {
-        "js": r"([A-Za-z_$][\w$]*)\s*=\s*`[^`]*\$\{",
-        "py": r"([A-Za-z_]\w*)\s*=\s*f['\"]",
-        "go": r"([A-Za-z_]\w*)\s*:?=\s*fmt\.Sprintf\s*\(",
-        "php": r"(\$[A-Za-z_]\w*)\s*=\s*\"[^\"]*\$",
+        "js": [
+            rf"([A-Za-z_$][\w$]*)\s*{eq}\s*`[^`]*\$\{{",
+            rf"([A-Za-z_$][\w$]*)\s*{eq}\s*(?:{qstr}|`[^`]*`)\s*\+\s*(?![\s'\"`])",
+            rf"([A-Za-z_$][\w$]*)\s*{eq}\s*[A-Za-z_$][\w$.\[\]()]*\s*\+\s*['\"`]",
+        ],
+        "py": [
+            rf"([A-Za-z_]\w*)\s*{eq}\s*f['\"]",
+            rf"([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*%\s*(?:\(|\w)",
+            rf"([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\.format\s*\(",
+            rf"([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\+\s*(?![\s'\"])",
+            rf"([A-Za-z_]\w*)\s*{eq}\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*['\"]",
+        ],
+        "go": [
+            rf"([A-Za-z_]\w*)\s*(?::=|{eq})\s*fmt\.Sprintf\s*\(",
+            rf"([A-Za-z_]\w*)\s*(?::=|{eq})\s*(?:{dq}|`[^`]*`)\s*\+\s*(?![\s\"`])",
+            rf"([A-Za-z_]\w*)\s*(?::=|{eq})\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*[\"`]",
+        ],
+        "php": [
+            rf"(\$[A-Za-z_]\w*)\s*{eq}\s*\"[^\"]*\$",
+            rf"(\$[A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\.\s*(?![\s'\"])",
+            rf"(\$[A-Za-z_]\w*)\s*{eq}\s*\$[A-Za-z_]\w*(?:->\w+|\[\s*['\"]?\w+['\"]?\s*\])*\s*\.\s*['\"]",
+        ],
         # Ruby: double-quoted / backtick string with #{...} interpolation.
-        "rb": r"([A-Za-z_]\w*)\s*=\s*(?:\"[^\"]*#\{|`[^`]*#\{)",
+        "rb": [r"([A-Za-z_]\w*)\s*=\s*(?:\"[^\"]*#\{|`[^`]*#\{)"],
     }
     found = set()
-    pat = pats.get(lang)
-    if not pat:
+    lang_pats = pats.get(lang)
+    if not lang_pats:
         return found
     for line in lines:
-        m = re.search(pat, _code_line(line, lang))
-        if m:
-            found.add(m.group(1))
+        code = _code_line(line, lang)
+        for pat in lang_pats:
+            m = re.search(pat, code)
+            if m:
+                found.add(m.group(1))
+                break
     return found
 
 
@@ -2467,12 +2492,16 @@ def rule_XSS004(ctx):
                     r"\b(echo|print)\s+[^;]*\$_(GET|POST|REQUEST|COOKIE)\b",
                     r"<\?=\s*" + server,
                     r"\b(echo|print)\s*\(?\s*[^;]*" + server]}
+    super_pat = r"(?:\$_(?:GET|POST|REQUEST|COOKIE)\b|" + server + r")"
+    esc_call = r"\b(?:htmlspecialchars|htmlentities)\s*\("
     findings = []
     for i, line in enumerate(ctx.lines, 1):
+        matched = False
         for pat in pats["php"]:
             m = re.search(pat, line)
             if not m:
                 continue
+            matched = True
             if "htmlspecialchars" in line or "htmlentities" in line:
                 break  # escaped: safe
             findings.append(ctx.hit(
@@ -2483,6 +2512,33 @@ def rule_XSS004(ctx):
                 "the page: reflected XSS.",
                 "Escape with htmlspecialchars($v, ENT_QUOTES, 'UTF-8')."))
             break
+        if matched:
+            continue
+        code = _code_line(line, "php")
+        if re.search(esc_call, code):
+            continue
+        m = re.search(r"(?:<\?=\s*|\b(?:echo|print)\s*\(?\s*)([^;?]+)", code)
+        if not m:
+            continue
+        expr = m.group(1)
+        taint_var, taint_src = ctx.flow(expr, i)
+        if not taint_var or not taint_src:
+            continue
+        if not re.search(re.escape(taint_var) + r"(?!\w)(?!\s*(?:->|::))",
+                         expr):
+            continue
+        src_code = _code_line(taint_src, "php").strip()
+        direct_src = re.match(r"^\(?\s*" + super_pat, src_code) is not None
+        str_built = (re.match(r"""^['"]""", src_code) is not None
+                     and re.search(super_pat, src_code) is not None
+                     and re.search(esc_call, src_code) is None)
+        if direct_src or str_built:
+            findings.append(ctx.hit(
+                "XSS004", "high", "Unescaped echo of user input (PHP)", i,
+                "Printing a variable holding user input directly reflects "
+                "attacker input into the page: reflected XSS.",
+                "Escape with htmlspecialchars($v, ENT_QUOTES, 'UTF-8').",
+                taint=_taint_note(taint_var, taint_src, "echo")))
     return findings
 
 

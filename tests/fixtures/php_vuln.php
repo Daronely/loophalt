@@ -110,3 +110,10 @@ extract($input); // EVAL003 (tainted var)
 parse_str($_SERVER['QUERY_STRING']); // EVAL003 (one-arg, query string)
 $qs = $_SERVER['QUERY_STRING']; // tainted query string
 parse_str($qs); // EVAL003 (tainted var)
+
+// --- Issue #261: variable-mediated SQLI004 & XSS004 ---
+$sql = "SELECT * FROM items WHERE id = " . $id;
+$conn->query($sql); // SQLI004 concat via variable
+
+$q = $_GET["q"]; // tainted
+echo $q; // XSS004 tainted variable

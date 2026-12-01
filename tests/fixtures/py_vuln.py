@@ -274,3 +274,9 @@ def sqlalchemy_text_vuln(request):
     name = request.GET["name"]  # tainted (Django)
     q = text(f"SELECT * FROM users WHERE name = '{name}'")  # SQLI002 f-string
     return q
+
+
+# --- Issue #261: variable-mediated SQLI002 ---
+def get_user_by_name(username):
+    query = "SELECT * FROM users WHERE username = '%s'" % username
+    cursor.execute(query)  # SQLI002 via % formatted var

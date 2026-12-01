@@ -542,10 +542,10 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 57)
+        self.assertEqual(len(lines), 58)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 40)
+        self.assertEqual(len(errors), 41)
         self.assertEqual(len(warnings), 17)
         for line in lines:
             self.assertRegex(
@@ -579,7 +579,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 40)
+        self.assertEqual(len(lines), 41)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_severity_filters_whole_run(self):
@@ -5221,6 +5221,58 @@ class TestPriority(unittest.TestCase):
         d = self._finding("SEC002", "high").to_dict()
         self.assertEqual(d["priority"], 60)
         self.assertEqual(d["priority_band"], "P2")
+
+
+class TestVariableMediatedSqliXss(unittest.TestCase):
+    """Issue #261: variable-mediated SQLI001-004 and XSS004 payloads."""
+
+    def test_variable_mediated_sqli_and_xss(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            ("js", 'const sql = "SELECT * FROM users WHERE id = " + id;\ndb.query(sql);\n', "SQLI001"),
+            ("py", 'query = "SELECT * FROM users WHERE name = \'%s\'" % username\ncursor.execute(query)\n', "SQLI002"),
+            ("py", 'query = "SELECT * FROM users WHERE name = \'{}\'".format(username)\ncursor.execute(query)\n', "SQLI002"),
+            ("py", 'query = "SELECT * FROM users WHERE id = " + uid\ncursor.execute(query)\n', "SQLI002"),
+            ("go", 'package main\nfunc f(id string) {\n\tquery := "SELECT * FROM t WHERE id = " + id\n\tdb.Query(query)\n}\n', "SQLI003"),
+            ("php", '<?php\n$sql = "SELECT * FROM users WHERE id = " . $id;\n$conn->query($sql);\n', "SQLI004"),
+            ("php", '<?php\n$q = $_GET["q"];\necho $q;\n', "XSS004"),
+            ("php", '<?php\n$q = $_POST["q"];\nprint($q);\n', "XSS004"),
+            ("php", '<?php $q = $_GET["q"]; ?>\n<div><?= $q ?></div>\n', "XSS004"),
+            ("php", '<?php\n$q = $_GET["q"]; // not htmlspecialchars\necho $q;\n', "XSS004"),
+            ("php", '<?php\n$q = $_GET["htmlspecialchars"];\necho $q;\n', "XSS004"),
+        ]
+        for lang, src, expected_rule in cases:
+            ctx = loophalt.Ctx(f"test.{lang}", lang, src.splitlines())
+            findings = []
+            if expected_rule == "SQLI001":
+                findings = loophalt._sqli_js(ctx)
+            elif expected_rule == "SQLI002":
+                findings = loophalt._sqli_py(ctx)
+            elif expected_rule == "SQLI003":
+                findings = loophalt._sqli_go(ctx)
+            elif expected_rule == "SQLI004":
+                findings = loophalt._sqli_php(ctx)
+            elif expected_rule == "XSS004":
+                findings = loophalt.rule_XSS004(ctx)
+            ids = {f.rule_id for f in findings}
+            self.assertIn(expected_rule, ids, f"{lang}: expected {expected_rule} for {src!r}")
+
+        # Safe cases must not flag
+        safe_js = 'const sql = "SELECT * FROM " + "users";\ndb.query(sql);\n'
+        self.assertEqual(loophalt._sqli_js(loophalt.Ctx("safe.js", "js", safe_js.splitlines())), [])
+
+        safe_php = '<?php\n$q = $_GET["q"];\necho htmlspecialchars($q, ENT_QUOTES, "UTF-8");\n'
+        self.assertEqual(loophalt.rule_XSS004(loophalt.Ctx("safe.php", "php", safe_php.splitlines())), [])
+
+        safe_php_var = '<?php\n$name = htmlspecialchars($_GET["name"] ?? "", ENT_QUOTES, "UTF-8");\necho "Hello, " . $name;\n'
+        self.assertEqual(loophalt.rule_XSS004(loophalt.Ctx("safe_var.php", "php", safe_php_var.splitlines())), [])
+
+        safe_php_method = '<?php\n$tpl = $twig->createTemplate($_GET[\'tpl\']);\necho $tpl->render([]);\n'
+        self.assertEqual(loophalt.rule_XSS004(loophalt.Ctx("safe_method.php", "php", safe_php_method.splitlines())), [])
+
+        safe_php_prop = '<?php\n$user = User::find($_GET["id"]);\necho $user->name;\n'
+        self.assertEqual(loophalt.rule_XSS004(loophalt.Ctx("safe_prop.php", "php", safe_php_prop.splitlines())), [])
 
 
 if __name__ == "__main__":
