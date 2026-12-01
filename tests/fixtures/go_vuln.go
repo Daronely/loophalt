@@ -5,6 +5,8 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/des"
+	"crypto/md5"
+	"crypto/sha1"
 	"crypto/tls"
 	"database/sql"
 	"fmt"
@@ -45,6 +47,10 @@ func weakCrypto() {
 	_ = block
 	iv := []byte("0123456789abcdef") // CRY004 hardcoded IV
 	_ = iv
+	hash := md5.Sum([]byte(password)) // CRY001
+	_ = hash
+	sum := sha1.Sum([]byte(password)) // CRY002
+	_ = sum
 }
 
 func encryptZeroIV(key, plaintext []byte) []byte {
@@ -175,4 +181,23 @@ func readTraversalFile(w http.ResponseWriter, r *http.Request) {
 	name := r.FormValue("f") // tainted
 	f, _ := os.Open("../data/" + name) // PATH002: '..' traversal with user input
 	_ = f
+}
+
+// --- Issue #168: fixture coverage for SEC003/SEC004/REDIR001/EVAL001 (Go) ---
+func hardcodedSecrets() {
+	pem := "-----BEGIN PRIVATE KEY-----" // SEC003
+	_ = pem
+	id := "AKIAIOSFODNN7EXAMPLE" // SEC004
+	_ = id
+}
+
+func redirectUser(w http.ResponseWriter, r *http.Request) {
+	next := r.URL.Query().Get("next") // tainted
+	http.Redirect(w, r, next, http.StatusFound) // REDIR001
+}
+
+// Go has no eval builtin; this line only pins EVAL001's declared Go
+// coverage (issue #168 offers this or narrowing the declared languages).
+func evalDynamic(r *http.Request) {
+	eval(r.URL.Query().Get("code")) // EVAL001
 }
