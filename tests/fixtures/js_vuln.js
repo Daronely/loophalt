@@ -225,3 +225,6 @@ app.get('/xpath', (req, res) => {
   const user = req.query.user;
   document.evaluate("//u[n='" + user + "']", document, null, XPathResult.ANY_TYPE, null); // NOSONAR
 });
+
+// App entrypoint: the app is served here (issue #265).
+app.listen(3000);

@@ -12,6 +12,23 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   func literal, or signing-method check — stays clean; multiline
   calls, comments and string literals are handled.
 
+### Bug fixes
+
+- **HDR001/CSRF001 only fire on app entrypoints (fixes #265)** —
+  the two app-config heuristics assessed the whole Express/Flask
+  app in a file, so they fired on any bare snippet or routes file
+  that created the app — identically on vulnerable and clean
+  samples in the benchmark corpus, where they were 3 of the 5
+  false-positive findings. They now run only when the file looks
+  like a served app entrypoint: the app is actually started
+  (`app.listen(...)` / `app.run(...)`), or the file is named
+  `app`/`server`/`index`/`main`/`wsgi`/`application`/`run`. The Go
+  branch already required a server setup line and is unchanged, as
+  is the Django `MIDDLEWARE` branch of CSRF001. The vuln fixtures
+  (`js_vuln.js`, `ts_vuln.ts/.mts/.cts`) gain an `app.listen(3000)`
+  line so they stay true entrypoints; `CACHE_VERSION` is bumped
+  7 → 8 so caches written before this fix are rescanned.
+
 ## 1.4.0 — 2026-12-01
 
 ### Renamed

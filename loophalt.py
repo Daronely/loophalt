@@ -63,7 +63,7 @@ VERSION = "1.4.0"
 # v6: Ruby TLS checks require rescanning previously clean Ruby files.
 # v6: JWT002 now checks Ruby files, so previous caches need rescanning.
 # v7: EXC001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 7
+CACHE_VERSION = 8
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -4641,6 +4641,27 @@ def rule_ZIP001(ctx):
 # CSRF — cross-site request forgery protection missing (app-level)
 # ---------------------------------------------------------------------------
 
+# App-config heuristics (HDR001/CSRF001) assess a whole served
+# application, so they only run on files that look like an app
+# entrypoint: the app is actually started (.listen() / app.run()), or
+# the file carries a conventional entrypoint name (app/server/index/
+# main/wsgi). A bare Express/Flask snippet or routes file that only
+# creates the app and defines routes is not a served app — firing on
+# it is noise (issue #265: the same findings fired identically on
+# vulnerable and clean Express samples in the benchmark corpus).
+_ENTRYPOINT_STEMS = {"app", "server", "index", "main", "wsgi",
+                     "application", "run"}
+
+
+def _is_app_entrypoint(ctx, start_pat):
+    """True when the file looks like a served app entrypoint."""
+    text = "\n".join(ctx.lines)
+    if re.search(start_pat, text):
+        return True
+    stem = os.path.splitext(os.path.basename(ctx.path or ""))[0].lower()
+    return stem in _ENTRYPOINT_STEMS
+
+
 _CSRF_MARKERS = re.compile(
     r"(?i)(csurf|csrf|xsrf|flask_wtf|validate_on_submit|FlaskForm|"
     r"csrf_exempt_check|authenticity_token)")
@@ -4655,6 +4676,8 @@ def rule_CSRF001(ctx):
     if ctx.lang == "js":
         if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
+        if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
+            return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"\.(post|put|patch|delete)\s*\(", line):
                 out.append(ctx.hit(
@@ -4664,7 +4687,8 @@ def rule_CSRF001(ctx):
                     "This Express app mutates state on POST/PUT/DELETE "
                     "but no CSRF token middleware (csurf, csrf-csrf, …) "
                     "appears anywhere in the file — a malicious page can "
-                    "ride a logged-in victim's session. (Heuristic.)",
+                    "ride a logged-in victim's session. (Heuristic; "
+                    "only reported for app entrypoints.)",
                     "Add CSRF token middleware for cookie-authenticated "
                     "routes, or use SameSite=Lax/Strict cookies plus "
                     "origin checks."))
@@ -4686,6 +4710,8 @@ def rule_CSRF001(ctx):
             return out
         if not re.search(r"Flask\s*\(", text):
             return out
+        if not _is_app_entrypoint(ctx, r"(?<!subprocess)\.\s*run\s*\("):
+            return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"methods\s*=\s*\[[^\]]*(POST|PUT|PATCH|DELETE)",
                          line) or re.search(r"\.(post|put|delete)\s*\(",
@@ -4697,7 +4723,7 @@ def rule_CSRF001(ctx):
                     "This Flask app accepts state-changing requests but "
                     "no CSRF protection (Flask-WTF CSRFProtect, csrf "
                     "tokens, …) appears anywhere in the file. "
-                    "(Heuristic.)",
+                    "(Heuristic; only reported for app entrypoints.)",
                     "Enable Flask-WTF's CSRFProtect(app) or validate a "
                     "per-session CSRF token on every mutating route."))
                 break
@@ -5524,6 +5550,8 @@ def rule_HDR001(ctx):
     if ctx.lang == "js":
         if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
+        if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
+            return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"\bexpress\s*\(\s*\)", line):
                 out.append(ctx.hit(
@@ -5532,13 +5560,16 @@ def rule_HDR001(ctx):
                     "No helmet and no manual Content-Security-Policy / "
                     "X-Frame-Options / HSTS headers anywhere in the file "
                     "— the app misses the baseline browser protections "
-                    "against clickjacking and MIME sniffing. (Heuristic.)",
+                    "against clickjacking and MIME sniffing. (Heuristic; "
+                    "only reported for app entrypoints.)",
                     "Add helmet (app.use(helmet())) or set CSP, "
                     "X-Frame-Options, X-Content-Type-Options and HSTS "
                     "headers in middleware."))
                 break
     elif ctx.lang == "py":
         if not re.search(r"Flask\s*\(", text):
+            return out
+        if not _is_app_entrypoint(ctx, r"(?<!subprocess)\.\s*run\s*\("):
             return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"Flask\s*\(", line):
@@ -5548,7 +5579,8 @@ def rule_HDR001(ctx):
                     "No Content-Security-Policy / X-Frame-Options (or "
                     "flask-talisman) anywhere in the file — the app "
                     "misses the baseline browser protections against "
-                    "clickjacking and MIME sniffing. (Heuristic.)",
+                    "clickjacking and MIME sniffing. (Heuristic; only "
+                    "reported for app entrypoints.)",
                     "Add an @app.after_request hook setting CSP, "
                     "X-Frame-Options, X-Content-Type-Options and HSTS — "
                     "or use flask-talisman."))

@@ -1101,6 +1101,60 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_issue265_app_config_entrypoint_only(self):
+        """Issue #265: HDR001/CSRF001 are app-level heuristics — they
+        must stay silent on a bare Express/Flask snippet or routes file
+        that only creates the app and defines routes, and fire once the
+        file looks like a served app entrypoint (the app is started, or
+        the file is named app/server/index/...)."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        js_bare = ("const express = require('express');\n"
+                   "const app = express();\n"
+                   "app.get('/', (req, res) => res.send('ok'));\n"
+                   "app.post('/login', (req, res) => res.send('ok'));\n")
+        py_bare = ("from flask import Flask\n"
+                   "app = Flask(__name__)\n"
+                   "@app.route('/login', methods=['POST'])\n"
+                   "def login():\n"
+                   "    return 'ok'\n")
+        # (suffix, source, entrypoint file name or None, rules expected)
+        cases = [
+            (".js", js_bare, None, set()),
+            (".js", js_bare + "app.listen(3000);\n", None,
+             {"HDR001", "CSRF001"}),
+            (".js", js_bare, "app.js", {"HDR001", "CSRF001"}),
+            (".py", py_bare, None, set()),
+            (".py", py_bare + "app.run()\n", None,
+             {"HDR001", "CSRF001"}),
+            (".py", py_bare, "app.py", {"HDR001", "CSRF001"}),
+            # subprocess.run() is not the app being served
+            (".py", py_bare + "import subprocess\n"
+             "subprocess.run(['true'])\n", None, set()),
+        ]
+        for suffix, source, name, want in cases:
+            if name is None:
+                with tempfile.NamedTemporaryFile(
+                        suffix=suffix, mode="w", delete=False) as tmp:
+                    tmp.write(source)
+                    path = tmp.name
+            else:
+                tmpdir = tempfile.mkdtemp()
+                path = os.path.join(tmpdir, name)
+                with open(path, "w") as fh:
+                    fh.write(source)
+            try:
+                got = {f.rule_id for f in loophalt.scan_file(path)
+                       if f.rule_id in ("HDR001", "CSRF001")}
+                self.assertEqual(
+                    got, want,
+                    f"{suffix} name={name or '(random)'}: expected "
+                    f"{sorted(want)}, got {sorted(got)}:\n{source}")
+            finally:
+                os.unlink(path)
+                if name is not None:
+                    os.rmdir(os.path.dirname(path))
+
     def test_dedupe_identical_findings(self):
         """Issue #55: a rule double-emitting the same finding on one
         line must be reported once across text, JSON and SARIF outputs,
@@ -4018,12 +4072,15 @@ class TestCache(unittest.TestCase):
         to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
         cache written as version 3 must be rescanned — a stale EVAL003
         entry must not keep reporting CWE-95. It was later bumped to 5
-        when findings gained taint_trace, to 6 for Ruby TLS/JWT002, and
-        to 7 for PHP EXC001; the version-3 rejection behaviour is unchanged."""
+        when findings gained taint_trace, to 6 for Ruby TLS/JWT002,
+        to 7 for PHP EXC001, and to 8 when HDR001/CSRF001 stopped
+        firing on non-entrypoint files (issue #265); the version-3
+        rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 7,
-                         "CACHE_VERSION must be 7 after PHP EXC001 support")
+        self.assertEqual(loophalt.CACHE_VERSION, 8,
+                         "CACHE_VERSION must be 8 after the issue #265 "
+                         "entrypoint gating")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
