@@ -253,8 +253,8 @@ EXPECTED = {
     "mktemp_vuln.py": {"PATH003"},
     "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
-                   "HDR001", "CRY005", "ERR001", "CORS001", "SSRF001", "PATH001",
-                   "PATH002"},
+                   "HDR001", "CRY005", "ERR001", "CORS001", "JWT002", "SSRF001",
+                   "PATH001", "PATH002"},
     "go_bare_listen.go": {"HDR001", "SEC002"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -270,7 +270,8 @@ EXPECTED = {
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
-    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001", "DISP001"},
+    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
+                     "DISP001", "REDIR001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -280,7 +281,8 @@ EXPECTED["php_vuln.phtml"] = EXPECTED["php_vuln.php"]
 CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_clean.py", "go_clean.go",
          "php_clean.php", "all_clean.js", "v2_clean.js", "v2_clean.py",
          "v2_clean.php", "v2_clean.go", "mktemp_clean.py",
-         "go_text_template_clean.go", "ruby_clean.rb", "ruby_clean.erb"]
+         "go_text_template_clean.go", "ruby_clean.rb", "ruby_clean.erb",
+         "ruby_redirect_clean.rb"]
 
 
 class TestFixtures(unittest.TestCase):
@@ -306,6 +308,22 @@ class TestFixtures(unittest.TestCase):
                         any(f["rule_id"] == "CRY002" and f["line"] == sha1_line
                             for f in findings),
                         "the Ruby SHA-1 fixture line must report CRY002")
+                    # Each REDIR001-marked line must fire on its own line,
+                    # and the fixed route helper must stay silent.
+                    with open(os.path.join(FIX, name), encoding="utf-8") as fh:
+                        lines = fh.read().splitlines()
+                    redir_hits = {f["line"] for f in findings
+                                  if f["rule_id"] == "REDIR001"}
+                    for n, text in enumerate(lines, 1):
+                        if "# REDIR001" in text:
+                            self.assertIn(
+                                n, redir_hits,
+                                f"{name}:{n} marked REDIR001 but did not fire: "
+                                f"{text.strip()}")
+                        if "redirect_to root_path" in text:
+                            self.assertNotIn(
+                                n, redir_hits,
+                                f"{name}:{n} fixed redirect must stay silent")
 
     def test_clean_fixtures(self):
         for name in CLEAN:
@@ -4723,6 +4741,54 @@ class TestCWE(unittest.TestCase):
                     self.assertEqual(len(refs), 1)
                     self.assertEqual(refs[0]["id"], cwe)
                     self.assertEqual(refs[0]["index"], taxa_index[cwe])
+
+
+class TestMcpServer(unittest.TestCase):
+    """The MCP server speaks JSON-RPC and relays real scan results."""
+
+    SERVER = os.path.join(ROOT, "loophole_mcp.py")
+
+    def _session(self, messages):
+        proc = subprocess.Popen([sys.executable, self.SERVER],
+                                stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, text=True)
+        out = []
+        try:
+            for msg in messages:
+                proc.stdin.write(json.dumps(msg) + "\n")
+                proc.stdin.flush()
+                if "id" in msg:
+                    out.append(json.loads(proc.stdout.readline()))
+        finally:
+            proc.stdin.close()
+            proc.wait(timeout=30)
+        return out
+
+    def test_initialize_and_tools_list(self):
+        init, tools = self._session([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ])
+        self.assertEqual(init["result"]["serverInfo"]["name"],
+                         "loophole")
+        names = [t["name"] for t in tools["result"]["tools"]]
+        self.assertEqual(names, ["scan", "explain_rule", "list_rules"])
+
+    def test_scan_tool_reports_findings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "app.py")
+            with open(target, "w") as fh:
+                fh.write('import os\nos.system("ping " + host)\n')
+            (resp,) = self._session([
+                {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                 "params": {"name": "scan",
+                            "arguments": {"path": tmp}}},
+            ])
+        text = resp["result"]["content"][0]["text"]
+        self.assertFalse(resp["result"]["isError"])
+        self.assertIn("CMD002", text)
 
 
 if __name__ == "__main__":

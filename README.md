@@ -1,12 +1,19 @@
 # 🕳️ Loophole
 
-🌐 **Website:** https://frinjo.me/loophole · 📦 **Latest release:** [v1.2.2](https://github.com/rootsiemen/loophole/releases/tag/v1.2.2)
+[![CI](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml/badge.svg)](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/releases)
+[![License: MIT](https://img.shields.io/github/license/rootsiemen/loophole)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/stargazers)
+
+🌐 **Website:** https://frinjo.me/loophole · 📦 **Latest release:** [v1.3.0](https://github.com/rootsiemen/loophole/releases/tag/v1.3.0)
 
 This project is tested with BrowserStack.
 
 **Loophole** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
-crypto and more — across **JavaScript/TypeScript, Python, Go, PHP and Ruby**.
+crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
+and Dockerfiles**. 91 rules, taint tracking, SARIF output — one Python file,
+no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
 
@@ -15,6 +22,30 @@ python3 loophole.py scan ./src
 # or, with the wrapper on your PATH:
 loophole scan ./src
 ```
+
+```text
+$ loophole scan ./app.py
+Loophole found 3 issue(s): 1 critical, 2 high
+
+── CRITICAL (1) ──────────────────────────────────────────────────
+  CMD002 Command injection via shell (Python)
+  app.py:9
+  › os.system("ping -c1 " + host)
+
+── HIGH (2) ──────────────────────────────────────────────────────
+  SEC002 Hardcoded password
+  app.py:3
+  › password = "hunter2secret"
+
+  SQLI002 SQL injection via string formatting (Python)
+  app.py:6
+  › return conn.execute("SELECT * FROM users WHERE name = '" + name + "'")
+```
+
+📊 **Measured, not marketed:** on a hand-labelled corpus Loophole detects
+72% of vulnerable files — 100% when the dangerous value is built at the
+sink — with the misses published too. Full method and numbers:
+[BENCHMARK.md](BENCHMARK.md).
 
 ## Why another scanner?
 
@@ -239,6 +270,35 @@ pip-installable (issue #21), the hook runs from a checkout of this
 repository via a small wrapper script, because `loophole scan` is not
 yet installed as a console entry point.
 
+## AI agent skill
+
+Loophole ships as an installable **agent skill** (the open SKILL.md
+format used by Claude Code and other coding agents):
+[`skills/loophole-security-scan/`](skills/loophole-security-scan/SKILL.md)
+teaches an agent the full workflow — choosing between a full scan, a
+`--diff` PR scan and a `--history` secrets audit, triaging findings
+from the JSON report (including taint traces), fixing them with each
+finding's own guidance, and proving every fix with a re-scan. Copy the
+folder into your agent's skills directory (e.g. `.claude/skills/`) and
+the agent will reach for Loophole whenever a security review, a
+pre-commit check or a secrets audit comes up. The folder's
+`REFERENCE.md` carries the full command and rule tables.
+
+## MCP server
+
+`loophole_mcp.py` is a zero-dependency **MCP server** (stdio transport)
+that puts the scanner inside MCP clients such as Claude Code and
+Cursor. It exposes three tools — `scan` (full, `--diff` or `--history`
+scans), `explain_rule` and `list_rules` — and relays the scanner's own
+JSON report, so the agent sees rule IDs, severities, locations and
+fixes. Point your client at it:
+
+```json
+{ "mcpServers": { "loophole": {
+    "command": "python3",
+    "args": ["/path/to/loophole_mcp.py"] } } }
+```
+
 ## Shell completions
 
 Tab-completion for `bash` and `zsh` lives in `completions/`:
@@ -346,13 +406,13 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-deser001"></a>DESER001 | high | Unsafe deserialization (`pickle`, `shelve`, `unserialize`, `yaml.load`) — PHP `unserialize()` on dynamic data of unknown origin is medium |
 | <a name="rule-nosql001"></a>NOSQL001 | high | NoSQL injection — input flowing into MongoDB-style queries |
 | <a name="rule-xxe001"></a>XXE001 | high | XML external entity — XML parsers without hardening |
-| <a name="rule-redir001"></a>REDIR001 | medium | Open redirect — target taken from user input |
+| <a name="rule-redir001"></a>REDIR001 | medium | Open redirect — target taken from user input (JS/TS, Python, Go, PHP, Ruby `redirect_to`) |
 | <a name="rule-zip001"></a>ZIP001 | high | Zip Slip — archive extraction without path validation |
 | <a name="rule-csrf001"></a>CSRF001 | medium | State-changing routes, no CSRF protection (app-level heuristic) |
 | <a name="rule-upl001"></a>UPL001 | high | File upload accepted without type validation |
 | <a name="rule-redos001"></a>REDOS001 | medium | ReDoS — regex with nested quantifiers |
 | <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS, Python) |
-| <a name="rule-jwt002"></a>JWT002 | high | JWT `none` algorithm / weak secret / verification disabled |
+| <a name="rule-jwt002"></a>JWT002 | high | JWT `none` algorithm / weak secret / verification disabled — Go: `WithValidMethods(["none"])`, `WithoutClaimsValidation()` |
 | <a name="rule-tls002"></a>TLS002 | medium | Weak/outdated TLS versions (SSLv3, TLS 1.0/1.1) |
 | <a name="rule-cry005"></a>CRY005 | medium | ECB mode or zero/static IV |
 | <a name="rule-log001"></a>LOG001 | medium | Sensitive data (passwords/tokens) written to logs |
