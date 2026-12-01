@@ -3773,12 +3773,12 @@ class TestCache(unittest.TestCase):
         to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
         cache written as version 3 must be rescanned — a stale EVAL003
         entry must not keep reporting CWE-95. It was later bumped to 5
-        when findings gained taint_trace and to 6 for Ruby TLS checks and
-        JWT002; the version-3 rejection behaviour is unchanged."""
+        when findings gained taint_trace, to 6 for Ruby TLS/JWT002, and
+        to 7 for PHP EXC001; the version-3 rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophole
-        self.assertEqual(loophole.CACHE_VERSION, 6,
-                         "CACHE_VERSION must be 6 after Ruby rule additions")
+        self.assertEqual(loophole.CACHE_VERSION, 7,
+                         "CACHE_VERSION must be 7 after PHP EXC001 support")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -4981,6 +4981,64 @@ class TestCWE(unittest.TestCase):
         findings = self._scan_source(code, ".js")
         lines = sorted(f["line"] for f in findings if f["rule_id"] == "EXC001")
         self.assertEqual(lines, [1, 2, 3, 6, 7, 8, 14, 15, 16])
+
+    def test_exc001_php_lines(self):
+        """EXC001 for PHP: only an empty (or comment-only) catch body is
+        flagged, on the line of the `catch`."""
+        code = (
+            "<?php\n"
+            "try { a(); } catch (Exception $e) {}\n"             # 2 flag
+            "try { a(); } catch (Exception $e) {\n"              # 3 flag
+            "  # ignored on purpose\n"
+            "}\n"
+            "try { a(); } catch (Exception $e) {\n"              # 6 clean
+            "  error_log($e->getMessage());\n"
+            "}\n"
+            "try { a(); } catch (Exception $e) { throw $e; }\n"  # 9 clean
+            "try { a(); } catch (Exception) {}\n"                # 10 flag
+            "try { a(); } catch (A | B $e) {}\n"                 # 11 flag
+            "try { a(); } catch (A $e) {}\n"                    # 12 flag
+            "catch (B $e) {}\n"                                 # 13 flag too
+            "try { a(); } CATCH (Exception $e) {}\n"            # 14 flag
+            "try { a(); } Catch (Exception $e) {}\n"            # 15 flag
+            "// } catch (Exception $e) {}\n"                    # comment stays clean
+            "# } catch (Exception $e) {}\n"                     # hash comment stays clean
+            "/* } catch (Exception $e) {} */\n"                 # block comment stays clean
+            "$s = '} catch (Exception $e) {}';\n"               # single-quoted text
+            '$s = "} catch (Exception $e) {}";\n'               # double-quoted text
+            "$s = <<<'EXAMPLE'\n} catch (Exception $e) {}\nEXAMPLE;\n"
+            "$s = <<<EXAMPLE\n} catch (Exception $e) {}\nEXAMPLE;\n"
+            "try { a(); } catch (Exception $e) { // }\n"
+            "  error_log($e->getMessage());\n"
+            "}\n"                                               # comment brace is not code
+            "try { a(); } catch (Exception $e) { /* before */ log(); /* after */ }\n"
+        )
+        findings = self._scan_source(code, ".php")
+        lines = sorted(f["line"] for f in findings if f["rule_id"] == "EXC001")
+        self.assertEqual(lines, [2, 3, 10, 11, 12, 13, 14, 15])
+
+    def test_php_exc001_cache_version_rescans_unchanged_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            source = os.path.join(d, "empty.php")
+            cache = os.path.join(d, "cache.json")
+            with open(source, "w", encoding="utf-8") as fh:
+                fh.write("<?php\ntry { a(); } catch (Exception $e) {}\n")
+            scan_json(d, "--cache", cache)
+            with open(cache, encoding="utf-8") as fh:
+                stored = json.load(fh)
+            self.assertEqual(len(stored["entries"]), 1)
+            # Model a cache written before EXC001 started scanning PHP: the
+            # file key is still valid, but its cached findings omit EXC001.
+            stored["cache_version"] = 6
+            for entry in stored["entries"].values():
+                entry["findings"] = [
+                    finding for finding in entry["findings"]
+                    if finding["rule_id"] != "EXC001"]
+            with open(cache, "w", encoding="utf-8") as fh:
+                json.dump(stored, fh)
+            _, data = scan_json(d, "--cache", cache)
+            self.assertEqual(data["summary"]["cached"], 0)
+            self.assertIn("EXC001", rule_ids(data["findings"]))
 
     def test_cookie001_per_finding_cwe(self):
         """Bot review on PR #112: COOKIE001 must report CWE-614 for

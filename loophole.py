@@ -62,7 +62,8 @@ VERSION = "1.3.0"
 # would serialize differently from a fresh scan, so they are rescanned.
 # v6: Ruby TLS checks require rescanning previously clean Ruby files.
 # v6: JWT002 now checks Ruby files, so previous caches need rescanning.
-CACHE_VERSION = 6
+# v7: EXC001 now checks PHP files, so previous caches need rescanning.
+CACHE_VERSION = 7
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -6215,13 +6216,85 @@ _JS_EMPTY_CATCH = re.compile(
     + r"(?:(?:async" + _JS_TRIVIA + r")?(?:\([^()]*\)|[\w$]+)" + _JS_TRIVIA + r"=>"
     + r"|(?:async" + _JS_TRIVIA + r")?function\b" + _JS_TRIVIA + r"[\w$]*" + _JS_TRIVIA
     + r"\([^()]*\))" + _JS_TRIVIA + _JS_EMPTY_BLOCK + _JS_TRIVIA + r"\)")
+# PHP: `} catch (Exception $e) {}` (PHP 8 also allows `catch (Exception) {}`).
+# PHP comments include `#`, and it has no promise-style .catch() handlers.
+# Comments and quoted strings are masked before this expression is used, so
+# trivia is whitespace only and cannot backtrack across comment boundaries.
+_PHP_TRIVIA = r"\s*"
+_PHP_EMPTY_CATCH = re.compile(
+    r"(?<=\})" + _PHP_TRIVIA + r"(?P<clause>catch)" + _PHP_TRIVIA
+    + r"\([^()]*\)" + _PHP_TRIVIA
+    + r"\{" + _PHP_TRIVIA + r"\}", re.IGNORECASE)
+
+
+def _php_mask_strings_and_comments(text):
+    """Replace PHP comments and quoted strings with spaces, preserving offsets."""
+    masked = list(text)
+    i = 0
+
+    def blank(start, end):
+        for pos in range(start, end):
+            if text[pos] not in "\r\n":
+                masked[pos] = " "
+
+    while i < len(text):
+        if text.startswith("<<<", i):
+            opener = re.match(
+                r"<<<[ \t]*(?:'(?P<nowdoc>[A-Za-z_]\w*)'|"
+                r'"(?P<quoted>[A-Za-z_]\w*)"|(?P<plain>[A-Za-z_]\w*))'
+                r"[ \t]*\r?\n", text[i:])
+            if opener:
+                label = (opener.group("nowdoc") or opener.group("quoted")
+                         or opener.group("plain"))
+                start = i
+                body_start = i + opener.end()
+                terminator = re.compile(
+                    r"(?m)^[ \t]*" + re.escape(label)
+                    + r"(?=\s*(?:;|,|\)|\]|\}|$))").search(
+                        text, body_start)
+                i = terminator.end() if terminator else len(text)
+                blank(start, i)
+                continue
+        if text.startswith(("//", "/*"), i):
+            start = i
+            if text.startswith("//", i):
+                newline = text.find("\n", i + 2)
+                i = len(text) if newline < 0 else newline
+            else:
+                close = text.find("*/", i + 2)
+                i = len(text) if close < 0 else close + 2
+            blank(start, i)
+            continue
+        if text[i] == "#" and not text.startswith("#[", i):
+            start = i
+            newline = text.find("\n", i + 1)
+            i = len(text) if newline < 0 else newline
+            blank(start, i)
+            continue
+        if text[i] in "'\"`":
+            start = i
+            quote = text[i]
+            i += 1
+            while i < len(text):
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] == quote:
+                    i += 1
+                    break
+                else:
+                    i += 1
+            i = min(i, len(text))
+            blank(start, i)
+            continue
+        i += 1
+    return "".join(masked)
 
 
 def rule_EXC001(ctx):
     """Exception silently swallowed: Python except: pass, JS empty catch."""
     out = []
     lines = ctx.lines
-    if ctx.lang == "js":
+    if ctx.lang in ("js", "php"):
         # Only an empty body (whitespace or comments) counts, so a catch
         # that logs, rethrows or handles the error stays silent. The
         # finding goes on the line of the `catch` keyword.
@@ -6230,7 +6303,10 @@ def rule_EXC001(ctx):
         for pos, char in enumerate(text):
             if char == "\n":
                 line_starts.append(pos + 1)
-        for m in _JS_EMPTY_CATCH.finditer(text):
+        if ctx.lang == "php":
+            text = _php_mask_strings_and_comments(text)
+        pat = _JS_EMPTY_CATCH if ctx.lang == "js" else _PHP_EMPTY_CATCH
+        for m in pat.finditer(text):
             at = m.start("clause") if m.group("clause") else m.start("method")
             out.append(ctx.hit(
                 "EXC001", "medium",
@@ -6775,7 +6851,7 @@ RULES = [
     ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
-    ("EXC001", ("py", "js"), rule_EXC001),
+    ("EXC001", ("py", "js", "php"), rule_EXC001),
     ("ASSERT001", ("py",), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),
