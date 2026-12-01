@@ -99,6 +99,10 @@ python3 loophole.py scan ./src --gitlab gl-sast-report.json
 python3 loophole.py scan ./src --write-baseline baseline.json
 python3 loophole.py scan ./src --baseline baseline.json
 
+# every finding carries a priority score and band (P1–P4) in the
+# terminal, JSON and SARIF reports — severity + taint verification +
+# rule class — so the fix-first order is obvious: clear the P1s first
+
 # show suggested fixes as diffs (read-only)
 python3 loophole.py scan ./src --fix-dry
 

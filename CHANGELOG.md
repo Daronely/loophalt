@@ -6,6 +6,15 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Finding priority scores (fix-first ranking)** — every finding now
+  carries a `priority` (0–100) and `priority_band` (P1–P4) in the JSON
+  report and as SARIF result properties, computed from severity,
+  taint verification (user input provably reaching the sink) and rule
+  class (leaked secrets rank highest — they need no user interaction
+  to abuse). The terminal report sorts each severity group fix-first
+  and tags every finding with its band. Borrowed from the VM
+  platforms (Qualys TruRisk, Rapid7, Wiz): what to fix first, not
+  just what was found.
 - **Fixture coverage for issue #168** — the 18 declared (rule,
   language) combos that never fired on any fixture now do:
   CRY001/CRY002 (Go), CRY002 (JS), CRY003 (JS/PHP/Python), CRY004

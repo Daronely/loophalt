@@ -5092,6 +5092,44 @@ class TestMcpServer(unittest.TestCase):
         self.assertIn("CMD002", text)
 
 
+class TestPriority(unittest.TestCase):
+    """Fix-first priority ranking (Qualys/Wiz lesson, 2026-12-01)."""
+
+    def _finding(self, rule_id, severity, taint=None):
+        import loophole
+        return loophole.Finding(rule_id, severity, "t", "a.py", 1, "x",
+                                "why", "fix", taint=taint)
+
+    def test_score_math(self):
+        self.assertEqual(
+            self._finding("SQLI001", "high").priority_score(), 50)
+        self.assertEqual(
+            self._finding("SQLI001", "high",
+                          taint="req.q -> query").priority_score(), 70)
+        self.assertEqual(
+            self._finding("SEC002", "high").priority_score(), 60)
+        self.assertEqual(
+            self._finding("SEC006", "critical").priority_score(), 80)
+        self.assertEqual(
+            self._finding("XSS001", "medium").priority_score(), 30)
+
+    def test_bands(self):
+        self.assertEqual(
+            self._finding("SEC006", "critical").priority_band(), "P1")
+        self.assertEqual(
+            self._finding("SQLI001", "high",
+                          taint="a -> b").priority_band(), "P2")
+        self.assertEqual(
+            self._finding("SQLI001", "high").priority_band(), "P3")
+        self.assertEqual(
+            self._finding("XSS001", "medium").priority_band(), "P4")
+
+    def test_to_dict_carries_priority(self):
+        d = self._finding("SEC002", "high").to_dict()
+        self.assertEqual(d["priority"], 60)
+        self.assertEqual(d["priority_band"], "P2")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

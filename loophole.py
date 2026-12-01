@@ -109,6 +109,35 @@ class Finding:
         # cache round-trip.
         self.cwe = cwe if cwe is not None else rule_cwe(rule_id)
 
+    # -- priority (fix-first ranking) ------------------------------------
+    # Borrowed from the VM platforms (Qualys TruRisk, Rapid7 Real Risk,
+    # Wiz): users do not need a longer findings list, they need to know
+    # what to fix first. The score is computed, never stored, so fresh
+    # findings and cache-rebuilt findings always agree.
+    _PRIORITY_BASE = {"critical": 70, "high": 50, "medium": 30}
+
+    def priority_score(self):
+        # .get(): findings built by hand in tests/tools may carry a
+        # placeholder severity; never let ranking crash a report.
+        score = self._PRIORITY_BASE.get(self.severity, 30)
+        if self.taint:
+            # user input provably reaches the sink: exploitable as-is
+            score += 20
+        if self.rule_id.startswith("SEC"):
+            # a leaked secret needs no user interaction to abuse
+            score += 10
+        return min(score, 100)
+
+    def priority_band(self):
+        s = self.priority_score()
+        if s >= 80:
+            return "P1"
+        if s >= 60:
+            return "P2"
+        if s >= 40:
+            return "P3"
+        return "P4"
+
     def to_dict(self):
         d = {
             "rule_id": self.rule_id,
@@ -120,6 +149,8 @@ class Finding:
             "snippet": self.snippet,
             "why": self.why,
             "fix": self.fix,
+            "priority": self.priority_score(),
+            "priority_band": self.priority_band(),
         }
         if self.taint:
             d["taint_flow"] = self.taint
@@ -8086,13 +8117,15 @@ def print_report(findings, color, min_sev="medium"):
         for s in SEVERITIES if counts.get(s))
     print(color.bold(f"Loophole found {len(shown)} issue(s): {summary}\n"))
     for sev in SEVERITIES:
-        group = [f for f in shown if f.severity == sev]
+        group = sorted((f for f in shown if f.severity == sev),
+                       key=lambda f: (-f.priority_score(), f.path, f.line))
         if not group:
             continue
         print(sev_color(color, sev)(f"── {sev.upper()} ({len(group)}) " +
                                    "─" * 50))
         for f in group:
-            print(f"  {color.bold(f.rule_id)} {f.title}")
+            print(f"  {color.bold(f.rule_id)} {f.title} "
+                  f"{color.dim('[' + f.priority_band() + ']')}")
             print(f"  {color.dim(f.path)}:{color.bold(str(f.line))}")
             print(f"  {color.dim('›')} {f.snippet}")
             if f.taint:
@@ -8290,6 +8323,8 @@ def write_sarif(findings, out_path, custom_rules=None):
             if f.cwe else [],
             "locations": [loc],
             "partialFingerprints": {"loophole/v1": fp},
+            "properties": {"priority": f.priority_score(),
+                           "priorityBand": f.priority_band()},
         }
         if f.taint:
             # The engine already walks the taint path; surface it as a
