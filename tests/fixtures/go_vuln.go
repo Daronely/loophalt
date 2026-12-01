@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"fmt"
 	"html/template"
+	"io"
 	"log"
 	"math/rand"
 	"net/http"
@@ -98,6 +99,14 @@ func renderBio(w http.ResponseWriter, r *http.Request) {
 	_ = out
 	_ = template.HTML(r.URL.Query().Get("bio")) // XSS005 direct source
 	_ = template.HTML("<b>" + bio + "</b>") // XSS005 concatenation
+}
+
+func uploadDoc(w http.ResponseWriter, r *http.Request) {
+	file, header, _ := r.FormFile("doc") // UPL001
+	defer file.Close()
+	dst, _ := os.Create("/var/www/uploads/" + header.Filename)
+	defer dst.Close()
+	io.Copy(dst, file)
 }
 
 func renderPage(w http.ResponseWriter, r *http.Request) {
