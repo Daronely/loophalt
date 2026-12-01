@@ -1620,6 +1620,31 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_ruby_tls_source_boundaries(self):
+        cases = [
+            ("split_rhs", "http.verify_mode =\n OpenSSL::SSL::VERIFY_NONE\n", [1]),
+            ("multiline_hash", 'example = "\n# note"; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [2, 3]),
+            ("local", "verify_mode = OpenSSL::SSL::VERIFY_NONE\n", []),
+            ("heredoc", "example = <<TEXT\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\nTEXT\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", [4]),
+            ("quoted_heredoc", "example = <<~'TEXT'\n http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n TEXT\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", [4]),
+            ("regex_quote", 'pattern = /"/; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [1]),
+            ("regex_content", "pattern = /http.verify_mode = OpenSSL::SSL::VERIFY_NONE/\n", []),
+            ("division", "ratio = total / count; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", [1]),
+            ("regex_escape", r'pattern = /\/"/; http.verify_mode = OpenSSL::SSL::VERIFY_NONE' + "\n", [1]),
+            ("regex_class", 'pattern = /[/"]/; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [1]),
+            ("shift", "items << value\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", [2]),
+            ("comment_quote", '# "example\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [2]),
+        ]
+        for label, source, expected in cases:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "tls.rb")
+                with open(path, "w") as fh:
+                    fh.write(source)
+                code, findings = scan(path)
+                tls = [f for f in findings if f["rule_id"] == "TLS001"]
+                self.assertEqual([f["line"] for f in tls], expected)
+                self.assertEqual(code, int(bool(expected)))
+
     def test_ruby_password_hash_rules(self):
         """Ruby digest checks span lines and ignore comments."""
         sys.path.insert(0, ROOT)
@@ -3418,6 +3443,30 @@ class TestCache(unittest.TestCase):
                              "cached run must produce identical findings")
             self.assertEqual(code1, code2)
 
+    def test_cache_invalidates_pre_ruby_tls_results(self):
+        """A real warm cache from the preceding ruleset must be rescanned."""
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "tls.rb")
+            cache = os.path.join(d, "cache.json")
+            with open(path, "w") as fh:
+                fh.write("http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n")
+            scan_json(path, "--cache", cache)
+            with open(cache) as fh:
+                stored = json.load(fh)
+            stored["cache_version"] = 5
+            for entry in stored["entries"].values():
+                entry["findings"] = []
+            with open(cache, "w") as fh:
+                json.dump(stored, fh)
+            code, current = scan_json(path, "--cache", cache)
+            self.assertEqual(code, 1)
+            self.assertEqual(current["summary"]["cached"], 0)
+            self.assertEqual(rule_ids(current["findings"]), {"TLS001"})
+            code, warm = scan_json(path, "--cache", cache)
+            self.assertEqual(code, 1)
+            self.assertEqual(warm["summary"]["cached"], 1)
+            self.assertEqual(warm["findings"], current["findings"])
+
     def test_cache_warm_with_multi_rule_disable(self):
         """A config disabling two or more rules must still fingerprint
         deterministically: the cache warms on the second run instead
@@ -3510,13 +3559,13 @@ class TestCache(unittest.TestCase):
         """Follow-up bot review on PR #112: CACHE_VERSION was bumped
         to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
         cache written as version 3 must be rescanned — a stale EVAL003
-        entry must not keep reporting CWE-95. (Since bumped to 5 when
-        findings gained taint_trace; the version-3 rejection behaviour
+        entry must not keep reporting CWE-95. (Since bumped to 6 for
+        Ruby TLS findings; the version-3 rejection behaviour
         asserted here is unchanged.)"""
         sys.path.insert(0, ROOT)
         import loophole
-        self.assertEqual(loophole.CACHE_VERSION, 5,
-                         "CACHE_VERSION must be 5 after taint_trace")
+        self.assertEqual(loophole.CACHE_VERSION, 6,
+                         "CACHE_VERSION must be 6 after Ruby TLS checks")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
