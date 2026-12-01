@@ -73,6 +73,12 @@ $res = ldap_search($ldap, 'dc=example,dc=com', '(uid=' . $_GET['u'] . ')'); // L
 $cipher = 'aes-256-ecb'; // CRY005
 $enc = openssl_encrypt($data, 'aes-256-ecb', $key); // CRY005
 
+$des = openssl_encrypt($data, 'des-ede3', $key); // CRY003
+$iv = '0123456789abcdef'; // CRY004
+$pem = '-----BEGIN PRIVATE KEY-----'; // SEC003
+$id = 'AKIAIOSFODNN7EXAMPLE'; // SEC004
+$data = file_get_contents($_GET['file'] . '/../secret.txt'); // PATH002
+
 $ok = preg_match('/(a+)+$/', $input); // REDOS001
 
 $up = $_FILES['x']['name']; // tainted ($_FILES)
