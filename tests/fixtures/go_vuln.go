@@ -9,12 +9,14 @@ import (
 	"crypto/sha1"
 	"crypto/tls"
 	"database/sql"
+	_ "expvar"
 	"fmt"
 	"html/template"
 	"io"
 	"log"
 	"math/rand"
 	"net/http"
+	_ "net/http/pprof"
 	"os"
 	"os/exec"
 	"regexp"
@@ -215,4 +217,11 @@ func handleVarSQL(w http.ResponseWriter, r *http.Request) {
 	id := r.URL.Query().Get("id")
 	query := "SELECT * FROM items WHERE id = " + id
 	db.Query(query) // SQLI003 concat via variable
+}
+
+// --- Issue #76: DBG001 Go port — pprof/expvar debug endpoints ---
+func debugEndpoints() {
+	http.HandleFunc("/debug/pprof/", pprof.Index) // DBG001: pprof handler on the public mux
+	http.Handle("/debug/vars", expvar.Handler()) // DBG001: expvar handler exposes runtime vars
+	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set
 }
