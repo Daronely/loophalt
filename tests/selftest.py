@@ -422,6 +422,42 @@ class TestFixtures(unittest.TestCase):
             "JWT.decode(token.strip(), nil, false)\n", ".rb")
         self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
 
+    def test_ruby_jwt002_does_not_scan_unbalanced_heredoc_or_regex_quotes(self):
+        samples = (
+            ("message = <<~TXT\n"
+             "  don't JWT.decode(token, nil, false) in this body\n"
+            "TXT\n"
+             "JWT.decode(token, nil, false)\n", 4),
+            ("value =~ /don't JWT.decode(token, nil, false) in this pattern/\n"
+             "JWT.decode(token, nil, false)\n", 2),
+        )
+        for code, expected_line in samples:
+            with self.subTest(expected_line=expected_line):
+                findings = self._scan_source(code, ".rb")
+                self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
+                self.assertEqual(findings[0]["line"], expected_line)
+
+    def test_ruby_jwt002_matches_constant_case_and_command_modifiers(self):
+        code = (
+            "jwt.decode(token, nil, false)\n"
+            "JWT.decode token, nil, false if token\n"
+            "JWT.decode token, nil, false unless token.nil?\n"
+            "JWT.decode token, nil, false rescue nil\n"
+            "JWT.decode token, key, true,\n"
+            "  algorithm: 'none'\n"
+            "::JWT.decode(token, nil, false)\n"
+            "JWT.decode token, nil, false\n"
+            "unrelated = true\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        self.assertEqual(
+            [finding["line"] for finding in findings
+             if finding["rule_id"] == "JWT002"],
+            [2, 3, 4, 5, 7, 8],
+            "match Ruby constants, strip statement modifiers, and continue "
+            "command calls after a trailing comma",
+        )
+
     def test_sarif_output(self):
         code, sarif = scan_sarif(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)

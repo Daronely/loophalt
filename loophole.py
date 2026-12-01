@@ -676,6 +676,119 @@ def _rb_mask_string_contents(text):
     return "".join(masked)
 
 
+def _rb_mask_heredoc_bodies(text):
+    """Mask Ruby heredoc bodies without changing newlines or source offsets."""
+    lines = text.splitlines(keepends=True)
+    masked = list(text)
+    opener = re.compile(
+        r"<<(?P<indent>[-~]?)(?P<quote>['\"]?)(?P<marker>[A-Za-z_]\w*)(?P=quote)"
+    )
+    pending = []
+    spans = []
+    offset = 0
+
+    for line in lines:
+        content = line.rstrip("\r\n")
+        if pending:
+            marker, allow_indent = pending.pop(0)
+            terminator = content.lstrip(" \t") if allow_indent else content
+            if terminator != marker:
+                spans.append((offset, offset + len(content)))
+            offset += len(line)
+            continue
+
+        strings = _rb_string_spans(content)
+        for match in opener.finditer(content):
+            if any(start <= match.start() < end
+                   for start, end, _interpolates in strings):
+                continue
+            pending.append((match.group("marker"), bool(match.group("indent"))))
+
+        offset += len(line)
+
+    for start, end in spans:
+        for pos in range(start, end):
+            if masked[pos] not in "\r\n":
+                masked[pos] = " "
+
+    return "".join(masked)
+
+
+def _rb_mask_regex_literals(text):
+    """Mask slash-delimited Ruby regex text before quoted strings are scanned."""
+    string_spans = _rb_string_spans(text)
+    masked = list(text)
+
+    def in_string(pos):
+        return any(start <= pos < end for start, end, _ in string_spans)
+
+    def regex_can_start(pos):
+        prefix = text[:pos].rstrip()
+        return (
+            not prefix
+            or re.search(r"(?:=~|!~|=>|[=(:,;!&|?{\[])\s*$", prefix) is not None
+            or re.search(
+                r"\b(?:if|unless|while|until|when|return|yield|then|not|and|or)\s*$",
+                prefix,
+            ) is not None
+        )
+
+    i = 0
+    while i < len(text):
+        if text[i] != "/" or in_string(i) or not regex_can_start(i):
+            i += 1
+            continue
+
+        pos = i + 1
+        in_class = False
+        while pos < len(text):
+            char = text[pos]
+            if char == "\\":
+                pos += 2
+                continue
+            if text.startswith("#{", pos):
+                depth = 1
+                pos += 2
+                quote = None
+                while pos < len(text) and depth:
+                    char = text[pos]
+                    if char == "\\":
+                        pos += 2
+                        continue
+                    if quote:
+                        if char == quote:
+                            quote = None
+                    elif char in "\"'`":
+                        quote = char
+                    elif char == "{":
+                        depth += 1
+                    elif char == "}":
+                        depth -= 1
+                    pos += 1
+                continue
+            if char == "[" and not in_class:
+                in_class = True
+            elif char == "]" and in_class:
+                in_class = False
+            elif char == "/" and not in_class:
+                end = pos + 1
+                while end < len(text) and text[end] in "imxounes":
+                    end += 1
+                expressions = _rb_interpolation_spans(text, i, pos + 1)
+                for mask_pos in range(i, end):
+                    if any(start <= mask_pos < stop for start, stop in expressions):
+                        continue
+                    if masked[mask_pos] not in "\r\n":
+                        masked[mask_pos] = " "
+                i = end
+                break
+            pos += 1
+        else:
+            i += 1
+
+    return "".join(masked)
+
+
 def _rb_has_live_interp(span_text):
     """True if an interpolating string span holds an unescaped #{...}."""
     return re.search(r"(?<!\\)#\{", span_text) is not None
@@ -4570,9 +4683,11 @@ def rule_JWT002(ctx):
             else:
                 code_lines.append(line)
         code = "".join(code_lines)
+        code = _rb_mask_heredoc_bodies(code)
+        code = _rb_mask_regex_literals(code)
         masked = _rb_mask_string_contents(code)
         call = re.compile(
-            r"\bJWT\s*\.\s*(decode|encode)(?:\s*(\()|[ \t]+)", re.I)
+            r"\bJWT\s*\.\s*(decode|encode)(?:\s*(\()|[ \t]+)")
         literal_none = re.compile(r"(?i)^\s*['\"]none['\"]\s*$")
 
         def split_args(start, parenthesized):
@@ -4594,7 +4709,9 @@ def rule_JWT002(ctx):
                     args.append(code[arg_start:pos].strip())
                     masked_args.append(masked[arg_start:pos].strip())
                     arg_start = pos + 1
-                elif not parenthesized and ch in "\n;" and not stack:
+                elif (not parenthesized and ch in "\n;" and not stack
+                      and not (ch == "\n"
+                               and masked[start:pos].rstrip().endswith(","))):
                     args.append(code[arg_start:pos].strip())
                     masked_args.append(masked[arg_start:pos].strip())
                     return args, masked_args, pos
@@ -4650,6 +4767,21 @@ def rule_JWT002(ctx):
             args, masked_args, _end = split_args(match.end(), parenthesized)
             if not args:
                 continue
+            if not parenthesized:
+                modifier = re.search(
+                    r"\s+(?:if|unless|while|until|rescue)\b", masked_args[-1]
+                )
+                if modifier:
+                    depth = []
+                    closing = {")": "(", "]": "[", "}": "{"}
+                    for char in masked_args[-1][:modifier.start()]:
+                        if char in "([{":
+                            depth.append(char)
+                        elif char in closing and depth and depth[-1] == closing[char]:
+                            depth.pop()
+                    if not depth:
+                        args[-1] = args[-1][:modifier.start()].strip()
+                        masked_args[-1] = masked_args[-1][:modifier.start()].strip()
             kind = match.group(1).lower()
             disabled = kind == "decode" and len(args) >= 3 and re.fullmatch(
                 r"(?i)\s*false\s*", args[2]) is not None
