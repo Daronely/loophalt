@@ -5516,14 +5516,56 @@ _LDAP_SINKS = {
     "js": r"\.search\s*\(",
     "py": r"\.(search_s|search_ext_s|search|search_ext)\s*\(",
     "php": r"\bldap_search\s*\(|\bldap_list\s*\(|\bldap_read\s*\(",
+    "rb": r"\.search\s*\(",
 }
 
 # A bare ".search(" only counts as an LDAP sink when the file actually
 # uses an LDAP library (otherwise it matches re.search() and friends).
 _LDAP_GATE = re.compile(
     r"(^\s*import\s+ldap|^\s*from\s+ldap|ldap\.initialize|import\s+ldap3|"
-    r"require\s*\(\s*['\"][^'\"]*ldap|from\s+['\"][^'\"]*ldap)",
+    r"require\s*\(\s*['\"][^'\"]*ldap|from\s+['\"][^'\"]*ldap|"
+    r"require\s+['\"]net/ldap['\"])",
     re.MULTILINE)
+
+
+def _ldap_rb_filter(args):
+    """Value of the `filter:` keyword argument in a Ruby call's args."""
+    for part in _split_top_level_args(args):
+        m = re.match(r"\s*filter\s*:\s*(.+)$", part, re.S)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def _ldap001_rb(ctx, gated):
+    """Ruby branch: Net::LDAP#search with a tainted `filter:` argument."""
+    out = []
+    if not gated:
+        return out
+    for i, line in enumerate(ctx.lines, 1):
+        for _m, args in _rb_call_args(ctx, i, r"\.search\b"):
+            fval = _ldap_rb_filter(args)
+            if fval is None:
+                continue  # no filter: kwarg — not an LDAP filter sink
+            if re.search(r"\bNet::LDAP::Filter\.", fval):
+                continue  # library-escaped filter construction: safe
+            taint_var, taint_src = ctx.flow(fval, i)
+            dynamic = (taint_var or taint_src
+                       or _rb_interp_present(fval)
+                       or re.search(r"['\"]\s*\+|\+\s*['\"]", fval))
+            if not dynamic:
+                continue  # fully static filter string: safe
+            out.append(ctx.hit(
+                "LDAP001", "high", "LDAP injection via unescaped input",
+                i,
+                "Building LDAP filters from raw input lets attackers "
+                "inject wildcards and boolean clauses ((|(uid=*))) to "
+                "enumerate the directory or bypass authentication.",
+                "Escape filter values with Net::LDAP::Filter.eq "
+                "(RFC 4515 escaping); never concat raw input into "
+                "a filter.",
+                taint=_taint_note(taint_var, taint_src, "ldap_search")))
+    return out
 
 
 def rule_LDAP001(ctx):
@@ -5533,6 +5575,8 @@ def rule_LDAP001(ctx):
     if not sink:
         return out
     gated = _LDAP_GATE.search("\n".join(ctx.lines)) is not None
+    if ctx.lang == "rb":
+        return _ldap001_rb(ctx, gated)
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(sink, line)
         if not m:
@@ -7402,7 +7446,7 @@ RULES = [
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
-    ("LDAP001", ("js", "py", "php"), rule_LDAP001),
+    ("LDAP001", ("js", "py", "php", "rb"), rule_LDAP001),
     ("HDR001", ("js", "py", "go"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),

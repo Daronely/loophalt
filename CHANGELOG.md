@@ -31,6 +31,12 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   does a render followed by `;` and a separate log statement.
   `CACHE_VERSION` is bumped 8 → 9 so caches written before this port
   are rescanned.
+- **LDAP001 ported to Ruby (fixes #212)** — `Net::LDAP#search` with a
+  `filter:` built from user input — `#{...}` interpolation,
+  concatenation, a tainted variable, or a request parameter used
+  directly — now fires LDAP001 (high). Static filters and
+  `Net::LDAP::Filter.eq` (the library escapes the value) stay silent.
+  Ruby fixtures extended and covered by selftest.
 
 ### Bug fixes
 
