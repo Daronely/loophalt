@@ -4017,8 +4017,156 @@ def rule_CORS001(ctx):
         "Allowlist explicit origins instead of '*'.")
 
 
+_JWT_GO_UNVERIFIED = re.compile(r"\bParseUnverified\s*\(")
+_JWT_GO_PARSE = re.compile(r"(?:[A-Za-z_]\w*\.)?(Parse(?:WithClaims)?)\s*\(")
+
+
+def _jwt_go_call_args(text, open_idx):
+    """Top-level comma-split of the call starting at open_idx ('(').
+
+    Returns the argument strings ([] when the parens never close).
+    Strings and comments are already blanked by the caller, so only
+    bracket depth matters.
+    """
+    depth = 0
+    args = []
+    start = open_idx + 1
+    for pos in range(open_idx, len(text)):
+        ch = text[pos]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth == 0:
+                args.append(text[start:pos].strip())
+                return args
+        elif ch == "," and depth == 1:
+            args.append(text[start:pos].strip())
+            start = pos + 1
+    return []
+
+
+def _go_blank_multiline(text):
+    """Blank /* */ block comments and multi-line raw strings.
+
+    _code_line strips // comments and _strip_strings blanks string
+    contents, but both work per line: a block comment or a backtick
+    raw string spanning lines leaks its middle lines through as code,
+    so a call named only inside one would false-positive. Blank the
+    contents (newlines kept, so line numbers stay aligned); regular
+    "..." strings cannot span lines in Go, so per-line handling is
+    enough for them.
+    """
+    out = []
+    i, n = 0, len(text)
+    in_block = False
+    in_raw = False
+    in_line = False
+    in_str = None
+    while i < n:
+        ch = text[i]
+        if in_block:
+            if text.startswith("*/", i):
+                out.append("  ")
+                in_block = False
+                i += 2
+            else:
+                out.append("\n" if ch == "\n" else " ")
+                i += 1
+            continue
+        if in_raw:
+            if ch == "`":
+                out.append(ch)
+                in_raw = False
+            else:
+                out.append("\n" if ch == "\n" else " ")
+            i += 1
+            continue
+        if in_line:
+            out.append(ch)
+            if ch == "\n":
+                in_line = False
+            i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == "\\":
+                if i + 1 < n:
+                    out.append(text[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if text.startswith("/*", i):
+            out.append("  ")
+            in_block = True
+            i += 2
+            continue
+        if text.startswith("//", i):
+            out.append("//")
+            in_line = True
+            i += 2
+            continue
+        if ch == "`":
+            out.append(ch)
+            in_raw = True
+            i += 1
+            continue
+        if ch in "\"'":
+            out.append(ch)
+            in_str = ch
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _jwt001_go(ctx):
+    """Go (golang-jwt/jwt): ParseUnverified always skips verification,
+    and jwt.Parse / ParseWithClaims with a nil key function verifies
+    nothing either. A real key function stays silent."""
+    blanked = _go_blank_multiline("\n".join(ctx.lines))
+    code = [_strip_strings(_code_line(line, "go"))
+            for line in blanked.split("\n")]
+    text = "\n".join(code)
+    out = []
+    for m in _JWT_GO_UNVERIFIED.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        out.append(ctx.hit(
+            "JWT001", "high", "JWT parsed without verification", line,
+            "ParseUnverified() decodes the token without checking its "
+            "signature at all, so anyone can forge claims (e.g. "
+            "admin=true) and be trusted as that user.",
+            "Use jwt.ParseWithClaims with a key function that returns "
+            "the verification key and checks the signing method "
+            "(token.Method.(*jwt.SigningMethodHMAC))."))
+    for m in _JWT_GO_PARSE.finditer(text):
+        name = m.group(1)
+        args = _jwt_go_call_args(text, m.end() - 1)
+        key_idx = 1 if name == "Parse" else 2
+        if len(args) <= key_idx or args[key_idx] != "nil":
+            continue
+        line = text.count("\n", 0, m.start()) + 1
+        out.append(ctx.hit(
+            "JWT001", "high", "JWT parsed without verification", line,
+            f"{name}() called with a nil key function verifies "
+            "nothing — any forged token is accepted as genuine.",
+            "Pass a key function that returns the verification key and "
+            "checks the signing method "
+            "(token.Method.(*jwt.SigningMethodHMAC)), and pin the "
+            "allowed algorithms with jwt.WithValidMethods."))
+    return out
+
+
 def rule_JWT001(ctx):
     """JWT decoded without verification."""
+    if ctx.lang == "go":
+        return _jwt001_go(ctx)
     pats = {
         "js": [r"(?i)\bjwt\.decode\s*\("],
         "py": [r"(?i)\bjwt\.decode\s*\("],
@@ -6923,7 +7071,7 @@ RULES = [
     ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
-    ("JWT001", ("js", "py", "php"), rule_JWT001),
+    ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb"), rule_TLS001),
     ("DBG001", ("js", "py", "php"), rule_DBG001),
     ("ERR001", ("js", "py", "go", "php"), rule_ERR001),
