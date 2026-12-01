@@ -277,7 +277,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -367,6 +367,67 @@ class TestFixtures(unittest.TestCase):
                         f"JWT002 missing from fixture lines {sorted(expected_lines - jwt_lines)}")
         self.assertGreaterEqual(len(jwt_lines), 5,
                                 "Ruby JWT checks should catch each risky form")
+
+    def test_ruby_path001_each_vulnerable_call(self):
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# PATH001" in line
+        }
+        self.assertTrue(expected_lines.issubset(path_lines),
+                        f"PATH001 missing from fixture lines {sorted(expected_lines - path_lines)}")
+        self.assertGreaterEqual(len(path_lines), 9,
+                                "Ruby PATH001 checks should catch each risky form")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "PATH001"}, {"high"})
+
+    def test_ruby_path001(self):
+        """PATH001 (issue #206): Ruby file sinks fire on a tainted path
+        (variable, direct source, interpolation, concat, command-style
+        and multi-line calls) and stay silent on fixed literals, an
+        untainted variable, tainted file *contents* with a fixed path,
+        single-quoted interpolation, comments, sinks named inside a
+        string, '..' (PATH002's territory) and lookalike methods."""
+        code = (
+            "name = params[:file]\n"                            # 1
+            "File.read(name)\n"                                 # 2 PATH001 high
+            "File.open(params[:path], 'r').read\n"              # 3 PATH001 high
+            "IO.read(params[:doc])\n"                           # 4 PATH001 high
+            "send_file params[:download]\n"                     # 5 PATH001 high
+            "File.write(params[:out], \"hello\")\n"              # 6 PATH001 high
+            "File.foreach(params[:list]) { |l| puts l }\n"      # 7 PATH001 high
+            "File.read(\"uploads/#{params[:name]}\")\n"          # 8 PATH001 high
+            "File.read(\"uploads/\" + name)\n"                   # 9 PATH001 high
+            "File.read(\n"                                      # 10 PATH001 high
+            "  params[:path]\n"                                 # 11
+            ")\n"                                               # 12
+            "send_file(params[:dl], type: \"text/plain\")\n"     # 13 PATH001 high
+            "File.read name\n"                                  # 14 PATH001 high
+            "File.read(\"fixed/path.txt\")\n"                     # 15 silent (literal)
+            "path = \"static\"\n"                                # 16
+            "File.read(path)\n"                                  # 17 silent (untainted)
+            "File.write(\"fixed.txt\", params[:data])\n"          # 18 silent (fixed path)
+            "File.read('uploads/#{name}')\n"                    # 19 silent (single quotes)
+            "File.read(\"a\" + \"b\")\n"                          # 20 silent (literals)
+            "# File.read(params[:x])\n"                         # 21 silent (comment)
+            "example = \"File.read(params[:x])\"\n"              # 22 silent (in string)
+            "File.read(\"../\" + name)\n"                        # 23 silent (PATH002)
+            "File.readable?(params[:x])\n"                      # 24 silent (predicate)
+            "File.readlines(params[:x])\n"                      # 25 silent (not a sink)
+        )
+        findings = self._scan_source(code, ".rb")
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        self.assertEqual(path_lines, {2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14},
+                         "only tainted-path file sinks fire")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "PATH001"}, {"high"})
+        self.assertEqual({f["line"] for f in findings}, path_lines,
+                         "the snippet must produce no other findings")
 
     def test_ruby_jwt002_interpolation_and_command_calls(self):
         code = (
