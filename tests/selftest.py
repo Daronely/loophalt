@@ -854,6 +854,39 @@ class TestFixtures(unittest.TestCase):
                           f"--fix-dry did not rewrite {name} correctly:\n"
                           + proc.stdout)
 
+    def test_fix_dry_iac_and_more(self):
+        """Wave C (giants study): --fix-dry suggestions for the IaC
+        rules, TLS002 version pins and PERM001 mode tightening."""
+        cases = {
+            "a.tf": ('storage_encrypted = false\n',
+                     "storage_encrypted = true"),
+            "b.tf": ('  acl    = "public-read"\n',
+                     'acl    = "private"'),
+            "a.yaml": ("            privileged: true\n",
+                       "privileged: false"),
+            "b.yaml": ("            allowPrivilegeEscalation: true\n",
+                       "allowPrivilegeEscalation: false"),
+            "c.yaml": ("      hostNetwork: true\n",
+                       "hostNetwork: false"),
+            "a.go": ("package main\n"
+                     "var cfg = &tls.Config{MinVersion: tls.VersionTLS10}\n",
+                     "MinVersion: tls.VersionTLS12"),
+            "a.py": ("import os\nos.chmod('f', 0o777)\n",
+                     "os.chmod('f', 0o755)"),
+        }
+        for name, (src, expected) in cases.items():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target = os.path.join(tmpdir, name)
+                with open(target, "w") as fh:
+                    fh.write(src)
+                proc = subprocess.run(
+                    [sys.executable, SCANNER, "scan", target,
+                     "--fix-dry", "--no-color"],
+                    capture_output=True, text=True, cwd=ROOT)
+            self.assertIn(expected, proc.stdout,
+                          f"--fix-dry missing suggestion for {name}:\n"
+                          + proc.stdout)
+
     def test_rules_list(self):
         proc = subprocess.run(
             [sys.executable, SCANNER, "scan", "--rules", "."],

@@ -8904,6 +8904,44 @@ def suggest_fix(finding, lines):
     if rid == "XSS001" and ".innerHTML =" in raw:
         return raw, raw.replace(".innerHTML =", ".textContent ="), \
             "only safe when you meant to insert text, not HTML"
+    if rid == "TLS002":
+        for a, b in (("tls.VersionTLS10", "tls.VersionTLS12"),
+                     ("tls.VersionTLS11", "tls.VersionTLS12"),
+                     ("'TLSv1.1'", "'TLSv1.2'"), ('"TLSv1.1"', '"TLSv1.2"'),
+                     ("'TLSv1'", "'TLSv1.2'"), ('"TLSv1"', '"TLSv1.2"')):
+            if a in raw:
+                return raw, raw.replace(a, b), None
+    if rid == "PERM001":
+        new = re.sub(r"0o777\b", "0o755", raw)
+        new = re.sub(r"0o666\b", "0o644", new)
+        new = re.sub(r"(?<![\d])0777\b", "0755", new)
+        new = re.sub(r"(?<![\d])0666\b", "0644", new)
+        if new != raw:
+            return raw, new, ("tightened to owner-writable — verify "
+                              "the app does not rely on group/world "
+                              "access")
+    if rid == "TF001":
+        for a in ('"public-read-write"', '"public-read"'):
+            if a in raw:
+                return raw, raw.replace(a, '"private"'), \
+                    "existing objects keep their ACLs — audit the " \
+                    "bucket after applying"
+    if rid == "TF003" and "storage_encrypted" in raw:
+        new = re.sub(r"(storage_encrypted\s*=\s*)false\b", r"\1true", raw)
+        if new != raw:
+            return raw, new, ("Terraform will recreate the instance "
+                              "from an encrypted snapshot")
+    if rid == "KUB001" and "privileged:" in raw:
+        return raw, raw.replace("privileged: true", "privileged: false"), \
+            "the workload must not need host devices or extra capabilities"
+    if rid == "KUB002" and "allowPrivilegeEscalation:" in raw:
+        return raw, raw.replace("allowPrivilegeEscalation: true",
+                                "allowPrivilegeEscalation: false"), None
+    if rid == "KUB003":
+        for a in ("hostNetwork: true", "hostPID: true", "hostIPC: true"):
+            if a in raw:
+                return raw, raw.replace(a, a.replace("true", "false")), \
+                    "expose the workload through a Service instead"
     return None
 
 

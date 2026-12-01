@@ -6,6 +6,14 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **`--fix-dry` coverage extended (9 → 16 rules)** — mechanical diff
+  suggestions now also cover TLS002 (TLS 1.0/1.1 pins → TLS 1.2, JS
+  and Go forms), PERM001 (0777→0755, 0666→0644), TF001 (public ACL
+  → private), TF003 (storage_encrypted → true), KUB001/KUB002/KUB003
+  (privileged / privilege-escalation / host-namespace flags → false).
+  The Snyk / Veracode Fix / Copilot Autofix lesson from the
+  2026-12-01 giants study: users rank "fix it for me" above "find
+  more" — this is the safe, read-only end of that feature.
 - **IaC scanning: Terraform + Kubernetes (8 rules, 91 → 99)** —
   TF001 public S3 ACL, TF002 security-group ingress open to
   0.0.0.0/0, TF003 RDS storage encryption disabled, TF004 IAM
