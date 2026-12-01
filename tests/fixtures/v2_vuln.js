@@ -13,6 +13,7 @@ app.get('/page', (req, res) => {
 
 app.get('/c', (req, res) => {
   res.cookie('session', req.sessionID, { httpOnly: false });
+  res.cookie('session', req.sessionID, { httpOnly: true, secure: false });
   res.setHeader('Access-Control-Allow-Origin', req.headers.origin);
   res.setHeader('X-Return-To', req.query.next);
   res.end('ok');

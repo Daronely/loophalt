@@ -83,3 +83,24 @@ eval($raw); // EVAL001 (php://input taint)
 
 $token = mt_rand(0, 999999); // RAND004 (weak randomness for token)
 
+$users = (new MongoDB\Client('mongodb://localhost'))->app->users;
+$users->findOne(['user' => $_POST['u']]); // NOSQL001 (operator injection via superglobal array)
+$users->find(['$where' => $_GET['js']]); // NOSQL001 ($where from request)
+
+// --- Issue #97: ERR001 error leak + CORS001 wildcard + DBG001 debug mode ---
+header("Access-Control-Allow-Origin: *"); // CORS001
+ini_set('display_errors', '1'); // DBG001
+
+try {
+    risky();
+} catch (Exception $e) {
+    echo $e->getMessage(); // ERR001
+}
+
+// --- Issue #86: extract() / parse_str() on request data ---
+extract($_POST); // EVAL003 (direct superglobal)
+$input = $_GET; // tainted
+extract($input); // EVAL003 (tainted var)
+parse_str($_SERVER['QUERY_STRING']); // EVAL003 (one-arg, query string)
+$qs = $_SERVER['QUERY_STRING']; // tainted query string
+parse_str($qs); // EVAL003 (tainted var)

@@ -119,6 +119,13 @@ def upload():
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")  # REDOS001-safe
 
 
+# re.escape() wraps the user pattern — the safe idiom (REDOS002-safe, issue #160).
+def search_users_safe(request):
+    pattern = request.args.get("pattern")
+    rx = re.compile(re.escape(pattern))
+    return [u for u in ["alice", "bob"] if rx.search(u)]
+
+
 # --- Issue #6: Django / FastAPI taint sources (safe counterparts) ---
 # Django: tainted input used only as a query parameter, never in the SQL text.
 def django_get_user_safe(request):
@@ -136,3 +143,53 @@ async def fastapi_get_safe(request):
 def django_run_safe(request):
     cmd = request.POST["cmd"]
     subprocess.run(["/usr/bin/echo", cmd], shell=False)  # CMD002-safe
+
+
+# --- Issue #88: exec()/compile() on literal strings stay clean ---
+exec("x = 1")  # EVAL001-safe: literal string, nothing dynamic
+compile("x = 1", "<string>", "exec")  # EVAL001-safe: constant source
+
+
+# --- Issue #85: XSS006 safe counterparts (must stay silent) ---
+from django.utils.safestring import mark_safe
+from markupsafe import Markup, escape
+from jinja2 import Environment
+from flask import render_template_string
+
+safe_html = mark_safe("<b>static</b>")  # XSS006-safe: literal string
+safe_markup = Markup("<b>static</b>")  # XSS006-safe: literal string
+
+
+def show_name_safe(request):
+    name = request.args.get('name')
+    return mark_safe(escape(name))  # XSS006-safe: escaped before mark_safe
+
+
+def tpl_safe(request):
+    name = request.args.get('name')
+    return render_template_string("Hello {{ '<b>x</b>'|safe }}", name=name)  # XSS006-safe: literal filtered value
+
+
+env_safe = Environment(autoescape=True)  # XSS006-safe: escaping on
+
+
+# --- Issue #89: parameterised Django .raw()/.extra() and SQLAlchemy text() stay clean ---
+from sqlalchemy import text
+
+
+def django_raw_safe(request):
+    uid = request.GET["id"]
+    users = User.objects.raw("SELECT * FROM users WHERE id = %s", [uid])  # SQLI002-safe
+    return users
+
+
+def django_extra_safe(request):
+    uid = request.GET["id"]
+    users = User.objects.extra(where=["id = %s"], params=[uid])  # SQLI002-safe
+    return users
+
+
+def sqlalchemy_text_safe(request):
+    uid = request.GET["id"]
+    q = text("SELECT * FROM users WHERE id = :id").bindparams(id=uid)  # SQLI002-safe
+    return q

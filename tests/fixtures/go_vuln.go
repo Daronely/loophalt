@@ -2,6 +2,8 @@
 package main
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/des"
 	"crypto/tls"
 	"database/sql"
@@ -14,6 +16,9 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	texttemplate "text/template"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 var db *sql.DB
@@ -36,10 +41,27 @@ func runIt(userCmd string) {
 }
 
 func weakCrypto() {
-	block, _ := des.NewCipher([]byte("12345678")) // CRY003
+	block, _ := des.NewCipher([]byte("12345678")) // CRY003 + CRY005
 	_ = block
 	iv := []byte("0123456789abcdef") // CRY004 hardcoded IV
 	_ = iv
+}
+
+func encryptZeroIV(key, plaintext []byte) []byte {
+	block, _ := aes.NewCipher(key)
+	enc := cipher.NewCBCEncrypter(block, make([]byte, aes.BlockSize)) // CRY005 zero IV
+	out := make([]byte, len(plaintext))
+	enc.CryptBlocks(out, plaintext)
+	return out
+}
+
+func encryptZeroIVVar(key, plaintext []byte) []byte {
+	block, _ := aes.NewCipher(key)
+	iv := make([]byte, aes.BlockSize)
+	enc := cipher.NewCBCEncrypter(block, iv) // CRY005 zero IV via variable
+	out := make([]byte, len(plaintext))
+	enc.CryptBlocks(out, plaintext)
+	return out
 }
 
 func makeToken() string {
@@ -87,6 +109,12 @@ func uploadDoc(w http.ResponseWriter, r *http.Request) {
 	io.Copy(dst, file)
 }
 
+func renderPage(w http.ResponseWriter, r *http.Request) {
+	name := r.URL.Query().Get("name")
+	tmpl := texttemplate.Must(texttemplate.New("page").Parse("<h1>{{.}}</h1>"))
+	_ = tmpl.ExecuteTemplate(w, "page", name) // XSS005: text/template into ResponseWriter
+}
+
 // --- AUTH001: Go routes without auth middleware ---
 func goAuthRoutes(r *gin.Engine, mux *mux.Router) {
 	r.GET("/admin/users", listUsers) // AUTH001: gin route, no middleware
@@ -102,4 +130,49 @@ func main() {
 	http.HandleFunc("/user", handle)
 	http.HandleFunc("/bio", renderBio)
 	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set
+}
+
+// --- Issue #97: ERR001 error leak + CORS001 wildcard origin ---
+func handleErr(w http.ResponseWriter, r *http.Request, err error) {
+	http.Error(w, err.Error(), http.StatusInternalServerError) // ERR001
+}
+
+var corsConfig = struct {
+	AllowedOrigins []string
+}{
+	AllowedOrigins: []string{"*"}, // CORS001
+}
+
+// --- Issue #167: JWT002 Go port ---
+func parseToken(t string, claims jwt.Claims, keyFunc jwt.Keyfunc) {
+	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithValidMethods([]string{"none"})) // JWT002
+	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithoutClaimsValidation()) // JWT002
+}
+
+// --- Issue #95: Go taint sinks SSRF001/PATH001/PATH002 ---
+func fetchRemote(w http.ResponseWriter, r *http.Request) {
+	u := r.URL.Query().Get("u") // tainted
+	resp, _ := http.Get(u) // SSRF001: user-influenced URL in outbound request
+	_ = resp
+}
+
+func fetchRemoteDirect(w http.ResponseWriter, r *http.Request) {
+	_, _ = http.Get(r.URL.Query().Get("u")) // SSRF001: tainted source inline
+}
+
+func readUserFile(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("f") // tainted
+	data, _ := os.ReadFile(name) // PATH001: file access with user-influenced path
+	_ = data
+}
+
+func readArgFile() {
+	data, _ := os.ReadFile(os.Args[1]) // PATH001: path from command-line argument
+	_ = data
+}
+
+func readTraversalFile(w http.ResponseWriter, r *http.Request) {
+	name := r.FormValue("f") // tainted
+	f, _ := os.Open("../data/" + name) // PATH002: '..' traversal with user input
+	_ = f
 }

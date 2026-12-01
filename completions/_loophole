@@ -40,6 +40,7 @@ _loophole() {
                 '--annotations[shorthand for --format annotations]' \
                 '--fix-dry[print suggested patches as diffs (never modifies)]' \
                 '--severity[minimum severity to display]:severity:(critical high medium)' \
+                '--fail-on[minimum severity that makes the exit code 1]:severity:(critical high medium never)' \
                 '--exclude[comma-separated dir names to skip]:directory:_files -/' \
                 '--max-size[skip files larger than KB kilobytes]:KB:' \
                 '--no-color[disable colored output]' \
@@ -50,8 +51,11 @@ _loophole() {
                 '--junit[also write a JUnit XML report]:JUnit file:_files' \
                 '--gitlab[also write a GitLab SAST report]:GitLab SAST file:_files' \
                 '--cache[opt-in incremental cache file]:cache file:_files' \
+                '--jobs[scan files with N parallel workers]:workers:' \
                 '--rules[list all rule IDs and exit]' \
-                '--explain[show detail for one rule ID and exit]:rule ID:_loophole_rule_ids'
+                '--explain[show detail for one rule ID and exit]:rule ID:_loophole_rule_ids' \
+                '--diff[only report findings on lines changed vs this git ref]:ref:' \
+                '--history[scan git history (all refs) instead of the working tree]'
             ;;
     esac
 }

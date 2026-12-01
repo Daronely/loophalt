@@ -97,3 +97,29 @@ setTimeout(tick, 10);
 // RegExp from a literal pattern, or with the input escaped — must NOT flag (REDOS002-safe)
 const safeRe = new RegExp('^abc$');
 const escapedRe = new RegExp('^' + escapeRegExp(req.query.q) + '$');
+
+// --- Issue #102: Koa / Fastify sources used safely (must stay silent) ---
+const Koa = require('koa');
+const koaApp = new Koa();
+
+koaApp.use(async (ctx) => {
+  const id = ctx.query.id;
+  db.query('SELECT * FROM items WHERE id = ?', [id], (err, rows) => { // parameterized: safe
+    ctx.body = rows;
+  });
+  // lookalikes of the Koa sources: must stay silent (fetch of a bare
+  // variable fires SSRF001 only when the variable is tainted, so these
+  // two lines are the regression guard for the boundary fix)
+  const lookalike = ctx.query$custom;
+  const res1 = await fetch(lookalike); // NOT a source: $ continues the name
+  const mine = myctx.query.id;
+  const res2 = await fetch(mine); // NOT a source: myctx is not ctx
+  const header = ctx.get("x-safe");
+  document.getElementById('safe').textContent = header; // textContent: safe
+});
+
+const fastify = require('fastify')();
+fastify.get('/safe', async (request, reply) => {
+  const name = request.query.name;
+  document.getElementById('safe').textContent = name; // textContent: safe
+});

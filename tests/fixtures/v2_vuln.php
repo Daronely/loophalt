@@ -4,6 +4,7 @@ $tpl = $twig->createTemplate($_GET['tpl']);
 echo $tpl->render([]);
 
 setcookie('session', $sid, ['httponly' => false]);
+setcookie('session', $sid, ['httponly' => true, 'secure' => false]);
 
 $ch = curl_init('https://api.example.com');
 curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);

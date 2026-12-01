@@ -17,7 +17,7 @@ for a security problem.
 
 Include, where you can:
 
-- the rule ID or component involved (e.g. `SQL001`, the taint engine),
+- the rule ID or component involved (e.g. `SQLI001`, the taint engine),
 - a minimal code sample that reproduces the problem,
 - the impact as you see it (missed detection, crash on hostile input,
   incorrect fix suggestion, …).

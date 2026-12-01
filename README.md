@@ -1,12 +1,19 @@
 # 🕳️ Loophole
 
-🌐 **Website:** https://frinjo.me/loophole · 📦 **Latest release:** [v1.2.2](https://github.com/rootsiemen/loophole/releases/tag/v1.2.2)
+[![CI](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml/badge.svg)](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/releases)
+[![License: MIT](https://img.shields.io/github/license/rootsiemen/loophole)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/stargazers)
+
+🌐 **Website:** https://frinjo.me/loophole · 📦 **Latest release:** [v1.3.0](https://github.com/rootsiemen/loophole/releases/tag/v1.3.0)
 
 This project is tested with BrowserStack.
 
 **Loophole** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
-crypto and more — across **JavaScript/TypeScript, Python, Go and PHP**.
+crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
+and Dockerfiles**. 90 rules, taint tracking, SARIF output — one Python file,
+no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
 
@@ -16,6 +23,30 @@ python3 loophole.py scan ./src
 loophole scan ./src
 ```
 
+```text
+$ loophole scan ./app.py
+Loophole found 3 issue(s): 1 critical, 2 high
+
+── CRITICAL (1) ──────────────────────────────────────────────────
+  CMD002 Command injection via shell (Python)
+  app.py:9
+  › os.system("ping -c1 " + host)
+
+── HIGH (2) ──────────────────────────────────────────────────────
+  SEC002 Hardcoded password
+  app.py:3
+  › password = "hunter2secret"
+
+  SQLI002 SQL injection via string formatting (Python)
+  app.py:6
+  › return conn.execute("SELECT * FROM users WHERE name = '" + name + "'")
+```
+
+📊 **Measured, not marketed:** on a hand-labelled corpus Loophole detects
+72% of vulnerable files — 100% when the dangerous value is built at the
+sink — with the misses published too. Full method and numbers:
+[BENCHMARK.md](BENCHMARK.md).
+
 ## Why another scanner?
 
 Most scanners are either heavyweight SaaS products or regex grep-scripts with
@@ -24,7 +55,8 @@ noisy output. Loophole sits in the middle:
 - **Single file, stdlib only** — no install, no dependencies, runs anywhere
   Python 3.8+ exists. Drop it into CI in seconds.
 - **Taint-aware (v1)** — it doesn't just pattern-match sinks; it tracks
-  variables assigned from request/user input (`req.query`, `request.args`,
+  variables assigned from request/user input (`req.query`, `ctx.query`
+  (Koa), `request.query` (Fastify), `request.args`,
   `$_GET`, `r.URL.Query()`, …) and flags when they *flow* into dangerous
   sinks, including direct `query($_GET['id'])` usage.
 - **Near-zero false positives** — parameterized queries, `textContent`,
@@ -83,13 +115,27 @@ python3 loophole.py scan ./src --severity critical --exclude 'tests/*'
 Exit code is **1** when any critical/high finding exists (CI-friendly),
 **0** otherwise.
 
+Use `--fail-on {critical,high,medium,never}` to change the threshold
+(default: `high`). `--fail-on medium` also fails on medium findings;
+`--fail-on never` always exits **0** (report-only). The threshold compares
+against post-override severities (`.loophole.json`), and suppressed findings
+are excluded. `--severity` is the minimum severity for the *whole run*:
+findings below it appear in no output — console, JSON/SARIF/HTML/JUnit/
+GitLab reports, summary counts and baseline records — and never affect the
+exit code. `--fail-on` then decides the exit code among the findings that
+survive `--severity`, so `--severity critical --fail-on medium` exits 1 only
+when a critical finding survives. Usage errors still exit 2.
+
 When several paths are given, each root is scanned with its own
 `.loophole.json` and `.loopholeignore`, and all findings are merged into
 the single report pipeline (text / JSON / SARIF / HTML / JUnit / GitLab /
 baseline / exit code). A file reachable through two of the paths is
 reported once: it is scanned under each path's own config, so the
 result is the union of the separate runs regardless of path order, and
-ignored-file tallies sum across roots.
+ignored-file tallies sum across roots. The shown severity comes from the
+first path (in argument order) that reports the finding, so that path's
+`.loophole.json` overrides apply; `--fail-on` uses the most severe copy,
+so the exit code does not depend on path order.
 
 ## Docker
 
@@ -161,9 +207,12 @@ Options (all optional):
 |-------|---------|--------------|
 | `path` | `.` | File or directory to scan |
 | `severity` | `medium` | Minimum severity to report: `critical`, `high` or `medium` |
+| `fail-on` | `high` | Lowest severity that fails the scan: `critical`, `high`, `medium` or `never` (report-only). `severity` still controls which findings are reported |
 | `exclude` | — | Comma-separated directory names to skip |
+| `config` | — | Config file (default: `.loophole.json` in the scanned root, if present) |
+| `baseline` | — | Baseline file: findings recorded in it are hidden, so a scan passes on known findings but still fails on new ones |
 | `upload-sarif` | `true` | Upload the SARIF report to code scanning |
-| `fail-on-findings` | `true` | Fail the step when critical/high findings exist |
+| `fail-on-findings` | `true` | Fail the step when findings at or above the `fail-on` threshold exist |
 | `python-version` | `3.12` | Python version used to run the scanner |
 
 Example — scan only `src`, never block the build:
@@ -173,6 +222,32 @@ Example — scan only `src`, never block the build:
         with:
           path: src
           fail-on-findings: "false"
+```
+
+Example — adopt Loophole on a legacy codebase with a baseline:
+
+```yaml
+      - uses: rootsiemen/loophole@v1
+        with:
+          baseline: loophole-baseline.json
+```
+
+Generate the baseline first and commit it:
+
+```bash
+python3 loophole.py scan . --write-baseline loophole-baseline.json
+```
+
+Findings already recorded in the baseline are hidden, so the workflow
+passes on the known findings — but any new finding still fails the build,
+which is how a legacy codebase adopts the scanner without failing every
+build on day one. A `config` input works the same way for a
+`.loophole.json` kept in a non-standard location:
+
+```yaml
+      - uses: rootsiemen/loophole@v1
+        with:
+          config: config/loophole.json
 ```
 
 ## Pre-commit
@@ -188,12 +263,41 @@ repos:
       - id: loophole
 ```
 
-The hook scans every staged JavaScript, TypeScript, Python, Go and PHP
+The hook scans every staged JavaScript, TypeScript, Python, Go, PHP and Ruby
 file and fails the commit when a file has critical or high findings
 (the scanner's default exit behaviour). Until the package is
 pip-installable (issue #21), the hook runs from a checkout of this
 repository via a small wrapper script, because `loophole scan` is not
 yet installed as a console entry point.
+
+## AI agent skill
+
+Loophole ships as an installable **agent skill** (the open SKILL.md
+format used by Claude Code and other coding agents):
+[`skills/loophole-security-scan/`](skills/loophole-security-scan/SKILL.md)
+teaches an agent the full workflow — choosing between a full scan, a
+`--diff` PR scan and a `--history` secrets audit, triaging findings
+from the JSON report (including taint traces), fixing them with each
+finding's own guidance, and proving every fix with a re-scan. Copy the
+folder into your agent's skills directory (e.g. `.claude/skills/`) and
+the agent will reach for Loophole whenever a security review, a
+pre-commit check or a secrets audit comes up. The folder's
+`REFERENCE.md` carries the full command and rule tables.
+
+## MCP server
+
+`loophole_mcp.py` is a zero-dependency **MCP server** (stdio transport)
+that puts the scanner inside MCP clients such as Claude Code and
+Cursor. It exposes three tools — `scan` (full, `--diff` or `--history`
+scans), `explain_rule` and `list_rules` — and relays the scanner's own
+JSON report, so the agent sees rule IDs, severities, locations and
+fixes. Point your client at it:
+
+```json
+{ "mcpServers": { "loophole": {
+    "command": "python3",
+    "args": ["/path/to/loophole_mcp.py"] } } }
+```
 
 ## Shell completions
 
@@ -241,7 +345,18 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (64)
+## Rules (90)
+
+The catalogue is also available as JSON — the same fields
+`scan --explain` shows — so docs and tooling need not maintain the
+list by hand:
+
+```console
+python3 loophole.py scan --rules --json rules.json
+```
+
+That writes one object per rule with `id`, `languages`, `severity`,
+`title` and `help_uri`.
 
 | ID | Severity | What it catches |
 |----|----------|-----------------|
@@ -249,11 +364,13 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-sec002"></a>SEC002 | high | Hardcoded password assignment |
 | <a name="rule-sec003"></a>SEC003 | critical | Private key material in source |
 | <a name="rule-sec004"></a>SEC004 | high | AWS access key ID (`AKIA…`) |
-| <a name="rule-sec005"></a>SEC005 | high | High-entropy secret-like string (Shannon entropy) |
+| <a name="rule-sec005"></a>SEC005 | medium | High-entropy secret-like string (Shannon entropy) |
+| <a name="rule-sec006"></a>SEC006 | critical | Credential in a known provider token format (GitHub `ghp_`/`github_pat_`, GitLab `glpat-`, Stripe `sk_live_`, Slack `xox*`, Google `AIza`, database URIs with embedded passwords) — documentation placeholders stay silent |
 | <a name="rule-sqli001"></a>SQLI001 | high | SQL string building — JS/TS (`"…"+`, template literals) |
-| <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`) |
+| <a name="rule-sqli002"></a>SQLI002 | high | SQL string building — Python (f-strings, `%`, `.format`); also Django `.raw()`/`.extra()` and SQLAlchemy `text()` |
 | <a name="rule-sqli003"></a>SQLI003 | high | SQL string building — Go (`fmt.Sprintf`, concat) |
 | <a name="rule-sqli004"></a>SQLI004 | high | SQL string building — PHP (`.` concat) |
+| <a name="rule-sqli005"></a>SQLI005 | high | SQL string building — Ruby (`where`/`find_by_sql` with `#{…}` interpolation) |
 | <a name="rule-xss001"></a>XSS001 | high | Dynamic `innerHTML` / `outerHTML` assignment |
 | <a name="rule-xss002"></a>XSS002 | medium | Dynamic `document.write()` |
 | <a name="rule-xss003"></a>XSS003 | high | React `dangerouslySetInnerHTML` with dynamic value |
@@ -262,6 +379,7 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-cmd002"></a>CMD002 | critical | Python `os.system` / `shell=True` with dynamic command |
 | <a name="rule-cmd003"></a>CMD003 | critical | Go `exec.Command("sh","-c", …)` / tainted args |
 | <a name="rule-cmd004"></a>CMD004 | critical | PHP `system/exec/shell_exec/passthru` with `$` input |
+| <a name="rule-cmd005"></a>CMD005 | critical | Ruby `system`/backticks/`exec`/`Open3` with interpolated or tainted command (critical) or dynamic command of unknown origin (high) |
 | <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path |
 | <a name="rule-path002"></a>PATH002 | medium | `..` traversal combined with user input |
 | <a name="rule-path003"></a>PATH003 | high | Predictable temp file name via `tempfile.mktemp()` (Python) |
@@ -270,10 +388,12 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-rand003"></a>RAND003 | medium | `math/rand` for secrets (Go; `crypto/rand` aware) |
 | <a name="rule-cry001"></a>CRY001 | high | MD5 for password hashing |
 | <a name="rule-cry002"></a>CRY002 | high | SHA-1 for password hashing |
-| <a name="rule-cry003"></a>CRY003 | high | DES / 3DES cipher use |
+| <a name="rule-cry003"></a>CRY003 | medium | DES / 3DES cipher use |
 | <a name="rule-cry004"></a>CRY004 | medium | Hardcoded IV |
-| <a name="rule-eval001"></a>EVAL001 | critical | `eval()` with dynamic input |
+| <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |
 | <a name="rule-eval002"></a>EVAL002 | high | `new Function()` with dynamic input |
+| <a name="rule-eval003"></a>EVAL003 | high | PHP `extract()` / `parse_str()` on request data (variable overwrite) |
+| <a name="rule-eval004"></a>EVAL004 | critical | Ruby `eval`/`instance_eval` with dynamic input |
 | <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input |
 | <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth (heuristic) |
 | <a name="rule-cors001"></a>CORS001 | medium | Wildcard CORS (`Access-Control-Allow-Origin: *`) |
@@ -285,21 +405,22 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-deser001"></a>DESER001 | high | Unsafe deserialization (`pickle`, `shelve`, `unserialize`, `yaml.load`) — PHP `unserialize()` on dynamic data of unknown origin is medium |
 | <a name="rule-nosql001"></a>NOSQL001 | high | NoSQL injection — input flowing into MongoDB-style queries |
 | <a name="rule-xxe001"></a>XXE001 | high | XML external entity — XML parsers without hardening |
-| <a name="rule-redir001"></a>REDIR001 | medium | Open redirect — target taken from user input |
+| <a name="rule-redir001"></a>REDIR001 | medium | Open redirect — target taken from user input (JS/TS, Python, Go, PHP, Ruby `redirect_to`) |
 | <a name="rule-zip001"></a>ZIP001 | high | Zip Slip — archive extraction without path validation |
 | <a name="rule-csrf001"></a>CSRF001 | medium | State-changing routes, no CSRF protection (app-level heuristic) |
 | <a name="rule-upl001"></a>UPL001 | high | File upload accepted without type validation |
 | <a name="rule-redos001"></a>REDOS001 | medium | ReDoS — regex with nested quantifiers |
-| <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS) |
-| <a name="rule-jwt002"></a>JWT002 | high | JWT `none` algorithm / weak secret / verification disabled |
+| <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS, Python) |
+| <a name="rule-jwt002"></a>JWT002 | high | JWT `none` algorithm / weak secret / verification disabled — Go: `WithValidMethods(["none"])`, `WithoutClaimsValidation()` |
 | <a name="rule-tls002"></a>TLS002 | medium | Weak/outdated TLS versions (SSLv3, TLS 1.0/1.1) |
 | <a name="rule-cry005"></a>CRY005 | medium | ECB mode or zero/static IV |
 | <a name="rule-log001"></a>LOG001 | medium | Sensitive data (passwords/tokens) written to logs |
 | <a name="rule-ldap001"></a>LDAP001 | high | LDAP injection via unescaped input |
 | <a name="rule-hdr001"></a>HDR001 | medium | Missing security headers (Express/Flask/Go net/http, app-level heuristic) |
 | <a name="rule-ssti001"></a>SSTI001 | high | Server-side template injection — input used AS the template (EJS/Pug/Jinja2/Go templates/Twig) |
-| <a name="rule-cookie001"></a>COOKIE001 | medium | Cookie set without HttpOnly, or the flag explicitly disabled |
+| <a name="rule-cookie001"></a>COOKIE001 | medium | Cookie set without HttpOnly, or HttpOnly/Secure explicitly disabled |
 | <a name="rule-rand004"></a>RAND004 | medium | `rand()`/`mt_rand()`/`uniqid()` for tokens/secrets (PHP) |
+| <a name="rule-rand005"></a>RAND005 | medium | `rand` for tokens/secrets (Ruby; `SecureRandom` aware) |
 | <a name="rule-tls003"></a>TLS003 | high | TLS validation off via `CERT_NONE`, unverified contexts, `VERIFYHOST=0`, `NODE_TLS_REJECT_UNAUTHORIZED=0` |
 | <a name="rule-tls004"></a>TLS004 | high | Go `tls.Config{InsecureSkipVerify: true}` |
 | <a name="rule-cors002"></a>CORS002 | high | CORS reflects any request Origin, or credentials combined with a wildcard origin |
@@ -307,8 +428,28 @@ Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
 | <a name="rule-cmp001"></a>CMP001 | medium | Secret/token compared with `==`/`===` instead of a constant-time compare |
 | <a name="rule-redir002"></a>REDIR002 | medium | DOM open redirect — `location` assigned from user input (JS/TS) |
 | <a name="rule-xxe002"></a>XXE002 | high | XXE — libxmljs entity expansion enabled (`noent`/`dtdload`) |
-| <a name="rule-xss005"></a>XSS005 | high | `insertAdjacentHTML`, Vue `v-html`, Angular `bypassSecurityTrust*`, Go `template.HTML()` on dynamic values |
+| <a name="rule-xss005"></a>XSS005 | high | `insertAdjacentHTML`, Vue `v-html`, Angular `bypassSecurityTrust*`, Go `template.HTML()` on dynamic values, Go `text/template` executed into an HTTP response |
 | <a name="rule-deser002"></a>DESER002 | high | `jsonpickle.decode` (Python) / `v8.deserialize` (JS) on dynamic data |
+| <a name="rule-deser003"></a>DESER003 | high | `Marshal.load` / `YAML.load` on dynamic data (Ruby) — `Marshal.load` on dynamic data of unknown origin is medium |
+| <a name="rule-xss006"></a>XSS006 | high | Python `mark_safe()` / `Markup()` on dynamic values, Jinja `safe` filter on dynamic expressions, `autoescape=False` |
+| <a name="rule-mass001"></a>MASS001 | high | Rails mass assignment — `.new` / `.create` / `.update` / `.assign_attributes` / `.update_attributes` with raw `params` (Strong Parameters `.permit(...)` stays silent) |
+| <a name="rule-perm001"></a>PERM001 | medium | World-writable file permissions — `chmod` with 0777/0666 (ordinary 0644/0755 stay silent) |
+| <a name="rule-bind001"></a>BIND001 | medium | Service bound to `0.0.0.0` (all network interfaces) instead of `127.0.0.1` |
+| <a name="rule-ssh001"></a>SSH001 | high | SSH host-key verification disabled — paramiko `AutoAddPolicy`, Go `InsecureIgnoreHostKey`, `StrictHostKeyChecking=no`, Rails `verify_host_key: false` |
+| <a name="rule-timeout001"></a>TIMEOUT001 | medium | Python `requests` call with no `timeout` (can hang forever) |
+| <a name="rule-exc001"></a>EXC001 | medium | Python exception silently swallowed (`except: pass`) |
+| <a name="rule-assert001"></a>ASSERT001 | medium | Python `assert` used as runtime validation (stripped under `-O`) |
+| <a name="rule-clear001"></a>CLEAR001 | medium | Cleartext FTP/Telnet protocol use |
+| <a name="rule-dock001"></a>DOCK001 | medium | Dockerfile with no `USER` (container runs as root) |
+| <a name="rule-dock002"></a>DOCK002 | medium | Base image unpinned or `:latest` |
+| <a name="rule-dock003"></a>DOCK003 | high | Secret value baked into Dockerfile `ENV`/`ARG` |
+| <a name="rule-dock004"></a>DOCK004 | high | Remote script piped to shell / remote `ADD` in Dockerfile |
+| <a name="rule-dock005"></a>DOCK005 | medium | `sudo` installed in the container image |
+| <a name="rule-xss007"></a>XSS007 | high | Rails `html_safe` / `raw()` bypassing output escaping |
+| <a name="rule-ls001"></a>LS001 | medium | Token or secret stored in `localStorage`/`sessionStorage` |
+| <a name="rule-msg001"></a>MSG001 | medium | `postMessage` with wildcard (`*`) target origin |
+| <a name="rule-pprof001"></a>PPROF001 | medium | Go `net/http/pprof` debug endpoints exposed |
+| <a name="rule-extract001"></a>EXTRACT001 | medium | Archive `extractall` without a path-traversal filter |
 
 Each finding carries: rule id, severity, `file:line`, code snippet, taint
 path (when tracked), *why it matters*, and a *fix suggestion*.
@@ -318,8 +459,13 @@ path (when tracked), *why it matters*, and a *fix suggestion*.
 Loophole performs lightweight intra-file taint analysis:
 
 1. **Sources** — assignments from `req.query` / `req.body` / `req.params`,
-   `request.args` / `request.form`, `$_GET` / `$_POST` / `$_REQUEST` /
-   `$_COOKIE`, `r.URL.Query()`, `os.Args`, and friends mark a variable tainted.
+   `ctx.query` / `ctx.request.body` (Koa), `request.query` / `request.body`
+   (Fastify), `request.args` / `request.form`, `$_GET` / `$_POST` /
+   `$_REQUEST` / `$_COOKIE`, `r.URL.Query()`, `os.Args`, Ruby `params` / `cookies` / `request.body`, and friends mark a
+   variable tainted. Go also covers the frameworks real services use: gin
+   (`c.Query()` / `c.Param()` / `c.PostForm()` / `c.GetHeader()`), chi
+   (`chi.URLParam()`), gorilla/mux (`mux.Vars()`), plus `r.Header.Get()`,
+   `r.Cookie()` and request bodies (`io.ReadAll(r.Body)`).
 2. **Direct sources** — `query($_GET['id'])` (no intermediate variable) is
    caught too.
 3. **Formatted strings** — variables holding interpolated SQL/HTML
@@ -398,6 +544,22 @@ languages where `=` looks odd in comments:
 res.cookie('session', id, opts);  // loophole:ignore COOKIE001
 ```
 
+A suppression comment can also sit on the line immediately **above** the
+finding, eslint `disable-next-line` style — useful on long lines (minified
+code, long SQL strings, generated code you cannot reformat) where there is
+nowhere to put a trailing comment:
+
+```python
+# loophole:ignore EVAL001
+eval(user_input)
+```
+
+The same id-list semantics apply (`skip=`, `ignore`, bare form), and the
+two forms stack: a finding is silenced when either its own line or the
+line above carries a covering comment. An above-line comment reaches only
+the next line — a suppression above a non-finding line never leaks onto
+findings two lines down.
+
 ## Configuration
 
 Drop a `.loophole.json` in the directory you scan (or point `--config`
@@ -464,9 +626,14 @@ legacy.py
 
 Ignored files are skipped during the walk exactly like excluded
 directories, and the count appears as `ignored` in the JSON summary
-(`summary.ignored`) and on the terminal. `--exclude` and the config
-`exclude` keep working and combine with the ignore file. Removing
-`.loopholeignore` restores the skipped findings.
+(`summary.ignored`) and on the terminal. A file passed directly on
+the command line follows the ignore file too — it no longer bypasses
+it — so re-include such a file with `!pattern`. `--exclude` and the
+config `exclude` keep working and combine with the ignore file.
+Removing `.loopholeignore` restores the skipped findings. When a
+scan finds no scannable files because they were all ignored or
+excluded, the warning says so instead of claiming nothing scannable
+was found.
 
 ## Binary and oversized files
 
@@ -526,6 +693,30 @@ python3 loophole.py scan ./src --cache .loophole-cache.json
   mode; a corrupt or unreadable cache file is ignored and the scan
   falls back to a full scan of the affected files.
 
+## Parallel scanning (`--jobs`)
+
+Scanning is single-threaded by default, which dominates CI time on
+multi-thousand-file repos. Spread the work over a process pool:
+
+```bash
+python3 loophole.py scan ./src --jobs 4
+python3 loophole.py scan ./src --jobs 0   # one worker per CPU
+```
+
+- `--jobs 1` (the default) is the current sequential behaviour;
+  `--jobs 0` means one worker per CPU.
+- Results are identical at any job count: the same findings, in the
+  same order, with the same summary counts and the same exit code.
+  Each file's taint analysis is file-local by design, and the pool
+  returns results in file order, so report, baseline and JSON/SARIF
+  assembly — which stay in the main process — see exactly what a
+  sequential scan produces. `--cache` works the same way: cache
+  lookups stay in the main process and only fresh scans go to the
+  pool.
+- If no worker pool can be started (a platform without `fork`, a
+  restricted sandbox), the scan falls back to sequential with a
+  warning on stderr instead of failing.
+
 ## HTML report
 
 ```bash
@@ -548,6 +739,12 @@ results (Jenkins, GitLab CI, Azure DevOps, CircleCI): one
 `classname` set to the rule ID and `name` set to `path:line`, and a
 `<failure>` whose message includes the severity, rule ID and finding
 title. A clean scan emits an empty suite (`tests="0" failures="0"`).
+
+XML 1.0-invalid characters in these attributes and failure details are
+shown as visible backslash escapes, such as `\x01` for a control byte
+or `\ud800` for a lone surrogate. Valid Unicode is retained, and
+ElementTree handles normal XML markup escaping. The original findings
+and other report formats are unchanged.
 
 ## GitLab SAST report
 
@@ -588,7 +785,7 @@ loophole/
 ├── README.md
 └── tests/
     ├── selftest.py        # python3 tests/selftest.py
-    └── fixtures/          # 20 fixtures (10 vulnerable + 10 clean)
+    └── fixtures/          # 35 fixtures (18 vulnerable + 17 clean)
 ```
 
 ## Contributing

@@ -13,9 +13,9 @@ _loophole() {
     local cur prev sub
     local -a flags=(
         -h --help
-        --json --sarif --format --annotations --fix-dry --severity --exclude --max-size --no-color
+        --json --sarif --format --annotations --fix-dry --severity --fail-on --exclude --max-size --no-color
         --config --baseline --write-baseline --html --junit --gitlab --cache
-        --rules --explain
+        --jobs --rules --explain --diff --history
     )
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
@@ -27,6 +27,9 @@ _loophole() {
         case "$flag" in
             --severity)
                 COMPREPLY=( $(compgen -W "critical high medium" -- "$val") )
+                ;;
+            --fail-on)
+                COMPREPLY=( $(compgen -W "critical high medium never" -- "$val") )
                 ;;
             --format)
                 COMPREPLY=( $(compgen -W "text annotations" -- "$val") )
@@ -60,6 +63,10 @@ _loophole() {
             case "$prev" in
                 --severity)
                     COMPREPLY=( $(compgen -W "critical high medium" -- "$cur") )
+                    return 0
+                    ;;
+                --fail-on)
+                    COMPREPLY=( $(compgen -W "critical high medium never" -- "$cur") )
                     return 0
                     ;;
                 --format)

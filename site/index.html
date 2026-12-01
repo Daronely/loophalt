@@ -258,9 +258,9 @@ git clone https://github.com/rootsiemen/loophole
 <span class="c"># scan a project</span>
 python3 loophole.py scan ./your-project
 
-<span class="c"># only criticals and highs, specific folder</span>
+<span class="c"># criticals and highs only, specific folder</span>
 python3 loophole.py scan ./src \
-  --severity critical,high
+  --severity high
 
 <span class="c"># preview fixes as diffs (dry run)</span>
 python3 loophole.py scan . --fix-dry</pre>

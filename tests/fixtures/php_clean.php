@@ -52,3 +52,20 @@ $token = bin2hex(random_int(0, PHP_INT_MAX)); // RAND004-safe: CSPRNG
 <form action="<?php echo htmlspecialchars($_SERVER['PHP_SELF'], ENT_QUOTES, 'UTF-8'); ?>"></form> <!-- XSS004-safe: escaped -->
 $otp = random_int(100000, 999999); // RAND004-safe: CSPRNG
 
+$users = (new MongoDB\Client('mongodb://localhost'))->app->users;
+// NOSQL001-safe: query built from scalar casts only
+$users->findOne(['user' => (string) 'alice']);
+$uid = (int) $_GET['id'];
+$users->find(['_id' => $uid]);
+$users->updateOne(['age' => (int) $_POST['age']], ['$set' => ['seen' => true]]);
+
+
+// --- Issue #263: escapeshellarg() sanitises shell arguments (must stay silent) ---
+$imgCmd = "convert " . escapeshellarg($_GET["file"]) . " out.png";
+shell_exec($imgCmd); // CMD004-safe: argument passed through escapeshellarg()
+shell_exec("convert " . escapeshellarg($_GET["thumb"]) . " thumb.png"); // CMD004-safe: direct
+
+// --- Issue #86: safe counterparts (must stay silent) ---
+parse_str($query, $out); // EVAL003-safe: second argument captures into array
+$row = ['id' => 7, 'name' => 'alice'];
+extract($row); // EVAL003-safe: local array, not request-tainted

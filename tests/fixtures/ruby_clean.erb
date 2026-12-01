@@ -1,0 +1,4 @@
+<%# Fixture: clean ERB — the scanner must report ZERO findings here. %>
+<% name = params[:name] || 'guest' %>
+<%= User.where("name = ?", name) %>
+<%= YAML.safe_load(params[:yaml]) %>

@@ -1,5 +1,5 @@
 name: "Loophole Security Scan"
-description: "Zero-dependency static security scanner for JS, TS, Python, Go and PHP — 62 rules, taint tracking and SARIF upload."
+description: "Zero-dependency static security scanner for JS, TS, Python, Go, PHP, Ruby and Dockerfiles — 90 rules, taint tracking and SARIF upload."
 author: "Muhamad Raza Haider"
 branding:
   icon: "shield"
@@ -14,8 +14,20 @@ inputs:
     description: "Minimum severity to report: critical, high or medium"
     required: false
     default: "medium"
+  fail-on:
+    description: "Lowest severity that fails the scan: critical, high, medium or never (report-only)"
+    required: false
+    default: "high"
   exclude:
     description: "Comma-separated directory names to skip (e.g. node_modules,vendor)"
+    required: false
+    default: ""
+  config:
+    description: "Config file (default: .loophole.json in the scanned root, if present)"
+    required: false
+    default: ""
+  baseline:
+    description: "Baseline file: findings recorded in it are hidden, so a scan passes on known findings but still fails on new ones (see --write-baseline)"
     required: false
     default: ""
   upload-sarif:
@@ -23,7 +35,7 @@ inputs:
     required: false
     default: "true"
   fail-on-findings:
-    description: "Fail the workflow step when critical or high severity findings are present"
+    description: "Fail the workflow step when findings at or above the fail-on threshold are present"
     required: false
     default: "true"
   python-version:
@@ -36,7 +48,7 @@ outputs:
     description: "Path of the generated SARIF report"
     value: ${{ steps.scan.outputs.sarif_file }}
   exit-code:
-    description: "Scanner exit code: 0 = no critical/high findings, 1 = findings present"
+    description: "Scanner exit code: 0 = no findings at the fail-on threshold, 1 = findings present"
     value: ${{ steps.scan.outputs.exit_code }}
 
 runs:
@@ -53,12 +65,21 @@ runs:
       env:
         SCAN_PATH: ${{ inputs.path }}
         SCAN_SEVERITY: ${{ inputs.severity }}
+        SCAN_FAIL_ON: ${{ inputs.fail-on }}
         SCAN_EXCLUDE: ${{ inputs.exclude }}
+        SCAN_CONFIG: ${{ inputs.config }}
+        SCAN_BASELINE: ${{ inputs.baseline }}
       run: |
         SARIF_FILE="loophole-results.sarif"
-        args=(scan "$SCAN_PATH" --sarif "$SARIF_FILE" --severity "$SCAN_SEVERITY" --no-color)
+        args=(scan "$SCAN_PATH" --sarif "$SARIF_FILE" --severity "$SCAN_SEVERITY" --fail-on "$SCAN_FAIL_ON" --no-color)
         if [ -n "$SCAN_EXCLUDE" ]; then
           args+=(--exclude "$SCAN_EXCLUDE")
+        fi
+        if [ -n "$SCAN_CONFIG" ]; then
+          args+=(--config "$SCAN_CONFIG")
+        fi
+        if [ -n "$SCAN_BASELINE" ]; then
+          args+=(--baseline "$SCAN_BASELINE")
         fi
         set +e
         python3 "${{ github.action_path }}/loophole.py" "${args[@]}"
@@ -79,5 +100,5 @@ runs:
       if: ${{ inputs.fail-on-findings == 'true' && steps.scan.outputs.exit_code != '0' }}
       shell: bash
       run: |
-        echo "::error::Loophole found critical or high severity security issues. See the Security tab (code scanning) for details."
+        echo "::error::Loophole found security issues at or above the fail-on threshold. See the Security tab (code scanning) for details."
         exit 1

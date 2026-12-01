@@ -112,6 +112,7 @@ const tlsOpts = { minVersion: 'TLSv1.1' }; // TLS002
 
 const crypto2 = require('crypto');
 const ecbCipher = crypto2.createCipheriv('aes-256-ecb', key, null); // CRY005
+const ivCipher = crypto2.createCipheriv('aes-256-cbc', key, '0123456789abcdef'); // CRY004
 
 function hashPassword(password) {
   return crypto2.createHash('md5').update(password).digest('hex'); // CRY001 password hash
@@ -133,4 +134,62 @@ app.get('/find', (req, res) => {
   const re2 = new RegExp('^' + req.query.q + '$'); // REDOS002 (concatenated)
   const re3 = new RegExp(`^${req.query.q}$`); // REDOS002 (interpolated)
   res.send(String(re.test('x') || re2.test('y') || re3.test('z')));
+});
+
+// --- Issue #97: DBG001 debug mode enabled ---
+const appConfig = { debug: true }; // DBG001
+
+// --- Issue #102: Koa (ctx.*) and Fastify / full-name `request` sources ---
+const Koa = require('koa');
+const koaApp = new Koa();
+
+koaApp.use(async (ctx) => {
+  const target = ctx.query.url;
+  const res = await fetch(target); // SSRF001 (tainted via ctx.query)
+  ctx.body = await res.text();
+});
+
+koaApp.use(async (ctx) => {
+  // destructuring from a Koa source
+  const { id } = ctx.query;
+  db.query("SELECT * FROM items WHERE id = '" + id + "'", (err, rows) => { // SQLI001
+    ctx.body = rows;
+  });
+});
+
+koaApp.use(async (ctx) => {
+  const name = ctx.params.name;
+  document.getElementById('who').innerHTML = name; // XSS001 (tainted via ctx.params)
+});
+
+koaApp.use(async (ctx) => {
+  const payload = ctx.request.body;
+  db.query("INSERT INTO notes (text) VALUES ('" + payload.text + "')", () => {}); // SQLI001
+});
+
+koaApp.use(async (ctx) => {
+  // header accessor: ctx.get(...) is a Koa input source too
+  const headerUrl = ctx.get("x-target");
+  const res = await fetch(headerUrl); // SSRF001 (tainted via ctx.get)
+  ctx.body = await res.text();
+});
+
+const fastify = require('fastify')();
+
+fastify.get('/lookup', async (request, reply) => {
+  const term = request.query.term;
+  db.query("SELECT * FROM docs WHERE title = '" + term + "'", (err, rows) => { // SQLI001
+    reply.send(rows);
+  });
+});
+
+fastify.get('/profile', async (request, reply) => {
+  // destructuring from a full-name request object
+  const { name } = request.query;
+  document.getElementById('profile').innerHTML = name; // XSS001 (tainted)
+});
+
+fastify.post('/save', async (request, reply) => {
+  const body = request.body;
+  exec(body.command, (err, out) => reply.send(out)); // CMD001 (tainted via request.body)
 });
