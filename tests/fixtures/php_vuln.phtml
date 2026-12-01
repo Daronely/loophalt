@@ -110,3 +110,10 @@ extract($input); // EVAL003 (tainted var)
 parse_str($_SERVER['QUERY_STRING']); // EVAL003 (one-arg, query string)
 $qs = $_SERVER['QUERY_STRING']; // tainted query string
 parse_str($qs); // EVAL003 (tainted var)
+
+// --- Issue #161: XPath injection (XPATH001) ---
+$xml = new DOMDocument();
+$xml->load('accounts.xml');
+$xp = new DOMXPath($xml);
+$login = $_GET['login']; // tainted
+$rows = $xp->query("//account[login='$login']/id"); // XPATH001 (interpolation) NOSONAR

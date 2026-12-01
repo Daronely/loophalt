@@ -16,7 +16,7 @@ This project is tested with BrowserStack.
 **Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
 crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
-and Dockerfiles, plus Terraform and Kubernetes manifests**. 99 rules, taint tracking, SARIF output — one Python file,
+and Dockerfiles, plus Terraform and Kubernetes manifests**. 100 rules, taint tracking, SARIF output — one Python file,
 no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
@@ -353,7 +353,7 @@ Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (99)
+## Rules (100)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -425,6 +425,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cry005"></a>CRY005 | medium | ECB mode or zero/static IV |
 | <a name="rule-log001"></a>LOG001 | medium | Sensitive data (passwords/tokens) written to logs |
 | <a name="rule-ldap001"></a>LDAP001 | high | LDAP injection via unescaped input |
+| <a name="rule-xpath001"></a>XPATH001 | high | XPath injection — user input concatenated into an XPath expression (Python lxml, JS `document.evaluate`, PHP `DOMXPath::query`) |
 | <a name="rule-hdr001"></a>HDR001 | medium | Missing security headers (Express/Flask/Go net/http, app-level heuristic) |
 | <a name="rule-ssti001"></a>SSTI001 | high | Server-side template injection — input used AS the template (EJS/Pug/Jinja2/Go templates/Twig) |
 | <a name="rule-cookie001"></a>COOKIE001 | medium | Cookie set without HttpOnly, or HttpOnly/Secure explicitly disabled |

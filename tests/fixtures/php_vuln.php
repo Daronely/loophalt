@@ -117,3 +117,10 @@ $conn->query($sql); // SQLI004 concat via variable
 
 $q = $_GET["q"]; // tainted
 echo $q; // XSS004 tainted variable
+
+// --- Issue #161: XPath injection (XPATH001) ---
+$doc = new DOMDocument();
+$doc->load('users.xml');
+$xpath = new DOMXPath($doc);
+$user = $_GET['user']; // tainted
+$result = $xpath->query("//user[username='" . $user . "']/email"); // XPATH001 (concat) NOSONAR

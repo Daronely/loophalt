@@ -146,3 +146,6 @@ fetch("/api/ping").catch(reportError); // safe: handled by a function
 // same-named constant query in another function (SQLI001 stays silent).
 function constantQuery() { const sql = "SELECT 1"; db.query(sql); }
 function logLabel(id) { const sql = "label: " + id; console.log(sql); }
+
+// --- Issue #161: XPath injection safe form (XPATH001-safe) ---
+document.evaluate("//user[username='alice']/email", document, null, XPathResult.ANY_TYPE, null);

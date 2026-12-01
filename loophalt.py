@@ -2278,26 +2278,38 @@ def _sqli_go(ctx):
 
 
 def _sqli_php(ctx):
+    # DOMXPath::query() is XPath, not SQL — rule_XPATH001 owns it, so a
+    # ->query() on a DOMXPath variable must not fire SQLI004 (issue #161).
+    # The exclusion is scoped to that sink call only: a database sink on
+    # the same line (mysqli_query, a non-DOMXPath ->query()) still counts.
+    domxpath = _php_domxpath_vars(ctx.lines)
     out = []
     for i, line in enumerate(ctx.lines, 1):
-        args = call_args(line, r"(mysql_query|mysqli_query|->query)")
-        if args is None:
-            continue
-        # mysqli_query($conn, $sql): the query may be the 2nd arg
-        taint_var, taint_src = ctx.flow(args, i)
-        formatted_hit = any(word_in(args, v) for v in ctx.formatted_at(i))
-        if (re.search(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""", args)  # loophalt: skip=REDOS002
-                or formatted_hit):
-            out.append(ctx.hit("SQLI004", "high",
-                               "SQL injection via string concat (PHP)", i,
-                               SQLI_WHY, SQLI_FIX,
-                               taint=_taint_note(taint_var, taint_src,
-                                                 "query")))
-        elif taint_var and "?" not in args:
-            out.append(ctx.hit(
-                "SQLI004", "high", "Tainted input into SQL query (PHP)", i,
-                SQLI_WHY, SQLI_FIX,
-                taint=_taint_note(taint_var, taint_src, "query")))
+        sink_args = []
+        for m in re.finditer(r"(mysql_query|mysqli_query)\s*\(", line):
+            args = call_args(line[m.start():],
+                             r"(mysql_query|mysqli_query)")
+            if args is not None:
+                sink_args.append(args)
+        sink_args += _php_query_sink_args(line, domxpath, False)
+        for args in sink_args:
+            # mysqli_query($conn, $sql): the query may be the 2nd arg
+            taint_var, taint_src = ctx.flow(args, i)
+            formatted_hit = any(word_in(args, v) for v in ctx.formatted_at(i))
+            if (re.search(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""", args)  # loophalt: skip=REDOS002
+                    or formatted_hit):
+                out.append(ctx.hit("SQLI004", "high",
+                                   "SQL injection via string concat (PHP)", i,
+                                   SQLI_WHY, SQLI_FIX,
+                                   taint=_taint_note(taint_var, taint_src,
+                                                     "query")))
+                break
+            if taint_var and "?" not in args:
+                out.append(ctx.hit(
+                    "SQLI004", "high", "Tainted input into SQL query (PHP)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, "query")))
+                break
     return out
 
 
@@ -5377,6 +5389,123 @@ def rule_LDAP001(ctx):
 
 
 # ---------------------------------------------------------------------------
+# XPATH — XPath injection
+# ---------------------------------------------------------------------------
+
+# A Python .xpath( call only counts when the file imports lxml — other
+# libraries (e.g. a test helper) can have an xpath method too.
+_LXML_IMPORT_RE = re.compile(
+    r"^\s*(from\s+lxml\b|import\s+lxml\b)")
+
+
+def _php_domxpath_vars(lines):
+    """Variables assigned `new DOMXPath(...)`.
+
+    Their ->query() is XPath, not SQL — _sqli_php must not claim it,
+    and rule_XPATH001 owns it.
+    """
+    out = set()
+    for line in lines:
+        m = re.search(r"(\$\w+)\s*=\s*new\s+\\?DOMXPath\s*\(", line)
+        if m:
+            out.add(m.group(1))
+    return out
+
+
+def _php_query_sink_args(line, domxpath, domxpath_only):
+    """Argument texts of the ->query( calls on a line, split by receiver.
+
+    domxpath_only=True keeps DOMXPath receivers (XPATH001's sinks);
+    False keeps every other receiver (SQLI004's sinks). Filtering per
+    sink call — never per line — keeps a database query that shares a
+    line with a DOMXPath query visible to SQLI004, and vice versa.
+    """
+    out = []
+    for m in re.finditer(r"(\$\w+)\s*->\s*query\s*\(", line):
+        if (m.group(1) in domxpath) is not domxpath_only:
+            continue
+        args = call_args(line[m.start():], r"->\s*query")
+        if args is not None:
+            out.append(args)
+    return out
+
+
+# `$var . "..."` / `"..." . $var` — PHP string concatenation of a variable
+# into an expression. The static pattern trips REDOS002's concatenation
+# heuristic (the `\w+` before the closing quotes), hence the suppression —
+# same as _sqli_php's identical pattern.
+_PHP_CONCAT_RE = re.compile(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""")  # loophalt: skip=REDOS002
+
+
+def rule_XPATH001(ctx):
+    """XPath expression built from user input (fixes #161)."""
+    out = []
+    if ctx.lang == "py":
+        if not any(_LXML_IMPORT_RE.search(l) for l in ctx.lines):
+            return out
+        sink_pat = r"\.xpath"
+    elif ctx.lang == "js":
+        sink_pat = r"document\.evaluate"
+    elif ctx.lang == "php":
+        domxpath = _php_domxpath_vars(ctx.lines)
+        if not domxpath:
+            return out
+        sink_pat = None
+    else:
+        return out
+    for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "php":
+            # Per-sink, like _sqli_php: a database ->query() earlier on
+            # the line must not hide a DOMXPath ->query() after it.
+            sink_args = _php_query_sink_args(line, domxpath, True)
+            sink = "query"
+        else:
+            args = call_args(line, sink_pat)
+            sink_args = [args] if args is not None else []
+            sink = "xpath" if ctx.lang == "py" else "evaluate"
+        for args in sink_args:
+            first = _first_arg(args).strip()
+            # PHP double-quoted strings interpolate $vars, so a
+            # "...$user..." literal is dynamic even though the literal
+            # checks say otherwise.
+            php_interp = (ctx.lang == "php" and first.startswith('"')
+                          and re.search(r"\$[A-Za-z_{]", first) is not None)
+            # is_string_literal alone is fooled by concatenation ('"a" + x'
+            # starts and ends with a quote) and is_single_string_literal
+            # alone is fooled by JS template interpolation, so both must
+            # agree.
+            if (not php_interp and is_string_literal(first)
+                    and is_single_string_literal(first)):
+                continue  # static expression; also the lxml $var binding
+            taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (taint_var or taint_src or php_interp
+                       or re.match(r"""f['"]""", first) is not None
+                       or re.search(r"""['"`]\s*%\s*(\(|\w)""", first)
+                       is not None
+                       or ".format(" in first
+                       or re.search(r"""['"`]\s*\+\s*|\+\s*['"`]""", first)
+                       is not None
+                       or _PHP_CONCAT_RE.search(first) is not None
+                       or "${" in first
+                       or first in ctx.formatted_at(i))
+            if dynamic:
+                out.append(ctx.hit(
+                    "XPATH001", "high",
+                    "XPath injection via user input", i,
+                    "Building an XPath expression from raw input lets "
+                    "attackers break out of a string literal (' or "
+                    "'1'='1) and read arbitrary nodes — the same "
+                    "injection shape as SQLi, against an XML document.",
+                    "Bind variables instead of interpolating input (lxml "
+                    "xpath() with $variables, or a parameterised query) "
+                    "and validate values against an allowlist; never "
+                    "concat raw input into the expression.",
+                    taint=_taint_note(taint_var, taint_src, sink)))
+                break
+    return out
+
+
+# ---------------------------------------------------------------------------
 # HDR — missing security headers (app-level heuristic)
 # ---------------------------------------------------------------------------
 
@@ -7029,7 +7158,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 99 rules
+# Rule registry — 100 rules
 
 # ---------------------------------------------------------------------------
 
@@ -7134,6 +7263,7 @@ RULES = [
     ("KUB002", ("yaml",), rule_KUB002),
     ("KUB003", ("yaml",), rule_KUB003),
     ("KUB004", ("yaml",), rule_KUB004),
+    ("XPATH001", ("js", "py", "php"), rule_XPATH001),
 
 ]
 
@@ -7229,6 +7359,7 @@ RULE_CWE = {
     "REDOS002": "CWE-1333",
     "LOG001": "CWE-532",
     "LDAP001": "CWE-90",
+    "XPATH001": "CWE-643",
     "HDR001": "CWE-693",
     "COOKIE001": "CWE-614",
     "CRLF001": "CWE-113",
@@ -7293,6 +7424,8 @@ _CWE_NAMES = {
     "CWE-611": "Improper Restriction of XML External Entity Reference",
     "CWE-614": "Sensitive Cookie in HTTPS Session Without 'Secure' "
                "Attribute",
+    "CWE-643": "Improper Neutralization of Data within XPath Expressions "
+               "('XPath Injection')",
     "CWE-693": "Protection Mechanism Failure",
     "CWE-798": "Use of Hard-coded Credentials",
     "CWE-862": "Missing Authorization",
@@ -7575,7 +7708,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 99 rules, fired or not) stays fast. Returns {} when the file
+    all 100 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

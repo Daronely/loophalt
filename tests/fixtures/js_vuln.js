@@ -219,3 +219,9 @@ app.get('/item', (req, res) => {
     res.json(rows);
   });
 });
+
+// --- Issue #161: XPath injection (XPATH001) ---
+app.get('/xpath', (req, res) => {
+  const user = req.query.user;
+  document.evaluate("//u[n='" + user + "']", document, null, XPathResult.ANY_TYPE, null); // NOSONAR
+});

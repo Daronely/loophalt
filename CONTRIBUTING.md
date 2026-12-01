@@ -62,6 +62,7 @@ Rule IDs are grouped by family:
 | `SSTI`  | server-side template injection                  |
 | `TLS`   | TLS verification flaws                          |
 | `UPL`   | insecure file upload                            |
+| `XPATH` | XPath injection                               |
 | `XSS`   | cross-site scripting                            |
 | `XXE`   | XML external entities                           |
 | `ZIP`   | unsafe archive extraction (Zip Slip)            |

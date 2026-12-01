@@ -117,6 +117,12 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   carry a stable fingerprint (rule + file + line text) so GitHub code
   scanning can track them across runs, and taint findings emit a
   codeFlow describing the flow.
+- **XPATH001 (Python, JS, PHP)** — flags XPath injection (fixes #161):
+  user input concatenated into an XPath expression — `tree.xpath()` on
+  lxml (gated on an `lxml` import), `document.evaluate()`, and
+  `DOMXPath::query()` (gated on a `new DOMXPath` receiver). Literal
+  expressions and lxml `$variable` bindings stay clean. `DOMXPath::query`
+  no longer misfires as SQLI004, which now only covers real SQL sinks.
 
 ### Added (earlier)
 
