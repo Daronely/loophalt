@@ -86,3 +86,7 @@ ftp = Net::FTP.new('ftp.example.com') # CLEAR001
 ftp.getbinaryfile('report.csv', '/tmp/report.csv')
 require 'net/telnet'
 tn = Net::Telnet.new('Host' => 'example.com', 'Port' => 23) # CLEAR001
+
+# TLS verification disabled on Net::HTTP and SSLContext clients.
+http.verify_mode = OpenSSL::SSL::VERIFY_NONE # TLS001
+OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_NONE } # TLS001

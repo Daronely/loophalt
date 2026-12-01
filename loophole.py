@@ -3627,13 +3627,29 @@ def rule_TLS001(ctx):
         "js": [r"rejectUnauthorized\s*:\s*false"],
         "py": [r"\bverify\s*=\s*False\b"],
         "php": [r"CURLOPT_SSL_VERIFYPEER\s*,\s*false"],
+        "rb": [r"\bverify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE\b"],
     }
+    why = ("Disabling certificate verification opens every HTTPS call to "
+           "man-in-the-middle interception and credential theft.")
+    fix = ("Keep verification enabled; pin or properly provision CA certs "
+           "instead of disabling the check.")
+    if ctx.lang == "rb":
+        findings = []
+        source = _rb_hash_code(ctx.lines)
+        spans = _rb_string_spans(source)
+        offset = 0
+        for i, line in enumerate(source.split("\n"), 1):
+            for match in re.finditer(pats["rb"][0], line):
+                if any(start <= offset + match.start() < end
+                       for start, end, _interp in spans):
+                    continue
+                findings.append(ctx.hit(
+                    "TLS001", "high", "TLS verification disabled", i, why, fix))
+                break
+            offset += len(line) + 1
+        return findings
     return regex_rule(
-        ctx, "TLS001", "high", "TLS verification disabled", pats,
-        "Disabling certificate verification opens every HTTPS call to "
-        "man-in-the-middle interception and credential theft.",
-        "Keep verification enabled; pin or properly provision CA certs "
-        "instead of disabling the check.")
+        ctx, "TLS001", "high", "TLS verification disabled", pats, why, fix)
 
 
 # ---------------------------------------------------------------------------
@@ -6120,7 +6136,7 @@ RULES = [
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php"), rule_JWT001),
-    ("TLS001", ("js", "py", "php"), rule_TLS001),
+    ("TLS001", ("js", "py", "php", "rb"), rule_TLS001),
     ("DBG001", ("js", "py", "php"), rule_DBG001),
     ("ERR001", ("js", "py", "go", "php"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),

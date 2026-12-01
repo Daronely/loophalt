@@ -73,3 +73,9 @@ end
 require 'net/ssh'
 ssh = Net::SSH.start('example.com', 'deploy')
 ssh.close
+
+# Preserve certificate verification on Net::HTTP and SSLContext clients.
+http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_PEER }
+# http.verify_mode = OpenSSL::SSL::VERIFY_NONE is an insecure example.
+example = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'
