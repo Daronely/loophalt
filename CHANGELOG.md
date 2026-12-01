@@ -6,6 +6,18 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **MCP server (`loophole_mcp.py`)** — a zero-dependency stdio MCP
+  server exposing `scan` (full / `--diff` / `--history`),
+  `explain_rule` and `list_rules` tools to MCP clients such as
+  Claude Code and Cursor.
+- **PyPI package renamed to `loophole-scanner`** — the name `loophole`
+  on PyPI belongs to an unrelated project; the installed command
+  stays `loophole`.
+- **Agent skill (`skills/loophole-security-scan/`)** — an installable
+  SKILL.md package that teaches AI coding agents the Loophole
+  workflow (full / `--diff` / `--history` scans, JSON triage with
+  taint traces, fix-and-rescan verification), with a generated
+  command + rule reference.
 - **DISP001 (Ruby)** — flags dynamic dispatch on user-controlled input
   (fixes #215): `send` / `public_send` / `__send__` with a tainted
   method name (direct `params`, a tainted variable, concatenation or
@@ -178,6 +190,14 @@ All notable changes to Loophole are documented here.
 - **EVAL002 (JavaScript)** — also flags string or dynamically
   constructed callback code passed to `setTimeout` or `setInterval`;
   ordinary function callbacks are not flagged (fixes #87, PR #117).
+- **JWT002 (Go) (fixes #167)** — the rule now covers Go
+  (`github.com/golang-jwt/jwt`): `jwt.WithValidMethods` whose list
+  contains `"none"` and `jwt.WithoutClaimsValidation()` are flagged
+  **high**; `WithValidMethods([]string{"HS256"})` and plain
+  `jwt.ParseWithClaims` with a real key function stay silent.
+  `jwt.ParseUnverified` stays out of scope (see #75). Vulnerable and
+  safe Go fixtures added and asserted in selftest; `scan --rules`
+  lists JWT002 with `go`.
 
 - **XSS005 (Go)** — `text/template` executed into an
   `http.ResponseWriter` is now flagged (fixes #90): unlike
