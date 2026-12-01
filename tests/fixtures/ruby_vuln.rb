@@ -81,6 +81,21 @@ redirect_to back, notice: "Welcome back" # REDIR001 (tainted var)
 redirect_to "/users/#{params[:id]}" # REDIR001 (interpolation)
 redirect_to root_path # safe: fixed route helper
 
+file_name = params[:file] # tainted
+file_data = File.read(file_name) # PATH001 (tainted var)
+file_content = File.open(params[:path], 'r').read # PATH001 (direct source)
+IO.read(params[:doc]) # PATH001
+send_file params[:download] # PATH001 (command-style)
+File.write(params[:out], "hello") # PATH001
+File.foreach(params[:list]) { |l| puts l } # PATH001
+File.read("uploads/#{params[:name]}") # PATH001 (interpolation)
+File.read("uploads/" + file_name) # PATH001 (concat)
+File.read( # PATH001 (multi-line call)
+  params[:path]
+)
+File.read("fixed/path.txt") # safe: fixed literal path
+File.write("fixed/out.txt", params[:data]) # safe: tainted content, fixed path
+
 require 'net/ftp'
 ftp = Net::FTP.new('ftp.example.com') # CLEAR001
 ftp.getbinaryfile('report.csv', '/tmp/report.csv')
@@ -104,3 +119,37 @@ ctx.ssl_version = :TLSv1_1 # TLS002
 ctx.ssl_version = :SSLv3 # TLS002
 ctx.ssl_version = :SSLv23 # TLS002
 ctx.ssl_version = "TLSv1" # TLS002 (string form)
+# Exception details rendered to the client (ERR001).
+begin
+  @user.save!
+rescue => e
+  render json: { error: e.message }, status: 500 # ERR001
+  render plain: e.full_message # ERR001
+  render json: { error: e.backtrace.first } # ERR001
+  render json: { error: $!.message } # ERR001
+  render json: { error: $!.full_message } # ERR001
+  render plain: e.to_s # ERR001
+  render body: e.message # ERR001
+  render(json: e.message) # ERR001
+  halt(500, e.message) # ERR001 (Sinatra)
+  render json: { error: "failed: #{e.message}" } # ERR001
+  render json: { # ERR001
+    error: e.message
+  }, status: 500
+  halt 500, e.message # ERR001 (Sinatra)
+end
+begin
+  @user.save!
+rescue => error
+  render json: { error: error.message }, status: 500 # ERR001
+end
+require 'net/ldap'
+ldap = Net::LDAP.new(host: 'ldap.example.com') # LDAP001 (gate)
+ldap.search(base: 'dc=example,dc=com', filter: "(uid=#{params[:user]})") # LDAP001 (interpolation)
+ldap.search(filter: "(|(uid=#{params[:u]})(mail=#{params[:m]}))") # LDAP001 (interpolation)
+ldap.search(filter: "(uid=" + params[:user] + ")") # LDAP001 (concatenation)
+filter_str = "(uid=#{params[:user]})" # tainted
+ldap.search(filter: filter_str) # LDAP001 (tainted var)
+ldap.search(filter: params[:filter]) # LDAP001 (direct source)
+ldap.search(base: 'dc=example,dc=com', filter: '(uid=alice)') # safe: static filter
+ldap.search(filter: Net::LDAP::Filter.eq('cn', params[:name])) # safe: library escaping

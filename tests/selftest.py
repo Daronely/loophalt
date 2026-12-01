@@ -259,7 +259,8 @@ EXPECTED = {
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
-                   "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001"},
+                   "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
+                   "DBG001", "PPROF001"},
     "go_bare_listen.go": {"HDR001", "SEC002"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -277,7 +278,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "TLS002"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -342,6 +343,15 @@ class TestFixtures(unittest.TestCase):
                             self.assertNotIn(
                                 n, redir_hits,
                                 f"{name}:{n} fixed redirect must stay silent")
+                    # Each ERR001-marked line must fire on its own line.
+                    err001_hits = {f["line"] for f in findings
+                                   if f["rule_id"] == "ERR001"}
+                    for n, text in enumerate(lines, 1):
+                        if "# ERR001" in text:
+                            self.assertIn(
+                                n, err001_hits,
+                                f"{name}:{n} marked ERR001 but did not fire: "
+                                f"{text.strip()}")
 
     def test_clean_fixtures(self):
         for name in CLEAN:
@@ -367,6 +377,67 @@ class TestFixtures(unittest.TestCase):
                         f"JWT002 missing from fixture lines {sorted(expected_lines - jwt_lines)}")
         self.assertGreaterEqual(len(jwt_lines), 5,
                                 "Ruby JWT checks should catch each risky form")
+
+    def test_ruby_path001_each_vulnerable_call(self):
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# PATH001" in line
+        }
+        self.assertTrue(expected_lines.issubset(path_lines),
+                        f"PATH001 missing from fixture lines {sorted(expected_lines - path_lines)}")
+        self.assertGreaterEqual(len(path_lines), 9,
+                                "Ruby PATH001 checks should catch each risky form")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "PATH001"}, {"high"})
+
+    def test_ruby_path001(self):
+        """PATH001 (issue #206): Ruby file sinks fire on a tainted path
+        (variable, direct source, interpolation, concat, command-style
+        and multi-line calls) and stay silent on fixed literals, an
+        untainted variable, tainted file *contents* with a fixed path,
+        single-quoted interpolation, comments, sinks named inside a
+        string, '..' (PATH002's territory) and lookalike methods."""
+        code = (
+            "name = params[:file]\n"                            # 1
+            "File.read(name)\n"                                 # 2 PATH001 high
+            "File.open(params[:path], 'r').read\n"              # 3 PATH001 high
+            "IO.read(params[:doc])\n"                           # 4 PATH001 high
+            "send_file params[:download]\n"                     # 5 PATH001 high
+            "File.write(params[:out], \"hello\")\n"              # 6 PATH001 high
+            "File.foreach(params[:list]) { |l| puts l }\n"      # 7 PATH001 high
+            "File.read(\"uploads/#{params[:name]}\")\n"          # 8 PATH001 high
+            "File.read(\"uploads/\" + name)\n"                   # 9 PATH001 high
+            "File.read(\n"                                      # 10 PATH001 high
+            "  params[:path]\n"                                 # 11
+            ")\n"                                               # 12
+            "send_file(params[:dl], type: \"text/plain\")\n"     # 13 PATH001 high
+            "File.read name\n"                                  # 14 PATH001 high
+            "File.read(\"fixed/path.txt\")\n"                     # 15 silent (literal)
+            "path = \"static\"\n"                                # 16
+            "File.read(path)\n"                                  # 17 silent (untainted)
+            "File.write(\"fixed.txt\", params[:data])\n"          # 18 silent (fixed path)
+            "File.read('uploads/#{name}')\n"                    # 19 silent (single quotes)
+            "File.read(\"a\" + \"b\")\n"                          # 20 silent (literals)
+            "# File.read(params[:x])\n"                         # 21 silent (comment)
+            "example = \"File.read(params[:x])\"\n"              # 22 silent (in string)
+            "File.read(\"../\" + name)\n"                        # 23 silent (PATH002)
+            "File.readable?(params[:x])\n"                      # 24 silent (predicate)
+            "File.readlines(params[:x])\n"                      # 25 silent (not a sink)
+        )
+        findings = self._scan_source(code, ".rb")
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        self.assertEqual(path_lines, {2, 3, 4, 5, 6, 7, 8, 9, 10, 13, 14},
+                         "only tainted-path file sinks fire")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "PATH001"}, {"high"})
+        self.assertEqual({f["line"] for f in findings}, path_lines,
+                         "the snippet must produce no other findings")
 
     def test_ruby_jwt002_interpolation_and_command_calls(self):
         code = (
@@ -887,6 +958,131 @@ class TestFixtures(unittest.TestCase):
                           f"--fix-dry missing suggestion for {name}:\n"
                           + proc.stdout)
 
+    def test_fix_dry_issue_145(self):
+        """#145: --fix-dry suggestions for RAND004, TLS003, COOKIE001
+        and JWT002 — each case asserts the exact suggested line."""
+        cases = {
+            "a.php": ("$token = mt_rand(0, 999999);\n",
+                      "$token = random_int(0, 999999);"),
+            "b.php": ("$otp = rand(100000, 999999);\n",
+                      "$otp = random_int(100000, 999999);"),
+            "c.py": ("ctx.verify_mode = ssl.CERT_NONE\n",
+                     "ctx.verify_mode = ssl.CERT_REQUIRED"),
+            "d.py": ("ctx.check_hostname = False\n",
+                     "ctx.check_hostname = True"),
+            "e.py": ("ctx = ssl._create_unverified_context()\n",
+                     "ctx = ssl.create_default_context()"),
+            "f.js": ("const opts = { strictSSL: false };\n",
+                     "const opts = { strictSSL: true };"),
+            "g.js": ("process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
+                     "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';"),
+            "h.php": ("curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);\n",
+                      "curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);"),
+            "i.php": ("$opts = ['verify' => false];\n",
+                      "$opts = ['verify' => true];"),
+            "j.py": ("SESSION_COOKIE_HTTPONLY = False\n",
+                     "SESSION_COOKIE_HTTPONLY = True"),
+            "k.php": ("setcookie('session', $sid, ['httponly' => false]);\n",
+                      "setcookie('session', $sid, ['httponly' => true]);"),
+            "l.php": ("setcookie('session', $sid, ['httponly' => true, "
+                      "'secure' => false]);\n",
+                      "setcookie('session', $sid, ['httponly' => true, "
+                      "'secure' => true]);"),
+            "m.py": ('resp.set_cookie("session", "abc123")\n',
+                     'resp.set_cookie("session", "abc123", httponly=True)'),
+            "r.py": ('resp.set_cookie("session", "abc123", httponly=True, '
+                     'secure=False)\n',
+                     'resp.set_cookie("session", "abc123", httponly=True, '
+                     'secure=True)'),
+            "n.py": ('payload = jwt.decode(tok, "secret", '
+                     'algorithms=["none"])\n',
+                     'payload = jwt.decode(tok, os.environ["JWT_SECRET"], '
+                     'algorithms=["HS256"])'),
+            "o.js": ("const t = jwt.verify(token, 'secret', "
+                     "{ algorithms: ['HS256'] });\n",
+                     "const t = jwt.verify(token, process.env.JWT_SECRET, "
+                     "{ algorithms: ['HS256'] });"),
+            "p.php": ("$t = JWT::encode($payload, 'secret', 'HS256');\n",
+                      "$t = JWT::encode($payload, getenv('JWT_SECRET'), "
+                      "'HS256');"),
+            "q.py": ('data = jwt.decode(tok, key, '
+                     'options={"verify_signature": False})\n',
+                     'data = jwt.decode(tok, key, '
+                     'options={"verify_signature": True})'),
+        }
+        for name, (src, expected) in cases.items():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target = os.path.join(tmpdir, name)
+                with open(target, "w") as fh:
+                    fh.write(src)
+                proc = subprocess.run(
+                    [sys.executable, SCANNER, "scan", target,
+                     "--fix-dry", "--no-color"],
+                    capture_output=True, text=True, cwd=ROOT)
+            self.assertIn(expected, proc.stdout,
+                          f"--fix-dry missing suggestion for {name}:\n"
+                          + proc.stdout)
+
+    def test_fix_dry_issue_145_no_arg_rand(self):
+        # random_int() with no arguments is a fatal error, so a bare
+        # rand() for a token must get no suggestion at all. (The
+        # finding's own "fix:" text mentions random_int, so assert on
+        # the dry-run summary line instead of the word itself.)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "a.php")
+            with open(target, "w") as fh:
+                fh.write("$token = rand();\n")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--fix-dry", "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+        self.assertIn("No safe mechanical fixes suggested",
+                      proc.stdout,
+                      "--fix-dry suggested a fix for bare rand():\n"
+                      + proc.stdout)
+
+    def test_fix_dry_issue_145_fixtures(self):
+        """#145: the same four rules produce correct diffs on the
+        shipped vulnerable fixtures."""
+        cases = {
+            "v2_vuln.php": [
+                "$otp = random_int(100000, 999999);",
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);",
+                "setcookie('session', $sid, ['httponly' => true]);",
+                "setcookie('session', $sid, ['httponly' => true, "
+                "'secure' => true]);",
+            ],
+            "v2_vuln.py": [
+                "ctx.verify_mode = ssl.CERT_REQUIRED",
+                "ctx.check_hostname = True",
+                'resp.set_cookie("session", "abc123", httponly=True)',
+                'resp.set_cookie("session", "abc123", httponly=True, '
+                'secure=True)',
+            ],
+            "v2_vuln.js": [
+                "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';",
+            ],
+            "php_vuln.php": [
+                "$token = random_int(0, 999999);",
+                "$weakToken = JWT::encode($payload, "
+                "getenv('JWT_SECRET'), 'HS256');",
+            ],
+            "py_vuln.py": [
+                'payload = jwt.decode(tok, os.environ["JWT_SECRET"], '
+                'algorithms=["HS256"])',
+            ],
+        }
+        for name, expected_lines in cases.items():
+            target = os.path.join(FIX, name)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--fix-dry", "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            for expected in expected_lines:
+                self.assertIn(expected, proc.stdout,
+                              f"--fix-dry missing suggestion in {name} "
+                              f"for: {expected}\n" + proc.stdout)
+
     def test_rules_list(self):
         proc = subprocess.run(
             [sys.executable, SCANNER, "scan", "--rules", "."],
@@ -1101,6 +1297,60 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_issue265_app_config_entrypoint_only(self):
+        """Issue #265: HDR001/CSRF001 are app-level heuristics — they
+        must stay silent on a bare Express/Flask snippet or routes file
+        that only creates the app and defines routes, and fire once the
+        file looks like a served app entrypoint (the app is started, or
+        the file is named app/server/index/...)."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        js_bare = ("const express = require('express');\n"
+                   "const app = express();\n"
+                   "app.get('/', (req, res) => res.send('ok'));\n"
+                   "app.post('/login', (req, res) => res.send('ok'));\n")
+        py_bare = ("from flask import Flask\n"
+                   "app = Flask(__name__)\n"
+                   "@app.route('/login', methods=['POST'])\n"
+                   "def login():\n"
+                   "    return 'ok'\n")
+        # (suffix, source, entrypoint file name or None, rules expected)
+        cases = [
+            (".js", js_bare, None, set()),
+            (".js", js_bare + "app.listen(3000);\n", None,
+             {"HDR001", "CSRF001"}),
+            (".js", js_bare, "app.js", {"HDR001", "CSRF001"}),
+            (".py", py_bare, None, set()),
+            (".py", py_bare + "app.run()\n", None,
+             {"HDR001", "CSRF001"}),
+            (".py", py_bare, "app.py", {"HDR001", "CSRF001"}),
+            # subprocess.run() is not the app being served
+            (".py", py_bare + "import subprocess\n"
+             "subprocess.run(['true'])\n", None, set()),
+        ]
+        for suffix, source, name, want in cases:
+            if name is None:
+                with tempfile.NamedTemporaryFile(
+                        suffix=suffix, mode="w", delete=False) as tmp:
+                    tmp.write(source)
+                    path = tmp.name
+            else:
+                tmpdir = tempfile.mkdtemp()
+                path = os.path.join(tmpdir, name)
+                with open(path, "w") as fh:
+                    fh.write(source)
+            try:
+                got = {f.rule_id for f in loophalt.scan_file(path)
+                       if f.rule_id in ("HDR001", "CSRF001")}
+                self.assertEqual(
+                    got, want,
+                    f"{suffix} name={name or '(random)'}: expected "
+                    f"{sorted(want)}, got {sorted(got)}:\n{source}")
+            finally:
+                os.unlink(path)
+                if name is not None:
+                    os.rmdir(os.path.dirname(path))
+
     def test_dedupe_identical_findings(self):
         """Issue #55: a rule double-emitting the same finding on one
         line must be reported once across text, JSON and SARIF outputs,
@@ -1116,7 +1366,7 @@ class TestFixtures(unittest.TestCase):
                 kw.get("path", "app.py"), kw.get("line", 3),
                 kw.get("snippet", 'API_KEY = "sk-live-" + "abcdef1234567890"'),
                 kw.get("why", "why"), kw.get("fix", "fix"),
-                kw.get("taint"))
+                kw.get("taint"), kw.get("cwe"))
         dup = mk()
         less_severe = mk(severity="medium")
         more_severe = mk(severity="critical")
@@ -1140,6 +1390,26 @@ class TestFixtures(unittest.TestCase):
                          f"dedupe collapsed the wrong findings: "
                          f"{[(f.rule_id, f.line, f.title, f.taint) for f in deduped]}")
         self.assertIs(deduped[0], dup, "first occurrence must be kept")
+        # --- same rule/line/message, different CWE: kept separate -----
+        # CRY004 reports a CBC IV as CWE-329 and a GCM nonce as
+        # CWE-323; without the CWE in the key the second finding on
+        # the same line collapses into the first.
+        cbc = mk(rule_id="CRY004", title="Hardcoded IV",
+                 snippet="createCipheriv('aes-256-cbc', k, iv)",
+                 cwe="CWE-329")
+        gcm = mk(rule_id="CRY004", title="Hardcoded IV",
+                 snippet="createCipheriv('aes-256-cbc', k, iv)",
+                 cwe="CWE-323")
+        cwe_split = loophalt._dedupe_findings([
+            cbc, gcm,
+            mk(rule_id="CRY004", title="Hardcoded IV",
+               snippet="createCipheriv('aes-256-cbc', k, iv)",
+               cwe="CWE-329"),  # exact duplicate of cbc: dropped
+        ])
+        self.assertEqual(len(cwe_split), 2,
+                         "findings with different CWEs must not collapse")
+        self.assertEqual([f.cwe for f in cwe_split],
+                         ["CWE-329", "CWE-323"])
         # --- integration: scan_path collapses a double-emit ----------
         with tempfile.TemporaryDirectory() as tmp:
             target = os.path.join(tmp, "vuln.py")
@@ -1171,6 +1441,20 @@ class TestFixtures(unittest.TestCase):
                 {loophalt._baseline_key(f) for f in doubled},
                 {loophalt._baseline_key(f) for f in baseline},
                 "baseline keys must be unchanged by dedupe")
+            # --- end to end: CBC + GCM on one line stay separate -----
+            with tempfile.TemporaryDirectory() as tmp2:
+                target2 = os.path.join(tmp2, "cry.js")
+                with open(target2, "w") as fh:
+                    fh.write(
+                        "const a = crypto.createCipheriv('aes-256-cbc', k, "
+                        "'0011223344556677'); const b = "
+                        "crypto.createCipheriv('aes-256-gcm', k, "
+                        "'0011223344556677');\n")
+                found, _ = loophalt.scan_path(tmp2, [])
+                cry = [f for f in found if f.rule_id == "CRY004"]
+                self.assertEqual(
+                    sorted(f.cwe for f in cry), ["CWE-323", "CWE-329"],
+                    "CBC and GCM findings on one line must both survive dedupe")
             # --- every output format sees the finding once -----------
             import io
             from contextlib import redirect_stdout
@@ -3444,6 +3728,17 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(scan_block["scanner"]["id"], "loophalt")
         self.assertEqual(scan_block["scanner"]["name"], "Loophalt")
         self.assertTrue(scan_block["scanner"]["version"])
+        # schema 15.x requires scan.analyzer with id/name/version/
+        # vendor, and pins start_time/end_time to
+        # yyyy-mm-ddThh:mm:ss with no "Z" or offset suffix
+        analyzer = scan_block["analyzer"]
+        self.assertEqual(analyzer["id"], "loophalt")
+        self.assertEqual(analyzer["name"], "Loophalt")
+        self.assertTrue(analyzer["version"])
+        self.assertTrue(analyzer["vendor"]["name"])
+        ts_pattern = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$"
+        self.assertRegex(scan_block["start_time"], ts_pattern)
+        self.assertRegex(scan_block["end_time"], ts_pattern)
         _, findings = scan(target)
         vulns = report["vulnerabilities"]
         self.assertEqual(len(vulns), len(findings),
@@ -3495,6 +3790,36 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(clean_report["vulnerabilities"], [])
         self.assertEqual(clean_report["scan"]["type"], "sast")
         self.assertEqual(clean_report["scan"]["status"], "success")
+
+    def test_gitlab_duplicate_findings_get_unique_ids(self):
+        """The same construct flagged on two lines shares a baseline
+        key (rule, path, snippet); the report must still give each
+        vulnerability a unique id, with the first keeping the plain
+        baseline hash and the ids stable across scans."""
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "dup.py")
+            with open(target, "w") as fh:
+                fh.write("def a(x):\n    eval(x)\n"
+                         "def b(x):\n    eval(x)\n")
+            code, report = scan_gitlab(target)
+            self.assertEqual(code, 1)
+            vulns = report["vulnerabilities"]
+            self.assertEqual(len(vulns), 2)
+            ids = [v["id"] for v in vulns]
+            self.assertEqual(len(set(ids)), 2,
+                             "duplicate findings share a GitLab id")
+            self.assertEqual(
+                sorted(v["location"]["start_line"] for v in vulns),
+                [2, 4])
+            # first occurrence keeps the plain baseline hash
+            key = "|".join(("EVAL001", target, "eval(x)"))
+            self.assertIn(
+                hashlib.sha256(key.encode("utf-8")).hexdigest(), ids)
+            # ids are stable across scans
+            _, report2 = scan_gitlab(target)
+            self.assertEqual(
+                {v["id"] for v in report2["vulnerabilities"]},
+                set(ids))
 
 
 class TestNosqlPhp(unittest.TestCase):
@@ -4018,12 +4343,16 @@ class TestCache(unittest.TestCase):
         to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
         cache written as version 3 must be rescanned — a stale EVAL003
         entry must not keep reporting CWE-95. It was later bumped to 5
-        when findings gained taint_trace, to 6 for Ruby TLS/JWT002, and
-        to 7 for PHP EXC001; the version-3 rejection behaviour is unchanged."""
+        when findings gained taint_trace, to 6 for Ruby TLS/JWT002,
+        to 7 for PHP EXC001, to 8 when HDR001/CSRF001 stopped
+        firing on non-entrypoint files (issue #265), and to 9 when
+        ERR001 was ported to Ruby (issue #284); the version-3
+        rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 7,
-                         "CACHE_VERSION must be 7 after PHP EXC001 support")
+        self.assertEqual(loophalt.CACHE_VERSION, 9,
+                         "CACHE_VERSION must be 9 after the issue #284 "
+                         "ERR001 Ruby port")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -4463,6 +4792,49 @@ class TestMultipleScanPaths(unittest.TestCase):
             self.assertEqual(hit, {"vuln.py", "link.py"},
                              "both spellings of the symlinked file "
                              "must be reported")
+
+    def test_hidden_and_symlinked_directories_scanned(self):
+        """Hidden and symlinked directories are walked, symlink
+        loops terminate, and excluded directories stay excluded
+        even when reached through a symlink."""
+        with tempfile.TemporaryDirectory() as base:
+            project = os.path.join(base, "project")
+            outside = os.path.join(base, "outside")
+            os.makedirs(os.path.join(project, "real"))
+            os.makedirs(os.path.join(project, ".hidden"))
+            os.makedirs(os.path.join(project, ".git"))
+            os.makedirs(os.path.join(project, "node_modules"))
+            os.makedirs(outside)
+            for path in (
+                    os.path.join(project, "real", "vuln.py"),
+                    os.path.join(project, ".hidden", "vuln.py"),
+                    os.path.join(project, ".git", "vuln.py"),
+                    os.path.join(project, "node_modules", "vuln.py"),
+                    os.path.join(outside, "vuln.py")):
+                with open(path, "w") as fh:
+                    fh.write(self.VULN_A)
+            try:
+                os.symlink(outside, os.path.join(project, "linkdir"))
+                os.symlink(os.path.join(project, "real"),
+                           os.path.join(project, "alias"))
+                os.symlink(os.path.join(project, "node_modules"),
+                           os.path.join(project, "deps"))
+                os.symlink(project, os.path.join(project, "loop"))
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not supported here")
+            code, data = scan_json(project)
+            self.assertEqual(code, 1)
+            paths = [f["path"].replace(os.sep, "/")
+                     for f in data["findings"]
+                     if f["rule_id"] == "SEC001"]
+            for suffix in ("real/vuln.py", ".hidden/vuln.py",
+                           "linkdir/vuln.py", "alias/vuln.py"):
+                self.assertTrue(any(p.endswith(suffix) for p in paths),
+                                f"missing finding for {suffix}: {paths}")
+            for suffix in (".git/vuln.py", "node_modules/vuln.py",
+                           "deps/vuln.py"):
+                self.assertFalse(any(p.endswith(suffix) for p in paths),
+                                 f"excluded finding for {suffix}: {paths}")
 
     def test_cache_invalidates_when_root_ownership_changes(self):
         """Moving a file between roots must not restore findings from

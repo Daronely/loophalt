@@ -63,7 +63,8 @@ VERSION = "1.4.0"
 # v6: Ruby TLS checks require rescanning previously clean Ruby files.
 # v6: JWT002 now checks Ruby files, so previous caches need rescanning.
 # v7: EXC001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 7
+# v9: ERR001 now checks Ruby files, so previous caches need rescanning.
+CACHE_VERSION = 9
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -2914,12 +2915,82 @@ FILE_SINKS = {
     "go": [r"(?:os|ioutil)\.(Open|OpenFile|ReadFile|WriteFile|Create)\s*\("],
     "php": [r"(?i)\b(file_get_contents|file_put_contents|fopen|readfile|"
             r"include|include_once|require|require_once)\s*\(?"],
+    # Ruby (issue #206): File.read/open/write/foreach, IO.read and
+    # send_file take the path as their first argument. No trailing
+    # r"\s*\(" here: _rb_call_args adds it for parenthesised calls and
+    # matches command-style `send_file path` without it. send_data is
+    # deliberately absent — its first argument is file *contents*,
+    # not a path.
+    "rb": [r"\bFile\.(?:read|open|write|foreach)\b",
+           r"\bIO\.read\b",
+           r"(?<![\w.])send_file\b"],
 }
+
+
+def _path001_rb(ctx, lineno, stripped):
+    """PATH001 on one Ruby line; None when the line is clean.
+
+    Only the first (path) argument is checked — `File.write`'s second
+    argument is file contents, not a path. _rb_call_args handles
+    parenthesised, command-style (`send_file path`) and multi-line
+    calls, on literal-stripped lines so a sink named inside a string
+    or a comment stays silent while live #{...} interpolation is kept.
+    """
+    for pat in FILE_SINKS["rb"]:
+        calls = list(_rb_call_args(ctx, lineno, pat, stripped))
+        raw_calls = list(_rb_call_args(ctx, lineno, pat))
+        # Stripping only removes matches, so equal counts mean the two
+        # lists are the same calls in the same order.
+        aligned = len(calls) == len(raw_calls)
+        for idx, (m, args) in enumerate(calls):
+            first = _first_arg(args).strip()
+            if not first:
+                continue
+            # A fixed literal path stays silent; a double-quoted string
+            # only counts as a literal when it has no live #{...}.
+            if is_string_literal(first) and not _rb_interp_present(first):
+                continue
+            taint_var, taint_src = ctx.flow(first, lineno)
+            dynamic = (taint_var is not None or taint_src is not None
+                       or "+" in first or _rb_interp_present(first))
+            # ".." is PATH002's territory — check the raw first
+            # argument, since stripping blanks the literal that
+            # carries the traversal sequence. When the lists do not
+            # align (a sink named inside a string literal), do not
+            # suppress: fire rather than risk missing the finding.
+            raw_first = _first_arg(raw_calls[idx][1]) if aligned else None
+            if dynamic and (raw_first is None or ".." not in raw_first):
+                return ctx.hit(
+                    "PATH001", "high",
+                    "File access with user-influenced path", lineno,
+                    "An attacker-controlled path reaches a file operation: "
+                    "read arbitrary files (/etc/passwd), overwrite code, or "
+                    "include remote/local payloads.",
+                    "Resolve against an allowlisted base directory "
+                    "(realpath + startswith check), reject '..' and absolute "
+                    "paths, map input through an allowlist.",
+                    taint=_taint_note(taint_var, taint_src,
+                                     re.sub(r"\s*\($", "",
+                                            m.group(0)).strip() + "()"))
+    return None
 
 
 def rule_PATH001(ctx):
     """File operation on user-influenced path."""
     out = []
+    if ctx.lang == "rb":
+        # String-literal contents are inert: a call mentioned only
+        # inside one ("File.read(params[:x])") must not fire, while
+        # live #{...} interpolation inside a string is code and is
+        # kept. Comment stripping comes first, so a commented-out
+        # call stays silent.
+        stripped = [_rb_strip_literals(_code_line(l, "rb"))
+                    for l in ctx.lines]
+        for i, _line in enumerate(ctx.lines, 1):
+            hit = _path001_rb(ctx, i, stripped)
+            if hit is not None:
+                out.append(hit)
+        return out
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -4243,7 +4314,10 @@ def rule_DBG001(ctx):
         "js": [r"(?i)\bdebug\s*:\s*true\b"],
         "py": [r"\bapp\.run\s*\([^)]*debug\s*=\s*True",
                r"(?i)^DEBUG\s*=\s*True"],
-        "go": [],
+        "go": [r"_\s+\"net/http/pprof\"",
+               r"\bpprof\.(?:Handler|Index|Cmdline|Profile|Symbol|Trace)\b",
+               r"_\s+\"expvar\"",
+               r"\bexpvar\.Handler\s*\("],
         "php": [r"ini_set\s*\(\s*['\"]display_errors['\"]\s*,\s*['\"]?1",
                 r"(?i)\bdisplay_errors\s*=\s*On"],
     }
@@ -4251,11 +4325,92 @@ def rule_DBG001(ctx):
         ctx, "DBG001", "medium", "Debug mode enabled", pats,
         "Debug mode exposes stack traces, the interactive debugger and "
         "config values to anyone who triggers an error.",
-        "Disable debug in production (env-gated config, DEBUG=False).")
+        "Disable debug in production (env-gated config, DEBUG=False; "
+        "in Go, build-tag or flag-gate the pprof/expvar debug server, "
+        "or serve it on a separate localhost-only listener).")
+
+
+def _err001_rb_stmt(text):
+    """Text up to the first ';' at bracket depth 0 (end of statement).
+
+    A ';' inside a render/halt argument list (e.g. inside #{...} or a
+    hash) is not a statement end, so bracket depth is tracked.
+    """
+    depth = 0
+    for k, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == ";" and depth == 0:
+            return text[:k]
+    return text
+
+
+def _err001_rb_args_leak(args, needs_form):
+    """True if render/halt args leak exception details to the client.
+
+    A render leaks only through a response body form (json/plain/status/
+    body); a halt body is the response itself, so any exception detail
+    in its args leaks. Rescue variables are usually `e`, but `error`,
+    `exception` and `err` are common too; `$!` is the implicit exception.
+    """
+    if needs_form and not re.search(r"\b(?:json|plain|status|body)\s*:", args):
+        return False
+    return re.search(
+        r"(?:\b(?:e|error|exception|err)\.(?:message|full_message|backtrace|to_s)"
+        r"|\$!\.(?:message|full_message|backtrace|to_s))\b", args) is not None
+
+
+def _err001_rb_hit(code, start):
+    """True if a render/halt call starting on code[start - 1] leaks."""
+    line = code[start - 1]
+    if not re.search(r"\b(?:render|halt)\b", line):
+        return False
+    for func_pat, needs_form in ((r"\brender\b", True), (r"\bhalt\b", False)):
+        # Parenthesised calls: args may span lines until parens balance.
+        for args in _iter_call_args(code, start, func_pat):
+            if _err001_rb_args_leak(args, needs_form):
+                return True
+        # Command-style calls: rest of the line, joined across lines
+        # while a hash/array stays open (multiline render json: {...}).
+        for m in re.finditer(func_pat + r"(?!\s*\()", line):
+            args = _err001_rb_stmt(line[m.end():])
+            depth = sum(args.count(c) for c in "([{") - sum(
+                args.count(c) for c in ")]}")
+            j = start
+            while depth > 0 and j < len(code) and j - start < 8:
+                args += "\n" + _err001_rb_stmt(code[j])
+                depth = sum(args.count(c) for c in "([{") - sum(
+                    args.count(c) for c in ")]}")
+                j += 1
+            if _err001_rb_args_leak(args, needs_form):
+                return True
+    return False
+
+
+def _err001_rb(ctx, why, fix):
+    """Ruby ERR001 on comment- and literal-stripped lines.
+
+    Comments and inert string contents are stripped first (via the same
+    helpers PATH001 uses), so a commented-out render or a quoted example
+    stays silent, while live #{...} interpolation is kept and still
+    detected.
+    """
+    code = [_rb_strip_literals(_code_line(l, "rb")) for l in ctx.lines]
+    return [ctx.hit("ERR001", "medium", "Exception details leaked to client",
+                    i, why, fix)
+            for i in range(1, len(code) + 1) if _err001_rb_hit(code, i)]
 
 
 def rule_ERR001(ctx):
     """Stack traces / exception details sent to the client."""
+    why = ("Stack traces and raw exception messages disclose paths, library "
+           "versions and internals that help attackers aim exploits.")
+    fix = ("Log the full error server-side; return a generic message and "
+           "correlation ID to the client.")
+    if ctx.lang == "rb":
+        return _err001_rb(ctx, why, fix)
     pats = {
         "js": [r"\.(send|json)\s*\([^)]*err\.stack",
                r"\.(send|json)\s*\([^)]*\.stack\b"],
@@ -4266,10 +4421,7 @@ def rule_ERR001(ctx):
     }
     return regex_rule(
         ctx, "ERR001", "medium", "Exception details leaked to client", pats,
-        "Stack traces and raw exception messages disclose paths, library "
-        "versions and internals that help attackers aim exploits.",
-        "Log the full error server-side; return a generic message and "
-        "correlation ID to the client.")
+        why, fix)
 
 
 # ---------------------------------------------------------------------------
@@ -4641,6 +4793,27 @@ def rule_ZIP001(ctx):
 # CSRF — cross-site request forgery protection missing (app-level)
 # ---------------------------------------------------------------------------
 
+# App-config heuristics (HDR001/CSRF001) assess a whole served
+# application, so they only run on files that look like an app
+# entrypoint: the app is actually started (.listen() / app.run()), or
+# the file carries a conventional entrypoint name (app/server/index/
+# main/wsgi). A bare Express/Flask snippet or routes file that only
+# creates the app and defines routes is not a served app — firing on
+# it is noise (issue #265: the same findings fired identically on
+# vulnerable and clean Express samples in the benchmark corpus).
+_ENTRYPOINT_STEMS = {"app", "server", "index", "main", "wsgi",
+                     "application", "run"}
+
+
+def _is_app_entrypoint(ctx, start_pat):
+    """True when the file looks like a served app entrypoint."""
+    text = "\n".join(ctx.lines)
+    if re.search(start_pat, text):
+        return True
+    stem = os.path.splitext(os.path.basename(ctx.path or ""))[0].lower()
+    return stem in _ENTRYPOINT_STEMS
+
+
 _CSRF_MARKERS = re.compile(
     r"(?i)(csurf|csrf|xsrf|flask_wtf|validate_on_submit|FlaskForm|"
     r"csrf_exempt_check|authenticity_token)")
@@ -4655,6 +4828,8 @@ def rule_CSRF001(ctx):
     if ctx.lang == "js":
         if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
+        if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
+            return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"\.(post|put|patch|delete)\s*\(", line):
                 out.append(ctx.hit(
@@ -4664,7 +4839,8 @@ def rule_CSRF001(ctx):
                     "This Express app mutates state on POST/PUT/DELETE "
                     "but no CSRF token middleware (csurf, csrf-csrf, …) "
                     "appears anywhere in the file — a malicious page can "
-                    "ride a logged-in victim's session. (Heuristic.)",
+                    "ride a logged-in victim's session. (Heuristic; "
+                    "only reported for app entrypoints.)",
                     "Add CSRF token middleware for cookie-authenticated "
                     "routes, or use SameSite=Lax/Strict cookies plus "
                     "origin checks."))
@@ -4686,6 +4862,8 @@ def rule_CSRF001(ctx):
             return out
         if not re.search(r"Flask\s*\(", text):
             return out
+        if not _is_app_entrypoint(ctx, r"(?<!subprocess)\.\s*run\s*\("):
+            return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"methods\s*=\s*\[[^\]]*(POST|PUT|PATCH|DELETE)",
                          line) or re.search(r"\.(post|put|delete)\s*\(",
@@ -4697,7 +4875,7 @@ def rule_CSRF001(ctx):
                     "This Flask app accepts state-changing requests but "
                     "no CSRF protection (Flask-WTF CSRFProtect, csrf "
                     "tokens, …) appears anywhere in the file. "
-                    "(Heuristic.)",
+                    "(Heuristic; only reported for app entrypoints.)",
                     "Enable Flask-WTF's CSRFProtect(app) or validate a "
                     "per-session CSRF token on every mutating route."))
                 break
@@ -5340,14 +5518,56 @@ _LDAP_SINKS = {
     "js": r"\.search\s*\(",
     "py": r"\.(search_s|search_ext_s|search|search_ext)\s*\(",
     "php": r"\bldap_search\s*\(|\bldap_list\s*\(|\bldap_read\s*\(",
+    "rb": r"\.search\s*\(",
 }
 
 # A bare ".search(" only counts as an LDAP sink when the file actually
 # uses an LDAP library (otherwise it matches re.search() and friends).
 _LDAP_GATE = re.compile(
     r"(^\s*import\s+ldap|^\s*from\s+ldap|ldap\.initialize|import\s+ldap3|"
-    r"require\s*\(\s*['\"][^'\"]*ldap|from\s+['\"][^'\"]*ldap)",
+    r"require\s*\(\s*['\"][^'\"]*ldap|from\s+['\"][^'\"]*ldap|"
+    r"require\s+['\"]net/ldap['\"])",
     re.MULTILINE)
+
+
+def _ldap_rb_filter(args):
+    """Value of the `filter:` keyword argument in a Ruby call's args."""
+    for part in _split_top_level_args(args):
+        m = re.match(r"\s*filter\s*:\s*(.+)$", part, re.S)
+        if m:
+            return m.group(1).strip()
+    return None
+
+
+def _ldap001_rb(ctx, gated):
+    """Ruby branch: Net::LDAP#search with a tainted `filter:` argument."""
+    out = []
+    if not gated:
+        return out
+    for i, line in enumerate(ctx.lines, 1):
+        for _m, args in _rb_call_args(ctx, i, r"\.search\b"):
+            fval = _ldap_rb_filter(args)
+            if fval is None:
+                continue  # no filter: kwarg — not an LDAP filter sink
+            if re.search(r"\bNet::LDAP::Filter\.", fval):
+                continue  # library-escaped filter construction: safe
+            taint_var, taint_src = ctx.flow(fval, i)
+            dynamic = (taint_var or taint_src
+                       or _rb_interp_present(fval)
+                       or re.search(r"['\"]\s*\+|\+\s*['\"]", fval))
+            if not dynamic:
+                continue  # fully static filter string: safe
+            out.append(ctx.hit(
+                "LDAP001", "high", "LDAP injection via unescaped input",
+                i,
+                "Building LDAP filters from raw input lets attackers "
+                "inject wildcards and boolean clauses ((|(uid=*))) to "
+                "enumerate the directory or bypass authentication.",
+                "Escape filter values with Net::LDAP::Filter.eq "
+                "(RFC 4515 escaping); never concat raw input into "
+                "a filter.",
+                taint=_taint_note(taint_var, taint_src, "ldap_search")))
+    return out
 
 
 def rule_LDAP001(ctx):
@@ -5357,6 +5577,8 @@ def rule_LDAP001(ctx):
     if not sink:
         return out
     gated = _LDAP_GATE.search("\n".join(ctx.lines)) is not None
+    if ctx.lang == "rb":
+        return _ldap001_rb(ctx, gated)
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(sink, line)
         if not m:
@@ -5526,6 +5748,8 @@ def rule_HDR001(ctx):
     if ctx.lang == "js":
         if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
+        if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
+            return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"\bexpress\s*\(\s*\)", line):
                 out.append(ctx.hit(
@@ -5534,13 +5758,16 @@ def rule_HDR001(ctx):
                     "No helmet and no manual Content-Security-Policy / "
                     "X-Frame-Options / HSTS headers anywhere in the file "
                     "— the app misses the baseline browser protections "
-                    "against clickjacking and MIME sniffing. (Heuristic.)",
+                    "against clickjacking and MIME sniffing. (Heuristic; "
+                    "only reported for app entrypoints.)",
                     "Add helmet (app.use(helmet())) or set CSP, "
                     "X-Frame-Options, X-Content-Type-Options and HSTS "
                     "headers in middleware."))
                 break
     elif ctx.lang == "py":
         if not re.search(r"Flask\s*\(", text):
+            return out
+        if not _is_app_entrypoint(ctx, r"(?<!subprocess)\.\s*run\s*\("):
             return out
         for i, line in enumerate(ctx.lines, 1):
             if re.search(r"Flask\s*\(", line):
@@ -5550,7 +5777,8 @@ def rule_HDR001(ctx):
                     "No Content-Security-Policy / X-Frame-Options (or "
                     "flask-talisman) anywhere in the file — the app "
                     "misses the baseline browser protections against "
-                    "clickjacking and MIME sniffing. (Heuristic.)",
+                    "clickjacking and MIME sniffing. (Heuristic; only "
+                    "reported for app entrypoints.)",
                     "Add an @app.after_request hook setting CSP, "
                     "X-Frame-Options, X-Content-Type-Options and HSTS — "
                     "or use flask-talisman."))
@@ -7185,7 +7413,7 @@ RULES = [
     ("CMD003", ("go",), rule_CMD003),
     ("CMD004", ("php",), rule_CMD004),
     ("CMD005", ("rb",), rule_CMD005),
-    ("PATH001", ("js", "py", "go", "php"), rule_PATH001),
+    ("PATH001", ("js", "py", "go", "php", "rb"), rule_PATH001),
     ("PATH002", ("js", "py", "go", "php"), rule_PATH002),
     ("PATH003", ("py",), rule_PATH003),
     ("RAND001", ("js",), rule_RAND001),
@@ -7204,8 +7432,8 @@ RULES = [
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb"), rule_TLS001),
-    ("DBG001", ("js", "py", "php"), rule_DBG001),
-    ("ERR001", ("js", "py", "go", "php"), rule_ERR001),
+    ("DBG001", ("js", "py", "go", "php"), rule_DBG001),
+    ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
     ("DESER001", ("js", "py", "php"), rule_DESER001),
     ("NOSQL001", ("js", "py", "php"), rule_NOSQL001),
@@ -7220,7 +7448,7 @@ RULES = [
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
-    ("LDAP001", ("js", "py", "php"), rule_LDAP001),
+    ("LDAP001", ("js", "py", "php", "rb"), rule_LDAP001),
     ("HDR001", ("js", "py", "go"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
@@ -8193,13 +8421,46 @@ def _negation_may_match(rel, patterns):
     return False
 
 
+def _dir_identity(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _is_excluded_dir(name, path, excluded):
+    if name in excluded:
+        return True
+    # A symlink must not smuggle an excluded directory in under a
+    # harmless-looking name.
+    return os.path.basename(os.path.realpath(path)) in excluded
+
+
 def _count_scannable(path):
     """Count scannable source files under a directory (for the
     ignored tally when an ignored directory is pruned from the walk)."""
     n = 0
-    for _dirpath, _dirnames, filenames in os.walk(path):
-        for fn in filenames:
-            if detect_lang(os.path.join(_dirpath, fn)):
+    root_id = _dir_identity(path)
+    stack = [(path, (root_id,) if root_id else ())]
+    while stack:
+        dirpath, ancestors = stack.pop()
+        try:
+            entries = list(os.scandir(dirpath))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                identity = _dir_identity(entry.path)
+                if identity is not None and identity in ancestors:
+                    continue
+                stack.append((entry.path,
+                              ancestors + ((identity,) if identity else ())))
+            elif detect_lang(entry.path):
                 n += 1
     return n
 
@@ -8371,25 +8632,44 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
                 elif stats is not None:
                     stats["ignored"] += 1
         return
-    for dirpath, dirnames, filenames in os.walk(root):
+    root_id = _dir_identity(root)
+    stack = [(root, (root_id,) if root_id else ())]
+    while stack:
+        dirpath, ancestors = stack.pop()
+        try:
+            entries = list(os.scandir(dirpath))
+        except OSError:
+            continue
         rel_dir = os.path.relpath(dirpath, root)
-        keep = []
-        for d in dirnames:
+        child_dirs = []
+        filenames = []
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                child_dirs.append(entry)
+            else:
+                filenames.append(entry.name)
+        for entry in reversed(child_dirs):
+            d = entry.name
+            child = entry.path
             rel = d if rel_dir == "." else rel_dir + "/" + d
-            if d in excluded or d.startswith("."):
+            if _is_excluded_dir(d, child, excluded):
                 continue
             if ignore_patterns and ignore_match(rel, ignore_patterns):
-                if _negation_may_match(rel, ignore_patterns):
-                    # a negated file may live under this directory:
-                    # walk it and let the per-file check decide
-                    keep.append(d)
+                if not _negation_may_match(rel, ignore_patterns):
+                    if stats is not None:
+                        stats["ignored"] += _count_scannable(child)
                     continue
-                if stats is not None:
-                    stats["ignored"] += _count_scannable(
-                        os.path.join(dirpath, d))
+                # a negated file may live under this directory:
+                # walk it and let the per-file check decide
+            identity = _dir_identity(child)
+            if identity is not None and identity in ancestors:
                 continue
-            keep.append(d)
-        dirnames[:] = keep
+            stack.append((child,
+                          ancestors + ((identity,) if identity else ())))
         for fn in filenames:
             p = os.path.join(dirpath, fn)
             if not detect_lang(p):
@@ -8519,9 +8799,11 @@ def _dedupe_findings(findings):
 
     Two rules — or a pattern check and a taint check inside one rule —
     can flag the same construct, so the same finding may be emitted
-    twice. The key is (path, line, rule_id, title, snippet, taint):
+    twice. The key is (path, line, rule_id, title, snippet, taint, cwe):
     identical findings collapse to one, while two genuinely different
-    messages from the same rule on the same line are kept. Baseline
+    messages from the same rule on the same line are kept — including
+    one rule reporting distinct weaknesses on one line (CRY004: a CBC
+    IV is CWE-329, a GCM nonce is CWE-323). Baseline
     keys are (rule_id, path, snippet), so non-duplicate findings keep
     exactly the same keys as before.
     """
@@ -8533,7 +8815,7 @@ def _dedupe_findings(findings):
         # and the absolute path match. Symlinks are not resolved: a file
         # and a symlink to it in one root stay distinct, as before.
         key = (os.path.abspath(f.path), f.line, f.rule_id, f.title,
-               f.snippet, f.taint)
+               f.snippet, f.taint, f.cwe)
         if key in seen:
             # Issue #198: keep the threshold severity in sync with the
             # displayed severity. The copy kept is the first occurrence,
@@ -9173,11 +9455,42 @@ def _gitlab_vuln_id(f):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
+def _gitlab_vuln_ids(findings):
+    """One unique vulnerability id per finding, in findings order.
+
+    The schema requires each vulnerability `id` to be unique within
+    the report, but the baseline key (rule id, path, snippet) is not:
+    the same construct flagged on two lines — or two messages from
+    one rule on one line — shares a baseline key. The first finding
+    with a given key keeps the plain baseline hash, so existing ids
+    do not change; later duplicates hash the key plus their line
+    (plus an occurrence counter if even that collides), which keeps
+    their ids unique and stable across scans of the same code."""
+    ids = []
+    seen = set()
+    for f in findings:
+        vid = _gitlab_vuln_id(f)
+        if vid in seen:
+            key = "|".join((f.rule_id, f.path, f.snippet,
+                            str(f.line)))
+            vid = hashlib.sha256(key.encode("utf-8")).hexdigest()
+            n = 2
+            while vid in seen:
+                vid = hashlib.sha256(
+                    f"{key}|{n}".encode("utf-8")).hexdigest()
+                n += 1
+        seen.add(vid)
+        ids.append(vid)
+    return ids
+
+
 def write_gitlab(findings, out_path):
     """GitLab SAST report (schema 15.x).
 
     One vulnerability entry per finding: `id` is the stable hash of
-    the baseline key, `category` is always "sast", `severity` maps
+    the baseline key, made unique per finding when two findings share
+    a baseline key (see `_gitlab_vuln_ids`), `category` is always
+    "sast", `severity` maps
     Loophalt's critical/high/medium onto GitLab's Critical/High/
     Medium, and `identifiers` carries the Loophalt rule id (with a
     link to the rule docs) plus the rule's CWE identifier (with a
@@ -9185,9 +9498,13 @@ def write_gitlab(findings, out_path):
     taint-tracked findings and Medium otherwise. A clean scan emits
     an empty `vulnerabilities` list with the same `scan` block.
     """
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Schema 15.x pins start_time/end_time to
+    # ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$ (UTC, no "Z" suffix and
+    # no numeric offset), so format the UTC time without either.
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    vuln_ids = _gitlab_vuln_ids(findings)
     vulns = [{
-        "id": _gitlab_vuln_id(f),
+        "id": vid,
         "category": "sast",
         "name": f.title,
         "message": f.why,
@@ -9209,7 +9526,7 @@ def write_gitlab(findings, out_path):
         }] if f.cwe else []),
         "location": {"file": f.path, "start_line": f.line,
                      "end_line": f.line},
-    } for f in findings]
+    } for f, vid in zip(findings, vuln_ids)]
     report = {
         "version": _GITLAB_SCHEMA_VERSION,
         "schema": _GITLAB_SCHEMA_URL,
@@ -9219,6 +9536,12 @@ def write_gitlab(findings, out_path):
             "start_time": now,
             "end_time": now,
             "scanner": {
+                "id": "loophalt",
+                "name": "Loophalt",
+                "version": VERSION,
+                "vendor": {"name": "Loophalt"},
+            },
+            "analyzer": {
                 "id": "loophalt",
                 "name": "Loophalt",
                 "version": VERSION,
@@ -9386,19 +9709,139 @@ def suggest_fix(finding, lines):
         return raw, raw.replace(".innerHTML =", ".textContent ="), \
             "only safe when you meant to insert text, not HTML"
     if rid == "TLS002":
+        if finding.path.endswith((".rb", ".erb")):
+            # Ruby ssl_version pins (issue #287): a dotted "TLSv1.2" is
+            # not a valid Ruby ssl_version value, so suggest the
+            # underscore form instead. The _1 form must come before the
+            # bare form, or ":TLSv1" would match inside ":TLSv1_1" and
+            # corrupt it.
+            for a, b in ((":TLSv1_1", ":TLSv1_2"), (":TLSv1", ":TLSv1_2"),
+                         (":SSLv3", ":TLSv1_2"), (":SSLv23", ":TLSv1_2"),
+                         ('"TLSv1_1"', '"TLSv1_2"'), ('"TLSv1"', '"TLSv1_2"'),
+                         ('"SSLv3"', '"TLSv1_2"'), ('"SSLv23"', '"TLSv1_2"'),
+                         ("'TLSv1_1'", "'TLSv1_2'"), ("'TLSv1'", "'TLSv1_2'"),
+                         ("'SSLv3'", "'TLSv1_2'"), ("'SSLv23'", "'TLSv1_2'")):
+                if a in raw:
+                    return raw, raw.replace(a, b), None
+            return None
         for a, b in (("tls.VersionTLS10", "tls.VersionTLS12"),
                      ("tls.VersionTLS11", "tls.VersionTLS12"),
                      ("'TLSv1.1'", "'TLSv1.2'"), ('"TLSv1.1"', '"TLSv1.2"'),
-                     ("'TLSv1'", "'TLSv1.2'"), ('"TLSv1"', '"TLSv1.2"'),
-                     # Ruby ssl_version pins (issue #287): the _1 form
-                     # must come before the bare form, or ":TLSv1" would
-                     # match inside ":TLSv1_1" and corrupt it.
-                     (":TLSv1_1", ":TLSv1_2"), (":TLSv1", ":TLSv1_2"),
-                     (":SSLv3", ":TLSv1_2"), (":SSLv23", ":TLSv1_2"),
-                     ('"TLSv1_1"', '"TLSv1_2"'), ('"SSLv3"', '"TLSv1_2"'),
-                     ('"SSLv23"', '"TLSv1_2"')):
+                     ("'TLSv1'", "'TLSv1.2'"), ('"TLSv1"', '"TLSv1.2"')):
             if a in raw:
                 return raw, raw.replace(a, b), None
+    if rid == "RAND004":
+        # rand()/mt_rand() -> random_int() is a drop-in: same (min, max)
+        # arguments, CSPRNG-backed since PHP 7. Only when the call takes
+        # arguments — random_int() with none is a fatal error. uniqid() /
+        # lcg_value() / array_rand() / str_shuffle() have no drop-in
+        # replacement, so they stay suggestion-less.
+        new = re.sub(r"(?<![\w.])(?:mt_)?rand\s*\(\s*(?=[^)\s])",
+                     "random_int(", raw)
+        if new != raw:
+            return raw, new, "needs: PHP 7+ (random_int)"
+    if rid == "TLS003":
+        new = raw
+        note = None
+        new = re.sub(r"ssl\.CERT_NONE\b", "ssl.CERT_REQUIRED", new)
+        new = re.sub(r"_create_unverified_context\s*\(",
+                     "create_default_context(", new)
+        new = re.sub(r"(check_hostname\s*=\s*)False", r"\1True", new)
+        new = re.sub(r"(strictSSL\s*:\s*)false", r"\1true", new)
+        new = re.sub(
+            r"(NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"])0(['\"])",
+            r"\g<1>1\g<2>", new)
+        new = re.sub(
+            r"(NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*)0(?![\d'\"])",
+            r"\g<1>1", new)
+        before_verifyhost = new
+        new = re.sub(r"(CURLOPT_SSL_VERIFYHOST\s*,\s*)(0|false)\b",
+                     r"\g<1>2", new)
+        if new != before_verifyhost:
+            note = ("2 = verify the host name matches the certificate "
+                    "(0 = no check at all)")
+        new = re.sub(r"(['\"]verify['\"]\s*=>\s*)false", r"\1true", new)
+        if new != raw:
+            return raw, new, note
+    if rid == "COOKIE001":
+        new = raw
+        new = re.sub(
+            r"((?:SESSION|CSRF)_COOKIE_(?:HTTPONLY|SECURE)\s*=\s*)False",
+            r"\1True", new)
+
+        def _true_for(m):
+            # Preserve the literal's capitalisation: Python True,
+            # JS/PHP true.
+            return m.group(1) + ("True" if m.group(2)[:1].isupper()
+                                  else "true")
+
+        new = re.sub(r"(?i)(httponly['\"]?\s*(?::|=>|=)\s*)(false)",
+                     _true_for, new)
+        new = re.sub(r"(?i)(secure['\"]?\s*(?::|=>|=)\s*)(false)",
+                     _true_for, new)
+        if new != raw:
+            return raw, new, None
+        # Heuristic shape: .set_cookie(...) with no HttpOnly flag at all.
+        # Python only: Flask/Django set_cookie() both accept httponly as
+        # a keyword argument, so appending it before the closing paren is
+        # safe. The JS res.cookie() shape is left out — a third positional
+        # argument may already be the options object, so appending a
+        # fourth would silently not apply.
+        if "httponly" not in raw.lower() and re.search(
+                r"\.set_cookie\s*\(.*\)\s*$", raw):
+            new = re.sub(r"\)\s*$", ", httponly=True)", raw.rstrip())
+            if new != raw:
+                return raw, new, None
+    if rid == "JWT002":
+        new = raw
+        notes = []
+        # Weak secret literal -> environment lookup (language from the
+        # finding's file extension).
+        ext = os.path.splitext(finding.path)[1].lower()
+        env_expr = {
+            ".py": 'os.environ["JWT_SECRET"]',
+            ".js": "process.env.JWT_SECRET",
+            ".ts": "process.env.JWT_SECRET",
+            ".mts": "process.env.JWT_SECRET",
+            ".cts": "process.env.JWT_SECRET",
+            ".php": "getenv('JWT_SECRET')",
+            ".rb": 'ENV["JWT_SECRET"]',
+            ".erb": 'ENV["JWT_SECRET"]',
+        }.get(ext)
+        if env_expr:
+            m = re.search(
+                r"(?i)\bjwt(?:\.|::)(?:verify|decode|sign|encode)\b"
+                r"[^\n]*?(['\"])(?:secret|changeme|password|123456|key)\1",
+                raw)
+            if m:
+                new = raw[:m.start(1)] + env_expr + raw[m.end(0):]
+                notes.append("set JWT_SECRET in the environment"
+                             + ("; needs: import os" if ext == ".py"
+                                else ""))
+        # 'none' in the accepted algorithms -> HS256 (the standard
+        # default). Only the token inside the algorithms list is
+        # touched, so a stray 'none' string elsewhere on the line is
+        # left alone.
+        for pat in (r"(?i)algorithms?\s*[:=]\s*\[[^\]]*['\"]none['\"]",
+                    r"WithValidMethods\s*\([^)]*['\"]none['\"]"):
+            m = re.search(pat, new)
+            if m:
+                span = m.group(0)
+                fixed = re.sub(
+                    r"(?i)(['\"])none\1",
+                    lambda g: g.group(1) + "HS256" + g.group(1),
+                    span, count=1)
+                new = new[:m.start()] + fixed + new[m.end():]
+                notes.append("HS256 is the standard default — only allow "
+                             "algorithms your issuer actually uses")
+                break
+        fixed_sig = re.sub(r"(['\"]verify_signature['\"]\s*:\s*)False",
+                           r"\1True", new)
+        if fixed_sig != new:
+            new = fixed_sig
+            notes.append("signature verification restored")
+        if new != raw:
+            return raw, new, "; ".join(notes) or None
     if rid == "PERM001":
         new = re.sub(r"0o777\b", "0o755", raw)
         new = re.sub(r"0o666\b", "0o644", new)

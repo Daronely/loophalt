@@ -17,6 +17,56 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `nil` key function (fixes #75). A real key function — variable,
   func literal, or signing-method check — stays clean; multiline
   calls, comments and string literals are handled.
+- **PATH001 ported to Ruby (issue #206)** — `File.read` / `File.open` /
+  `File.write` / `File.foreach`, `IO.read` and `send_file` now fire
+  PATH001 (high) when the path argument is tainted or dynamically built
+  from user input, including parenthesised, command-style
+  (`send_file path`) and multi-line calls and `#{...}` interpolation.
+  Only the first (path) argument is checked, so tainted file *contents*
+  with a fixed path stay silent, as do fixed literals, `'..'` (PATH002's
+  territory), commented-out sinks and sinks named inside a string.
+  `send_data` is not a PATH001 sink: its first argument is file
+  contents, not a path. Ruby fixtures extended and covered by selftest.
+- **ERR001 ported to Ruby (fixes #284)** — `render json:` / `plain:` /
+  `status:` / `body:` and Sinatra `halt` now fire ERR001 (medium) when
+  they send exception details to the client (`e.message`,
+  `e.full_message`, `e.backtrace`, `e.to_s`, `$!.message` and friends,
+  including `rescue => error` bindings). Parenthesised calls,
+  multi-line calls and `#{...}` interpolation are covered; commented-out
+  renders, quoted examples and server-side-only logging stay silent, as
+  does a render followed by `;` and a separate log statement.
+  `CACHE_VERSION` is bumped 8 → 9 so caches written before this port
+  are rescanned.
+- **LDAP001 ported to Ruby (fixes #212)** — `Net::LDAP#search` with a
+  `filter:` built from user input — `#{...}` interpolation,
+  concatenation, a tainted variable, or a request parameter used
+  directly — now fires LDAP001 (high). Static filters and
+  `Net::LDAP::Filter.eq` (the library escapes the value) stay silent.
+  Ruby fixtures extended and covered by selftest.
+
+### Bug fixes
+
+- **HDR001/CSRF001 only fire on app entrypoints (fixes #265)** —
+  the two app-config heuristics assessed the whole Express/Flask
+  app in a file, so they fired on any bare snippet or routes file
+  that created the app — identically on vulnerable and clean
+  samples in the benchmark corpus, where they were 3 of the 5
+  false-positive findings. They now run only when the file looks
+  like a served app entrypoint: the app is actually started
+  (`app.listen(...)` / `app.run(...)`), or the file is named
+  `app`/`server`/`index`/`main`/`wsgi`/`application`/`run`. The Go
+  branch already required a server setup line and is unchanged, as
+  is the Django `MIDDLEWARE` branch of CSRF001. The vuln fixtures
+  (`js_vuln.js`, `ts_vuln.ts/.mts/.cts`) gain an `app.listen(3000)`
+  line so they stay true entrypoints; `CACHE_VERSION` is bumped
+  7 → 8 so caches written before this fix are rescanned.
+
+- **DBG001 ported to Go (issue #76)** — the rule now flags the blank
+  `net/http/pprof` import, explicit `pprof.` handler registrations
+  and the `expvar` package's HTTP handler exposure, with Go-adapted
+  fix text (build-tag / flag-gate the debug server, or serve it on a
+  separate localhost-only listener). Go fixture coverage added to
+  `go_vuln.go`; clean Go fixtures stay silent.
 
 ## 1.4.0 — 2026-12-01
 

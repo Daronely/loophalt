@@ -25,3 +25,6 @@ app.get('/walk', (req, res) => {
   const f = req.query.file as string; // tainted
   fs.readFile('/data/' + '../' + f, 'utf8', (e, d) => res.send(d)); // PATH002
 });
+
+// App entrypoint: the app is served here (issue #265).
+app.listen(3000);

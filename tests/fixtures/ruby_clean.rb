@@ -68,6 +68,20 @@ Faraday.get("https://example.com/health") # safe: fixed URL
 open("https://example.com/feed.xml") # safe: fixed URL (open-uri)
 URI.open('https://example.com/#{feed}') # safe: single quotes, no interpolation
 
+# fixed literal paths stay silent (PATH001)
+File.read("/etc/hostname")
+File.open("config/settings.yml", "r").read
+IO.read("data/seed.txt")
+send_file "public/report.pdf"
+File.foreach("data/rows.csv") { |l| puts l }
+File.write("tmp/out.txt", params[:data]) # safe: tainted content, fixed path
+File.read('uploads/#{name}') # safe: single quotes, no interpolation
+File.read("static/" + "name.txt") # safe: concat of literals
+# File.read(params[:x]) in a comment must stay silent
+example = "File.read(params[:x])" # safe: sink named inside a string
+File.readable?(params[:x]) # safe: predicate, not a file read
+File.readlines(params[:x]) # safe: different method, not in the sink list
+
 # Net::HTTP.get(params[:url]) in a comment must stay silent
 
 # encrypted equivalents of FTP/Telnet stay clean (CLEAR001)
@@ -90,3 +104,19 @@ ctx = OpenSSL::SSL::SSLContext.new
 ctx.ssl_version = :TLSv1_2
 ctx.ssl_version = :TLSv1_3
 ctx.ssl_version = "TLSv1_2"
+# Rendering a generic message stays clean, and logging the error
+# server-side only stays clean (ERR001).
+render json: { error: 'Something went wrong' }, status: 500
+render plain: 'An error occurred'
+Rails.logger.error(e.message)
+Rails.logger.error(e.full_message)
+# A commented-out render stays clean, and so does a quoted example.
+# render json: e.message
+example = 'render json: e.message'
+render plain: 'Error'; Rails.logger.error(e.message)
+# LDAP filters built with the library or fully static strings stay clean.
+require 'net/ldap'
+ldap = Net::LDAP.new(host: 'ldap.example.com')
+ldap.search(base: 'dc=example,dc=com', filter: '(uid=alice)') # safe: static filter
+ldap.search(filter: Net::LDAP::Filter.eq('cn', params[:name])) # safe: library escaping
+ldap.search(filter: Net::LDAP::Filter.eq('uid', 'bob')) # safe: static library filter
