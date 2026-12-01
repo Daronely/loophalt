@@ -118,6 +118,12 @@ function hashPassword(password) {
   return crypto2.createHash('md5').update(password).digest('hex'); // CRY001 password hash
 }
 
+function hashPasswordSha1(password) {
+  return crypto2.createHash('sha1').update(password).digest('hex'); // CRY002 password hash
+}
+
+const desCipher = crypto2.createCipher('des', key); // CRY003
+
 const ldapClient = require('ldapjs').createClient({ url: 'ldap://dc' });
 app.post('/directory', (req, res) => {
   ldapClient.search('dc=example,dc=com', { filter: `(uid=${req.body.user})` }, () => {}); // LDAP001
@@ -200,3 +206,7 @@ function loadPrefs() {
   } catch (e) {} // EXC001 (empty catch)
 }
 fetch("/api/sync").catch(() => {}); // EXC001 (empty .catch handler)
+
+// --- Issue #168: secret fixtures (JS) ---
+const pem = '-----BEGIN PRIVATE KEY-----'; // SEC003
+const awsId = 'AKIAIOSFODNN7EXAMPLE'; // SEC004
