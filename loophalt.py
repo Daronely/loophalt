@@ -8191,13 +8191,46 @@ def _negation_may_match(rel, patterns):
     return False
 
 
+def _dir_identity(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _is_excluded_dir(name, path, excluded):
+    if name in excluded:
+        return True
+    # A symlink must not smuggle an excluded directory in under a
+    # harmless-looking name.
+    return os.path.basename(os.path.realpath(path)) in excluded
+
+
 def _count_scannable(path):
     """Count scannable source files under a directory (for the
     ignored tally when an ignored directory is pruned from the walk)."""
     n = 0
-    for _dirpath, _dirnames, filenames in os.walk(path):
-        for fn in filenames:
-            if detect_lang(os.path.join(_dirpath, fn)):
+    root_id = _dir_identity(path)
+    stack = [(path, (root_id,) if root_id else ())]
+    while stack:
+        dirpath, ancestors = stack.pop()
+        try:
+            entries = list(os.scandir(dirpath))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                identity = _dir_identity(entry.path)
+                if identity is not None and identity in ancestors:
+                    continue
+                stack.append((entry.path,
+                              ancestors + ((identity,) if identity else ())))
+            elif detect_lang(entry.path):
                 n += 1
     return n
 
@@ -8369,25 +8402,44 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
                 elif stats is not None:
                     stats["ignored"] += 1
         return
-    for dirpath, dirnames, filenames in os.walk(root):
+    root_id = _dir_identity(root)
+    stack = [(root, (root_id,) if root_id else ())]
+    while stack:
+        dirpath, ancestors = stack.pop()
+        try:
+            entries = list(os.scandir(dirpath))
+        except OSError:
+            continue
         rel_dir = os.path.relpath(dirpath, root)
-        keep = []
-        for d in dirnames:
+        child_dirs = []
+        filenames = []
+        for entry in entries:
+            try:
+                is_dir = entry.is_dir(follow_symlinks=True)
+            except OSError:
+                is_dir = False
+            if is_dir:
+                child_dirs.append(entry)
+            else:
+                filenames.append(entry.name)
+        for entry in reversed(child_dirs):
+            d = entry.name
+            child = entry.path
             rel = d if rel_dir == "." else rel_dir + "/" + d
-            if d in excluded or d.startswith("."):
+            if _is_excluded_dir(d, child, excluded):
                 continue
             if ignore_patterns and ignore_match(rel, ignore_patterns):
-                if _negation_may_match(rel, ignore_patterns):
-                    # a negated file may live under this directory:
-                    # walk it and let the per-file check decide
-                    keep.append(d)
+                if not _negation_may_match(rel, ignore_patterns):
+                    if stats is not None:
+                        stats["ignored"] += _count_scannable(child)
                     continue
-                if stats is not None:
-                    stats["ignored"] += _count_scannable(
-                        os.path.join(dirpath, d))
+                # a negated file may live under this directory:
+                # walk it and let the per-file check decide
+            identity = _dir_identity(child)
+            if identity is not None and identity in ancestors:
                 continue
-            keep.append(d)
-        dirnames[:] = keep
+            stack.append((child,
+                          ancestors + ((identity,) if identity else ())))
         for fn in filenames:
             p = os.path.join(dirpath, fn)
             if not detect_lang(p):
