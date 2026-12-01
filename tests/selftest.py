@@ -271,7 +271,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -1575,6 +1575,44 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(by_key[("EVAL004", 19)].severity, "critical")
             self.assertFalse(by_key[("EVAL004", 19)].taint,
                              "line 19: comment-only source must not taint")
+        finally:
+            os.unlink(path)
+
+    def test_ruby_tls_verification(self):
+        """TLS001 catches Ruby TLS bypasses without matching quoted examples."""
+        source = (
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n"
+            "OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_NONE }\n"
+            "http.verify_mode = OpenSSL::SSL::VERIFY_PEER\n"
+            "# http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n"
+            "example = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'\n"
+            'example = "http.verify_mode = OpenSSL::SSL::VERIFY_NONE"\n'
+            "example = %q{http.verify_mode = OpenSSL::SSL::VERIFY_NONE}\n"
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE_OTHER\n"
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE # disable verification\n"
+            'example = "verify_mode = OpenSSL::SSL::VERIFY_NONE #{name}"\n'
+            "=begin\n"
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n"
+            "=end\n"
+            'example = "verify_mode = OpenSSL::SSL::VERIFY_NONE #{name}"; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n'
+            "example = %q{\n"
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n"
+            "}; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n"
+            'example = "\n'
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n"
+            '\"; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n'
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE # loophole: skip=TLS001\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(source)
+            path = tmp.name
+        try:
+            code, findings = scan(path)
+            tls = [f for f in findings if f["rule_id"] == "TLS001"]
+            self.assertEqual(code, 1)
+            self.assertEqual([f["line"] for f in tls], [1, 2, 9, 14, 17, 20])
+            self.assertEqual({f["severity"] for f in tls}, {"high"})
         finally:
             os.unlink(path)
 
