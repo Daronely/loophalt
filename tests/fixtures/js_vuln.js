@@ -210,3 +210,12 @@ fetch("/api/sync").catch(() => {}); // EXC001 (empty .catch handler)
 // --- Issue #168: secret fixtures (JS) ---
 const pem = '-----BEGIN PRIVATE KEY-----'; // SEC003
 const awsId = 'AKIAIOSFODNN7EXAMPLE'; // SEC004
+
+// --- Issue #261: variable-mediated SQLI001 ---
+app.get('/item', (req, res) => {
+  const id = req.query.id;
+  const sql = "SELECT * FROM items WHERE id = " + id;
+  db.query(sql, (err, rows) => { // SQLI001 (formatted var via concat)
+    res.json(rows);
+  });
+});

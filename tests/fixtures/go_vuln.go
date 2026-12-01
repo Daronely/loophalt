@@ -201,3 +201,10 @@ func redirectUser(w http.ResponseWriter, r *http.Request) {
 func evalDynamic(r *http.Request) {
 	eval(r.URL.Query().Get("code")) // EVAL001
 }
+
+// --- Issue #261: variable-mediated SQLI003 ---
+func handleVarSQL(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	query := "SELECT * FROM items WHERE id = " + id
+	db.Query(query) // SQLI003 concat via variable
+}

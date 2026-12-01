@@ -141,3 +141,8 @@ function parseOrThrow(raw) {
 }
 fetch("/api/sync").catch((err) => console.error(err)); // safe: logged
 fetch("/api/ping").catch(reportError); // safe: handled by a function
+
+// PR #315 review: a string built in one function must not taint a
+// same-named constant query in another function (SQLI001 stays silent).
+function constantQuery() { const sql = "SELECT 1"; db.query(sql); }
+function logLabel(id) { const sql = "label: " + id; console.log(sql); }
