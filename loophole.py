@@ -60,7 +60,8 @@ import xml.etree.ElementTree as ET
 VERSION = "1.3.0"
 # v5: findings gained taint_trace (wave 2) — older caches lack it and
 # would serialize differently from a fresh scan, so they are rescanned.
-CACHE_VERSION = 5
+# v6: Ruby TLS checks require rescanning previously clean Ruby files.
+CACHE_VERSION = 6
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -442,7 +443,9 @@ def _rb_string_spans(text):
     """(start, end, interpolates) for top-level Ruby string spans in text.
 
     Covers '...', "...", `...`, and %q/%Q/%w/%i/%r/%s/%x/%(...) literals
-    with paired or unpaired delimiters. `interpolates` is True for
+    with paired or unpaired delimiters, terminated heredocs, and slash
+    regexes in value position. Comments outside literals are skipped.
+    `interpolates` is True for
     "...", `...`, %Q, %x and bare %() — forms where #{...} is live code.
     A span's `#{...}` interpolation is skipped as a unit (braces nest,
     strings nest inside it), so the whole outer span is one span. `%`
@@ -532,6 +535,61 @@ def _rb_string_spans(text):
     i = 0
     while i < n:
         ch = text[i]
+        if (i == 0 or text[i - 1] == "\n") and text.startswith("__END__", i) \
+                and text[i + 7:i + 8] in ("", "\n"):
+            spans.append((i, n, False))
+            break
+        if ch == "#":
+            end = text.find("\n", i)
+            i = n if end < 0 else end + 1
+            continue
+        if (i == 0 or text[i - 1] == "\n") and re.match(
+                r"[ \t]*=begin(?:\s|$)", text[i:]):
+            end = re.search(r"(?m)^[ \t]*=end(?:[ \t].*)?$", text[i:])
+            i = i + end.end() if end else n
+            continue
+        value_position = False
+        if ch in "</":
+            prev = i - 1
+            while prev >= 0 and text[prev] in " \t":
+                prev -= 1
+            value_position = prev < 0 or text[prev] in "=([,{;!&|<>+*%?:~^\n"
+        if text.startswith("<<", i) and value_position:
+            header = re.match(
+                r"<<([-~]?)(['\"`]?)([A-Za-z_]\w*)\2[ \t]*\r?\n", text[i:])
+            if header:
+                indent = r"[ \t]*" if header.group(1) else ""
+                # Constant indentation + escaped identifier. # loophole: skip=REDOS002
+                end = re.search(r"(?m)^" + indent
+                                + re.escape(header.group(3)) + r"[ \t]*$",
+                                text[i + header.end():])
+                if end:
+                    stop = i + header.end() + end.end()
+                    spans.append((i, stop, header.group(2) != "'"))
+                    i = stop
+                    continue
+        if ch == "/":
+            prefix = text[text.rfind("\n", 0, i) + 1:i]
+            after_keyword = re.search(
+                r"\b(?:if|unless|while|until|when|return|yield)\s*$", prefix)
+            if value_position or after_keyword:
+                end, in_class = i + 1, False
+                while end < n:
+                    c = text[end]
+                    if c == "\\":
+                        end += 2
+                        continue
+                    if c == "[":
+                        in_class = True
+                    elif c == "]":
+                        in_class = False
+                    elif c == "/" and not in_class:
+                        spans.append((i, end + 1, True))
+                        i = end + 1
+                        break
+                    end += 1
+                if i > end:
+                    continue
         if ch in "\"'`":
             end = _consume_quoted(i, ch)
             spans.append((i, end, ch != "'"))
@@ -2677,19 +2735,30 @@ def _rb_hash_code(lines):
     Ruby's `=begin`/`=end` block comments are removed here too, preserving
     one output line per input line so finding locations remain stable.
     """
+    source = "\n".join(lines)
+    spans = _rb_string_spans(source)
     code = []
     in_block_comment = False
+    offset = 0
     for line in lines:
         stripped = line.lstrip()
+        first = offset + len(line) - len(stripped)
+        in_string = any(start <= first < end for start, end, _ in spans)
         if in_block_comment:
             if re.match(r"=end(?:\s|$)", stripped):
                 in_block_comment = False
-            code.append("")
-        elif re.match(r"=begin(?:\s|$)", stripped):
+            code.append(" " * len(line))
+        elif not in_string and re.match(r"=begin(?:\s|$)", stripped):
             in_block_comment = True
-            code.append("")
+            code.append(" " * len(line))
         else:
-            code.append(_code_line(line, "rb"))
+            for match in re.finditer("#", line):
+                if not any(start <= offset + match.start() < end
+                           for start, end, _ in spans):
+                    line = line[:match.start()] + " " * (len(line) - match.start())
+                    break
+            code.append(line)
+        offset += len(line) + 1
     return "\n".join(code)
 
 
@@ -3627,7 +3696,7 @@ def rule_TLS001(ctx):
         "js": [r"rejectUnauthorized\s*:\s*false"],
         "py": [r"\bverify\s*=\s*False\b"],
         "php": [r"CURLOPT_SSL_VERIFYPEER\s*,\s*false"],
-        "rb": [r"\bverify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE\b"],
+        "rb": [r"\.\s*verify_mode\s*=(?:\s|\\\r?\n)*OpenSSL::SSL::VERIFY_NONE\b"],
     }
     why = ("Disabling certificate verification opens every HTTPS call to "
            "man-in-the-middle interception and credential theft.")
@@ -3637,16 +3706,16 @@ def rule_TLS001(ctx):
         findings = []
         source = _rb_hash_code(ctx.lines)
         spans = _rb_string_spans(source)
-        offset = 0
-        for i, line in enumerate(source.split("\n"), 1):
-            for match in re.finditer(pats["rb"][0], line):
-                if any(start <= offset + match.start() < end
-                       for start, end, _interp in spans):
-                    continue
+        seen_lines = set()
+        for match in re.finditer(pats["rb"][0], source):
+            if any(start <= match.start() < end
+                   for start, end, _interp in spans):
+                continue
+            line = source.count("\n", 0, match.start()) + 1
+            if line not in seen_lines:
                 findings.append(ctx.hit(
-                    "TLS001", "high", "TLS verification disabled", i, why, fix))
-                break
-            offset += len(line) + 1
+                    "TLS001", "high", "TLS verification disabled", line, why, fix))
+                seen_lines.add(line)
         return findings
     return regex_rule(
         ctx, "TLS001", "high", "TLS verification disabled", pats, why, fix)
