@@ -84,3 +84,9 @@ http.verify_mode = OpenSSL::SSL::VERIFY_PEER
 OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_PEER }
 # http.verify_mode = OpenSSL::SSL::VERIFY_NONE is an insecure example.
 example = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'
+
+# Pinning TLS 1.2+ stays clean (TLS002).
+ctx = OpenSSL::SSL::SSLContext.new
+ctx.ssl_version = :TLSv1_2
+ctx.ssl_version = :TLSv1_3
+ctx.ssl_version = "TLSv1_2"
