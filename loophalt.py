@@ -5161,6 +5161,8 @@ def rule_TLS002(ctx):
                r"MaxVersion\s*:\s*tls\.VersionTLS1[01]\b"],
         "php": [r"(?i)\bsslv3\b", r"(?i)\btlsv1\.0\b",
                 r"STREAM_CRYPTO_METHOD_(SSLv|TLSv1_0)"],
+        "rb": [r"ssl_version\s*[:=]\s*:?(?:TLSv1_1|TLSv1|SSLv3|SSLv23)\b",
+               r"ssl_version\s*[:=]\s*['\"](?:TLSv1_1|TLSv1|SSLv3|SSLv23)['\"]"],
     }
     return regex_rule(
         ctx, "TLS002", "medium", "Weak/outdated TLS version allowed", pats,
@@ -7215,7 +7217,7 @@ RULES = [
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
     ("REDOS002", ("js", "py"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
-    ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
+    ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
     ("LDAP001", ("js", "py", "php"), rule_LDAP001),
@@ -9387,7 +9389,14 @@ def suggest_fix(finding, lines):
         for a, b in (("tls.VersionTLS10", "tls.VersionTLS12"),
                      ("tls.VersionTLS11", "tls.VersionTLS12"),
                      ("'TLSv1.1'", "'TLSv1.2'"), ('"TLSv1.1"', '"TLSv1.2"'),
-                     ("'TLSv1'", "'TLSv1.2'"), ('"TLSv1"', '"TLSv1.2"')):
+                     ("'TLSv1'", "'TLSv1.2'"), ('"TLSv1"', '"TLSv1.2"'),
+                     # Ruby ssl_version pins (issue #287): the _1 form
+                     # must come before the bare form, or ":TLSv1" would
+                     # match inside ":TLSv1_1" and corrupt it.
+                     (":TLSv1_1", ":TLSv1_2"), (":TLSv1", ":TLSv1_2"),
+                     (":SSLv3", ":TLSv1_2"), (":SSLv23", ":TLSv1_2"),
+                     ('"TLSv1_1"', '"TLSv1_2"'), ('"SSLv3"', '"TLSv1_2"'),
+                     ('"SSLv23"', '"TLSv1_2"')):
             if a in raw:
                 return raw, raw.replace(a, b), None
     if rid == "PERM001":
