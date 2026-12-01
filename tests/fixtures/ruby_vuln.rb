@@ -80,3 +80,9 @@ back = params[:back] # tainted
 redirect_to back, notice: "Welcome back" # REDIR001 (tainted var)
 redirect_to "/users/#{params[:id]}" # REDIR001 (interpolation)
 redirect_to root_path # safe: fixed route helper
+
+require 'net/ftp'
+ftp = Net::FTP.new('ftp.example.com') # CLEAR001
+ftp.getbinaryfile('report.csv', '/tmp/report.csv')
+require 'net/telnet'
+tn = Net::Telnet.new('Host' => 'example.com', 'Port' => 23) # CLEAR001
