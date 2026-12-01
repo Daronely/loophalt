@@ -177,3 +177,15 @@ func parseTokenSafe(t string, claims jwt.Claims, keyFunc jwt.Keyfunc) {
 	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithValidMethods([]string{"HS256"})) // JWT002-safe
 	_, _ = jwt.ParseWithClaims(t, claims, keyFunc) // JWT002-safe: real key func, no disabling option
 }
+
+// --- Issue #75: JWT001-safe Go counterparts ---
+func parseVerified(t string, claims jwt.Claims, key []byte) {
+	keyFunc := func(token *jwt.Token) (interface{}, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
+			return nil, fmt.Errorf("unexpected signing method")
+		}
+		return key, nil
+	}
+	_, _ = jwt.ParseWithClaims(t, claims, keyFunc) // JWT001-safe: real key func
+	_, _ = jwt.Parse(t, keyFunc) // JWT001-safe: real key func
+}

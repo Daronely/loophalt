@@ -2,6 +2,16 @@
 
 All notable changes to Loophalt (formerly Loophole) are documented here.
 
+## Unreleased
+
+### Added
+
+- **JWT001 ported to Go** — flags `ParseUnverified` (always skips
+  verification) and `jwt.Parse` / `ParseWithClaims` called with a
+  `nil` key function (fixes #75). A real key function — variable,
+  func literal, or signing-method check — stays clean; multiline
+  calls, comments and string literals are handled.
+
 ## 1.4.0 — 2026-12-01
 
 ### Renamed

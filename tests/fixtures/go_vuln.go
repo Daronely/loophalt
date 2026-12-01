@@ -155,6 +155,14 @@ func parseToken(t string, claims jwt.Claims, keyFunc jwt.Keyfunc) {
 	_, _ = jwt.ParseWithClaims(t, claims, keyFunc, jwt.WithoutClaimsValidation()) // JWT002
 }
 
+// --- Issue #75: JWT001 Go port ---
+func parseUnverified(t string) {
+	parser := jwt.NewParser()
+	_, _, _ = parser.ParseUnverified(t, jwt.MapClaims{}) // JWT001
+	_, _ = jwt.Parse(t, nil) // JWT001: nil key function
+	_, _ = jwt.ParseWithClaims(t, jwt.MapClaims{}, nil) // JWT001: nil key function
+}
+
 // --- Issue #95: Go taint sinks SSRF001/PATH001/PATH002 ---
 func fetchRemote(w http.ResponseWriter, r *http.Request) {
 	u := r.URL.Query().Get("u") // tainted

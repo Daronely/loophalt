@@ -259,7 +259,7 @@ EXPECTED = {
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
-                   "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001"},
+                   "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001"},
     "go_bare_listen.go": {"HDR001", "SEC002"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -1656,6 +1656,115 @@ class TestFixtures(unittest.TestCase):
                 any(r == rule and source in taint for r, taint in flows),
                 f"{rule} via {source} not detected in js_vuln.js "
                 f"(flows: {sorted(set(flows))})")
+
+    def test_issue75_jwt001_go(self):
+        """Issue #75: JWT001 ported to Go — ParseUnverified always
+        flags, jwt.Parse / ParseWithClaims with a nil key function
+        flags (including a call split across lines), while a real key
+        function — a variable, a func literal, or a signing-method
+        check — stays silent, as do comment-only and string-only
+        mentions."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def jwt_findings(src):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".go", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "JWT001"]
+            finally:
+                os.unlink(path)
+
+        header = ("package main\n"
+                  "\n"
+                  "import (\n"
+                  "\t\"fmt\"\n"
+                  "\t\"github.com/golang-jwt/jwt/v5\"\n"
+                  ")\n"
+                  "\n")
+
+        unverified = jwt_findings(
+            header +
+            "func f(t string) {\n"
+            "\tparser := jwt.NewParser()\n"
+            "\t_, _, _ = parser.ParseUnverified(t, jwt.MapClaims{})\n"
+            "}\n")
+        self.assertEqual(len(unverified), 1,
+                         "parser.ParseUnverified must fire exactly once")
+        self.assertEqual(unverified[0].line, 10)
+        self.assertEqual(unverified[0].severity, "high",
+                         "JWT001 must be high")
+
+        pkg_unverified = jwt_findings(
+            header +
+            "func f(t string) {\n"
+            "\t_, _, _ = jwt.ParseUnverified(t, jwt.MapClaims{})\n"
+            "}\n")
+        self.assertEqual(len(pkg_unverified), 1,
+                         "jwt.ParseUnverified must fire exactly once")
+
+        nil_key = jwt_findings(
+            header +
+            "func f(t string) {\n"
+            "\t_, _ = jwt.Parse(t, nil)\n"
+            "\t_, _ = jwt.ParseWithClaims(t, jwt.MapClaims{}, nil)\n"
+            "}\n")
+        self.assertEqual(len(nil_key), 2,
+                         "Parse / ParseWithClaims with nil keyfunc must "
+                         "fire once each")
+        self.assertEqual([f.line for f in nil_key], [9, 10])
+
+        multiline_nil = jwt_findings(
+            header +
+            "func f(t string) {\n"
+            "\t_, _ = jwt.ParseWithClaims(\n"
+            "\t\tt,\n"
+            "\t\tjwt.MapClaims{},\n"
+            "\t\tnil,\n"
+            "\t)\n"
+            "}\n")
+        self.assertEqual(len(multiline_nil), 1,
+                         "multiline nil-keyfunc call must fire once")
+        self.assertEqual(multiline_nil[0].line, 9,
+                         "multiline call must report at its start line")
+
+        verified = jwt_findings(
+            header +
+            "func f(t string, claims jwt.Claims, key []byte) {\n"
+            "\tkeyFunc := func(token *jwt.Token) (interface{}, error) {\n"
+            "\t\tif _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {\n"
+            "\t\t\treturn nil, fmt.Errorf(\"unexpected signing method\")\n"
+            "\t\t}\n"
+            "\t\treturn key, nil\n"
+            "\t}\n"
+            "\t_, _ = jwt.ParseWithClaims(t, claims, keyFunc)\n"
+            "\t_, _ = jwt.Parse(t, keyFunc)\n"
+            "}\n")
+        self.assertEqual(verified, [],
+                         "Parse / ParseWithClaims with a real keyfunc "
+                         "must stay silent")
+
+        comment_only = jwt_findings(
+            header +
+            "// jwt.ParseUnverified(t, claims) is dangerous\n"
+            "/* parser.ParseUnverified(t, claims) */\n"
+            "func f(t string) {\n"
+            "\t_ = t\n"
+            "}\n")
+        self.assertEqual(comment_only, [],
+                         "comment-only ParseUnverified must stay silent")
+
+        string_only = jwt_findings(
+            header +
+            "func f(t string) {\n"
+            "\t_ = \"jwt.ParseUnverified(t, claims)\"\n"
+            "\t_ = \"jwt.Parse(t, nil)\"\n"
+            "}\n")
+        self.assertEqual(string_only, [],
+                         "string-only JWT calls must stay silent")
 
     def test_deser001_php_review_fixes(self):
         """DESER001 (PHP): review fixes on PR #56 — multiline calls,
