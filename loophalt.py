@@ -10311,26 +10311,28 @@ def _gitlab_vuln_ids(findings):
     The schema requires each vulnerability `id` to be unique within
     the report, but the baseline key (rule id, path, snippet) is not:
     the same construct flagged on two lines — or two messages from
-    one rule on one line — shares a baseline key. The first finding
-    with a given key keeps the plain baseline hash, so existing ids
-    do not change; later duplicates hash the key plus their line
-    (plus an occurrence counter if even that collides), which keeps
-    their ids unique and stable across scans of the same code."""
-    ids = []
-    seen = set()
-    for f in findings:
-        vid = _gitlab_vuln_id(f)
-        if vid in seen:
-            key = "|".join((f.rule_id, f.path, f.snippet,
-                            str(f.line)))
-            vid = hashlib.sha256(key.encode("utf-8")).hexdigest()
-            n = 2
-            while vid in seen:
-                vid = hashlib.sha256(
-                    f"{key}|{n}".encode("utf-8")).hexdigest()
-                n += 1
-        seen.add(vid)
-        ids.append(vid)
+    one rule on one line — shares a baseline key. Occurrences of a
+    key are ranked by line (never by their order in `findings`):
+    the earliest keeps the plain baseline hash, so existing ids do
+    not change, and later occurrences hash the key plus their rank.
+    Ids therefore depend neither on report order nor on absolute
+    line numbers — shifting every occurrence by the same number of
+    lines keeps each id, so GitLab's vulnerability history and
+    triage state survive small edits."""
+    findings = list(findings)
+    groups = {}
+    for idx, f in enumerate(findings):
+        key = "|".join((f.rule_id, f.path, f.snippet))
+        groups.setdefault(key, []).append(idx)
+    ids = [None] * len(findings)
+    for key, idxs in groups.items():
+        idxs.sort(key=lambda i: (findings[i].line, i))
+        for rank, idx in enumerate(idxs, start=1):
+            if rank == 1:
+                ids[idx] = _gitlab_vuln_id(findings[idx])
+            else:
+                ids[idx] = hashlib.sha256(
+                    f"{key}|{rank}".encode("utf-8")).hexdigest()
     return ids
 
 
@@ -10348,6 +10350,10 @@ def write_gitlab(findings, out_path):
     taint-tracked findings and Medium otherwise. A clean scan emits
     an empty `vulnerabilities` list with the same `scan` block.
     """
+    # Materialize once: _gitlab_vuln_ids iterates the findings and
+    # the zip below iterates them again, so a one-shot iterable
+    # (e.g. a generator) would otherwise yield an empty report.
+    findings = list(findings)
     # Schema 15.x pins start_time/end_time to
     # ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$ (UTC, no "Z" suffix and
     # no numeric offset), so format the UTC time without either.
