@@ -76,56 +76,76 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "py_clean.py", "go_clean.go",
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-01 against this tree (119 of 158 supported pairs).
-# EXEMPT_MATRIX lists the 39 supported pairs that never fire on any
+# 2026-12-01 against current main (201 of 237 supported pairs).
+# EXEMPT_MATRIX lists the 36 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
 # fails and names it.
 PINNED_MATRIX = {
-    ("AUTH001", "js"), ("AUTH001", "py"), ("CMD001", "js"), ("CMD002", "py"),
-    ("CMD003", "go"), ("CMD004", "php"), ("CMP001", "go"), ("CMP001", "js"),
-    ("CMP001", "php"), ("CMP001", "py"), ("COOKIE001", "js"), ("COOKIE001", "php"),
-    ("COOKIE001", "py"), ("CORS001", "js"), ("CORS001", "py"), ("CORS002", "go"),
-    ("CORS002", "js"), ("CORS002", "php"), ("CORS002", "py"), ("CRLF001", "js"),
-    ("CRLF001", "php"), ("CRLF001", "py"), ("CRY001", "php"), ("CRY001", "py"),
-    ("CRY002", "py"), ("CRY003", "go"), ("CRY004", "go"), ("CRY005", "js"),
-    ("CRY005", "php"), ("CRY005", "py"), ("CSRF001", "js"), ("CSRF001", "py"),
-    ("DBG001", "py"), ("DESER001", "php"), ("DESER001", "py"), ("DESER002", "js"),
-    ("DESER002", "py"), ("ERR001", "js"), ("EVAL001", "js"), ("EVAL001", "php"),
-    ("EVAL001", "py"), ("EVAL002", "js"), ("HDR001", "js"), ("HDR001", "py"),
-    ("JWT001", "js"), ("JWT001", "py"), ("JWT002", "js"), ("JWT002", "py"),
-    ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"), ("LOG001", "go"),
-    ("LOG001", "js"), ("LOG001", "php"), ("LOG001", "py"), ("NOSQL001", "js"),
-    ("NOSQL001", "py"), ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"),
-    ("PATH002", "js"), ("PATH002", "py"), ("PROTO001", "js"), ("RAND001", "js"),
-    ("RAND002", "py"), ("RAND003", "go"), ("RAND004", "php"), ("REDIR001", "js"),
-    ("REDIR001", "php"), ("REDIR001", "py"), ("REDIR002", "js"), ("REDOS001", "go"),
-    ("REDOS001", "js"), ("REDOS001", "php"), ("REDOS001", "py"), ("SEC001", "js"),
-    ("SEC001", "php"), ("SEC002", "py"), ("SEC003", "py"), ("SEC004", "py"),
+    ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "py"), ("CLEAR001", "rb"),
+    ("CMD001", "js"), ("CMD002", "py"), ("CMD003", "go"), ("CMD004", "php"),
+    ("CMD005", "rb"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
+    ("CMP001", "py"), ("COOKIE001", "js"), ("COOKIE001", "php"), ("COOKIE001", "py"),
+    ("CORS001", "go"), ("CORS001", "js"), ("CORS001", "php"), ("CORS001", "py"),
+    ("CORS002", "go"), ("CORS002", "js"), ("CORS002", "php"), ("CORS002", "py"),
+    ("CRLF001", "js"), ("CRLF001", "php"), ("CRLF001", "py"), ("CRY001", "go"),
+    ("CRY001", "js"), ("CRY001", "php"), ("CRY001", "py"), ("CRY001", "rb"),
+    ("CRY002", "go"), ("CRY002", "js"), ("CRY002", "php"), ("CRY002", "py"),
+    ("CRY002", "rb"), ("CRY003", "go"), ("CRY003", "js"), ("CRY003", "php"),
+    ("CRY003", "py"), ("CRY004", "go"), ("CRY004", "js"), ("CRY004", "php"),
+    ("CRY004", "py"), ("CRY005", "go"), ("CRY005", "js"), ("CRY005", "php"),
+    ("CRY005", "py"), ("CSRF001", "js"), ("CSRF001", "py"), ("DBG001", "go"),
+    ("DBG001", "js"), ("DBG001", "php"), ("DBG001", "py"), ("DESER001", "js"),
+    ("DESER001", "php"), ("DESER001", "py"), ("DESER002", "js"), ("DESER002", "py"),
+    ("DESER003", "rb"), ("DISP001", "rb"), ("ERR001", "go"), ("ERR001", "js"),
+    ("ERR001", "php"), ("ERR001", "py"), ("EVAL001", "go"), ("EVAL001", "js"),
+    ("EVAL001", "php"), ("EVAL001", "py"), ("EVAL002", "js"), ("EVAL003", "php"),
+    ("EVAL004", "rb"), ("EXC001", "js"), ("EXTRACT001", "py"), ("HDR001", "go"),
+    ("HDR001", "js"), ("HDR001", "py"), ("JWT001", "go"), ("JWT001", "js"),
+    ("JWT001", "php"), ("JWT001", "py"), ("JWT002", "go"), ("JWT002", "js"),
+    ("JWT002", "php"), ("JWT002", "py"), ("JWT002", "rb"), ("KUB001", "yaml"),
+    ("KUB002", "yaml"), ("KUB003", "yaml"), ("KUB004", "yaml"), ("LDAP001", "js"),
+    ("LDAP001", "php"), ("LDAP001", "py"), ("LOG001", "go"), ("LOG001", "js"),
+    ("LOG001", "php"), ("LOG001", "py"), ("MASS001", "rb"), ("NOSQL001", "js"),
+    ("NOSQL001", "php"), ("NOSQL001", "py"), ("PATH001", "go"), ("PATH001", "js"),
+    ("PATH001", "php"), ("PATH001", "py"), ("PATH001", "rb"), ("PATH002", "go"),
+    ("PATH002", "js"), ("PATH002", "php"), ("PATH002", "py"), ("PATH003", "py"),
+    ("PPROF001", "go"), ("PROTO001", "js"), ("RAND001", "js"), ("RAND002", "py"),
+    ("RAND003", "go"), ("RAND004", "php"), ("RAND005", "rb"), ("REDIR001", "go"),
+    ("REDIR001", "js"), ("REDIR001", "php"), ("REDIR001", "py"), ("REDIR001", "rb"),
+    ("REDIR002", "js"), ("REDOS001", "go"), ("REDOS001", "js"), ("REDOS001", "php"),
+    ("REDOS001", "py"), ("REDOS002", "js"), ("REDOS002", "py"), ("SEC001", "go"),
+    ("SEC001", "js"), ("SEC001", "php"), ("SEC001", "py"), ("SEC002", "go"),
+    ("SEC002", "js"), ("SEC002", "php"), ("SEC002", "py"), ("SEC003", "go"),
+    ("SEC003", "js"), ("SEC003", "php"), ("SEC003", "py"), ("SEC004", "go"),
+    ("SEC004", "js"), ("SEC004", "php"), ("SEC004", "py"), ("SEC005", "go"),
     ("SEC005", "js"), ("SEC005", "php"), ("SEC005", "py"), ("SQLI001", "js"),
-    ("SQLI002", "py"), ("SQLI003", "go"), ("SQLI004", "php"), ("SSRF001", "js"),
-    ("SSRF001", "php"), ("SSRF001", "py"), ("SSTI001", "go"), ("SSTI001", "js"),
-    ("SSTI001", "php"), ("SSTI001", "py"), ("TLS001", "js"), ("TLS001", "php"),
-    ("TLS001", "py"), ("TLS002", "go"), ("TLS002", "js"), ("TLS002", "php"),
+    ("SQLI002", "py"), ("SQLI003", "go"), ("SQLI004", "php"), ("SQLI005", "rb"),
+    ("SSRF001", "go"), ("SSRF001", "js"), ("SSRF001", "php"), ("SSRF001", "py"),
+    ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"), ("SSTI001", "py"),
+    ("TF001", "tf"), ("TF002", "tf"), ("TF003", "tf"), ("TF004", "tf"),
+    ("TIMEOUT001", "py"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
+    ("TLS001", "rb"), ("TLS002", "go"), ("TLS002", "js"), ("TLS002", "php"),
     ("TLS002", "py"), ("TLS003", "js"), ("TLS003", "php"), ("TLS003", "py"),
-    ("TLS004", "go"), ("UPL001", "js"), ("UPL001", "php"), ("UPL001", "py"),
+    ("TLS004", "go"), ("UPL001", "go"), ("UPL001", "js"), ("UPL001", "php"),
+    ("UPL001", "py"), ("XPATH001", "js"), ("XPATH001", "php"), ("XPATH001", "py"),
     ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"), ("XSS004", "php"),
-    ("XSS005", "js"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
-    ("ZIP001", "js"), ("ZIP001", "php"), ("ZIP001", "py"),
+    ("XSS005", "go"), ("XSS005", "js"), ("XSS006", "py"), ("XXE001", "php"),
+    ("XXE001", "py"), ("XXE002", "js"), ("ZIP001", "js"), ("ZIP001", "php"),
+    ("ZIP001", "py"),
 }
 
 EXEMPT_MATRIX = {
-    ("CORS001", "go"), ("CORS001", "php"), ("CRY001", "go"), ("CRY001", "js"),
-    ("CRY002", "go"), ("CRY002", "js"), ("CRY002", "php"), ("CRY003", "js"),
-    ("CRY003", "php"), ("CRY003", "py"), ("CRY004", "js"), ("CRY004", "php"),
-    ("CRY004", "py"), ("DBG001", "js"), ("DBG001", "php"), ("DESER001", "js"),
-    ("ERR001", "go"), ("ERR001", "php"), ("ERR001", "py"), ("EVAL001", "go"),
-    ("JWT001", "php"), ("JWT002", "php"), ("PATH001", "go"), ("PATH002", "go"),
-    ("PATH002", "php"), ("REDIR001", "go"), ("SEC001", "go"), ("SEC001", "py"),
-    ("SEC002", "go"), ("SEC002", "js"), ("SEC002", "php"), ("SEC003", "go"),
-    ("SEC003", "js"), ("SEC003", "php"), ("SEC004", "go"), ("SEC004", "js"),
-    ("SEC004", "php"), ("SEC005", "go"), ("SSRF001", "go"),
+    ("ASSERT001", "py"), ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"),
+    ("BIND001", "py"), ("BIND001", "rb"), ("CLEAR001", "go"), ("CLEAR001", "js"),
+    ("CLEAR001", "php"), ("CLEAR001", "py"), ("DOCK001", "docker"), ("DOCK002", "docker"),
+    ("DOCK003", "docker"), ("DOCK004", "docker"), ("DOCK005", "docker"), ("EXC001", "php"),
+    ("EXC001", "py"), ("EXTRACT001", "js"), ("LS001", "js"), ("MSG001", "js"),
+    ("PERM001", "go"), ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"),
+    ("PERM001", "rb"), ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"),
+    ("SEC006", "py"), ("SEC006", "rb"), ("SSH001", "go"), ("SSH001", "js"),
+    ("SSH001", "php"), ("SSH001", "py"), ("SSH001", "rb"), ("XSS007", "rb"),
 }
 
 
@@ -153,12 +173,30 @@ class TestFixtures(unittest.TestCase):
         exactly, so a new rule cannot slip in uncovered."""
         sys.path.insert(0, ROOT)
         import loophole
+        # Every vulnerable fixture in the directory must be listed in
+        # EXPECTED, so a fixture added without an EXPECTED entry cannot
+        # escape the matrix scan. (custom_rule_vuln.py is scanned by the
+        # custom-rule tests, not by this matrix test.)
+        vuln_files = {f for f in os.listdir(FIX)
+                      if "_vuln" in f and f != "custom_rule_vuln.py"}
+        self.assertFalse(
+            vuln_files - set(EXPECTED),
+            f"vulnerable fixtures missing from EXPECTED: "
+            f"{sorted(vuln_files - set(EXPECTED))}")
         fired = set()
         for name in EXPECTED:
             path = os.path.join(FIX, name)
             lang = loophole.detect_lang(path)
             _, findings = scan(path)
             fired |= {(f["rule_id"], lang) for f in findings}
+        registry = {(rid, lang) for rid, langs, _ in loophole.RULES
+                    for lang in langs}
+        # Every fired pair must be in the registry, so unexpected scanner
+        # output cannot pass unnoticed.
+        unknown = fired - registry
+        self.assertFalse(
+            unknown,
+            f"fired pairs not in RULES: {sorted(unknown)}")
         missing = PINNED_MATRIX - fired
         self.assertFalse(
             missing,
@@ -169,8 +207,6 @@ class TestFixtures(unittest.TestCase):
             newly,
             f"exempt pairs now fire — move them to PINNED_MATRIX: "
             f"{sorted(newly)}")
-        registry = {(rid, lang) for rid, langs, _ in loophole.RULES
-                    for lang in langs}
         unlisted = registry - PINNED_MATRIX - EXEMPT_MATRIX
         self.assertFalse(
             unlisted,
