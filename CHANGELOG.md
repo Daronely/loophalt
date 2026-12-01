@@ -12,6 +12,13 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   func literal, or signing-method check — stays clean; multiline
   calls, comments and string literals are handled.
 
+- **DBG001 ported to Go (issue #76)** — the rule now flags the blank
+  `net/http/pprof` import, explicit `pprof.` handler registrations
+  and the `expvar` package's HTTP handler exposure, with Go-adapted
+  fix text (build-tag / flag-gate the debug server, or serve it on a
+  separate localhost-only listener). Go fixture coverage added to
+  `go_vuln.go`; clean Go fixtures stay silent.
+
 ## 1.4.0 — 2026-12-01
 
 ### Renamed
