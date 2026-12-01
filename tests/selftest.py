@@ -72,6 +72,63 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "py_clean.py", "go_clean.go",
          "php_clean.php", "all_clean.js", "v2_clean.js", "v2_clean.py",
          "v2_clean.php", "v2_clean.go"]
 
+# Rule x language firing matrix (issue #99). The EXPECTED lists above
+# are subset assertions: they cannot notice when a rule stops firing for
+# one language. PINNED_MATRIX is the full set of (rule_id, language)
+# pairs that fire on at least one vulnerable fixture, measured
+# 2026-12-01 against this tree (119 of 158 supported pairs).
+# EXEMPT_MATRIX lists the 39 supported pairs that never fire on any
+# vulnerable fixture — no fixture exercises them yet. When a contributor
+# adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
+# same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
+# fails and names it.
+PINNED_MATRIX = {
+    ("AUTH001", "js"), ("AUTH001", "py"), ("CMD001", "js"), ("CMD002", "py"),
+    ("CMD003", "go"), ("CMD004", "php"), ("CMP001", "go"), ("CMP001", "js"),
+    ("CMP001", "php"), ("CMP001", "py"), ("COOKIE001", "js"), ("COOKIE001", "php"),
+    ("COOKIE001", "py"), ("CORS001", "js"), ("CORS001", "py"), ("CORS002", "go"),
+    ("CORS002", "js"), ("CORS002", "php"), ("CORS002", "py"), ("CRLF001", "js"),
+    ("CRLF001", "php"), ("CRLF001", "py"), ("CRY001", "php"), ("CRY001", "py"),
+    ("CRY002", "py"), ("CRY003", "go"), ("CRY004", "go"), ("CRY005", "js"),
+    ("CRY005", "php"), ("CRY005", "py"), ("CSRF001", "js"), ("CSRF001", "py"),
+    ("DBG001", "py"), ("DESER001", "php"), ("DESER001", "py"), ("DESER002", "js"),
+    ("DESER002", "py"), ("ERR001", "js"), ("EVAL001", "js"), ("EVAL001", "php"),
+    ("EVAL001", "py"), ("EVAL002", "js"), ("HDR001", "js"), ("HDR001", "py"),
+    ("JWT001", "js"), ("JWT001", "py"), ("JWT002", "js"), ("JWT002", "py"),
+    ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"), ("LOG001", "go"),
+    ("LOG001", "js"), ("LOG001", "php"), ("LOG001", "py"), ("NOSQL001", "js"),
+    ("NOSQL001", "py"), ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"),
+    ("PATH002", "js"), ("PATH002", "py"), ("PROTO001", "js"), ("RAND001", "js"),
+    ("RAND002", "py"), ("RAND003", "go"), ("RAND004", "php"), ("REDIR001", "js"),
+    ("REDIR001", "php"), ("REDIR001", "py"), ("REDIR002", "js"), ("REDOS001", "go"),
+    ("REDOS001", "js"), ("REDOS001", "php"), ("REDOS001", "py"), ("SEC001", "js"),
+    ("SEC001", "php"), ("SEC002", "py"), ("SEC003", "py"), ("SEC004", "py"),
+    ("SEC005", "js"), ("SEC005", "php"), ("SEC005", "py"), ("SQLI001", "js"),
+    ("SQLI002", "py"), ("SQLI003", "go"), ("SQLI004", "php"), ("SSRF001", "js"),
+    ("SSRF001", "php"), ("SSRF001", "py"), ("SSTI001", "go"), ("SSTI001", "js"),
+    ("SSTI001", "php"), ("SSTI001", "py"), ("TLS001", "js"), ("TLS001", "php"),
+    ("TLS001", "py"), ("TLS002", "go"), ("TLS002", "js"), ("TLS002", "php"),
+    ("TLS002", "py"), ("TLS003", "js"), ("TLS003", "php"), ("TLS003", "py"),
+    ("TLS004", "go"), ("UPL001", "js"), ("UPL001", "php"), ("UPL001", "py"),
+    ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"), ("XSS004", "php"),
+    ("XSS005", "js"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
+    ("ZIP001", "js"), ("ZIP001", "php"), ("ZIP001", "py"),
+}
+
+EXEMPT_MATRIX = {
+    ("CORS001", "go"), ("CORS001", "php"), ("CRY001", "go"), ("CRY001", "js"),
+    ("CRY002", "go"), ("CRY002", "js"), ("CRY002", "php"), ("CRY003", "js"),
+    ("CRY003", "php"), ("CRY003", "py"), ("CRY004", "js"), ("CRY004", "php"),
+    ("CRY004", "py"), ("DBG001", "js"), ("DBG001", "php"), ("DESER001", "js"),
+    ("ERR001", "go"), ("ERR001", "php"), ("ERR001", "py"), ("EVAL001", "go"),
+    ("JWT001", "php"), ("JWT002", "php"), ("PATH001", "go"), ("PATH002", "go"),
+    ("PATH002", "php"), ("REDIR001", "go"), ("SEC001", "go"), ("SEC001", "py"),
+    ("SEC002", "go"), ("SEC002", "js"), ("SEC002", "php"), ("SEC003", "go"),
+    ("SEC003", "js"), ("SEC003", "php"), ("SEC004", "go"), ("SEC004", "js"),
+    ("SEC004", "php"), ("SEC005", "go"), ("SSRF001", "go"),
+}
+
+
 
 class TestFixtures(unittest.TestCase):
     def test_vulnerable_fixtures(self):
@@ -87,6 +144,42 @@ class TestFixtures(unittest.TestCase):
                 self.assertEqual(
                     code, 1,
                     f"{name}: exit code should be 1 (critical/high present)")
+
+    def test_fixture_matrix_pinned(self):
+        """The full (rule, language) firing matrix is pinned (issue #99):
+        every pinned pair must still fire on the fixture corpus, no
+        exempt pair may fire without being moved to PINNED_MATRIX, and
+        PINNED_MATRIX + EXEMPT_MATRIX must cover the RULES registry
+        exactly, so a new rule cannot slip in uncovered."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        fired = set()
+        for name in EXPECTED:
+            path = os.path.join(FIX, name)
+            lang = loophole.detect_lang(path)
+            _, findings = scan(path)
+            fired |= {(f["rule_id"], lang) for f in findings}
+        missing = PINNED_MATRIX - fired
+        self.assertFalse(
+            missing,
+            f"pinned (rule, language) pairs stopped firing: "
+            f"{sorted(missing)}")
+        newly = fired & EXEMPT_MATRIX
+        self.assertFalse(
+            newly,
+            f"exempt pairs now fire — move them to PINNED_MATRIX: "
+            f"{sorted(newly)}")
+        registry = {(rid, lang) for rid, langs, _ in loophole.RULES
+                    for lang in langs}
+        unlisted = registry - PINNED_MATRIX - EXEMPT_MATRIX
+        self.assertFalse(
+            unlisted,
+            f"RULES pairs not listed in PINNED_MATRIX or "
+            f"EXEMPT_MATRIX: {sorted(unlisted)}")
+        stale = (PINNED_MATRIX | EXEMPT_MATRIX) - registry
+        self.assertFalse(
+            stale,
+            f"pairs listed but no longer in RULES: {sorted(stale)}")
 
     def test_clean_fixtures(self):
         for name in CLEAN:
