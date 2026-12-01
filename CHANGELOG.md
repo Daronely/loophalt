@@ -18,6 +18,15 @@ All notable changes to Loophole are documented here.
   workflow (full / `--diff` / `--history` scans, JSON triage with
   taint traces, fix-and-rescan verification), with a generated
   command + rule reference.
+- **DISP001 (Ruby)** — flags dynamic dispatch on user-controlled input
+  (fixes #215): `send` / `public_send` / `__send__` with a tainted
+  method name (direct `params`, a tainted variable, concatenation or
+  `#{…}` interpolation, including dynamic symbols and command-style
+  calls) and `.constantize` on a tainted class name. Literal method
+  names (`:name`, `"name"`), literal class names, and names validated
+  against an allowlist (`ALLOWED.include?(name)`, `name.in?(…)`,
+  `case name`, or a trailing `if`/`unless` guard) stay clean.
+
 - **Git-history scan (`--history`)** — scan every unique blob version
   across all refs instead of the working tree, so secrets that were
   committed and later removed are still caught; findings are labelled

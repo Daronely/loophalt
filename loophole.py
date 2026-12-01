@@ -3118,6 +3118,137 @@ def rule_EVAL004(ctx):
 
 
 # ---------------------------------------------------------------------------
+# DISP001 — Ruby dynamic dispatch: send / public_send / __send__ /
+# constantize on user-controlled input
+# ---------------------------------------------------------------------------
+
+def _rb_allowlist_hit(code, name):
+    """True if code checks name against an allowlist: `ALLOWED.include?(name)`,
+    `name.in?(ALLOWED)` or `case name` (with or without call parens)."""
+    tail = r"\b" if re.search(r"\w$", name) else ""
+    if re.search(r"include\?\s*\(?\s*" + re.escape(name) + tail, code):
+        return True
+    if re.search(re.escape(name) + r"\s*\.\s*in\?\s*\(?\s*", code):
+        return True
+    if re.search(r"^\s*case\s+" + re.escape(name) + tail, code):
+        return True
+    return False
+
+
+def _rb_allowlisted(ctx, expr, var, lineno):
+    """True if expr (or its tainted variable var) was checked against an
+    allowlist before the sink at lineno.
+
+    A guard on an earlier comment-stripped line counts, as does a
+    trailing `if`/`unless` modifier on the sink line itself
+    (`obj.send(m) if ALLOWED.include?(m)`). A check after the call
+    does not count: the name must be validated before it reaches
+    the sink.
+    """
+    names = []
+    for n in (var, expr.strip()):
+        if n and n not in names:
+            names.append(n)
+    for j in range(lineno - 1):  # lines strictly before the sink
+        code = _code_line(ctx.lines[j], "rb")
+        if any(_rb_allowlist_hit(code, name) for name in names):
+            return True
+    code = _code_line(ctx.lines[lineno - 1], "rb")
+    m = re.search(r"\b(?:if|unless)\b(.*)$", code)
+    if m and any(_rb_allowlist_hit(m.group(1), name) for name in names):
+        return True
+    return False
+
+
+def _disp_flow(ctx, expr, lineno):
+    """Taint flow into a DISP001 argument or constantize receiver.
+
+    A direct source in the expression itself (params[:x] in the
+    argument) is reported as such, before consulting the tainted
+    variables: the sink line's own assignment target
+    (`klass = params[:klass].constantize`) shares its name with the
+    hash key, and ctx.flow would otherwise report the target as a
+    variable flowing into its own assignment. A tainted variable
+    with no direct source in the expression falls through to
+    ctx.flow as usual.
+    """
+    stripped = _rb_strip_literals(expr)
+    for pat in TAINT_SOURCES["rb"]:
+        m = re.search(pat, stripped)
+        if m:
+            return None, m.group(0)
+    return ctx.flow(expr, lineno)
+
+
+def rule_DISP001(ctx):
+    """Ruby dynamic dispatch on user-controlled input: send /
+    public_send / __send__ with a tainted method name, and
+    String#constantize on a tainted class name."""
+    if ctx.lang != "rb":
+        return []
+    out = []
+    # String-literal contents are inert: a call mentioned only inside
+    # one ("obj.send(params[:x])") must not fire, while live #{...}
+    # interpolation inside a string is code and is kept. Comment
+    # stripping comes first, so a commented-out call stays silent.
+    stripped = [_rb_strip_literals(_code_line(l, "rb")) for l in ctx.lines]
+    send_pat = (r"(?:\b[\w]+\.|(?<![\w.]))"
+                r"(send|public_send|__send__)\b")
+    for i, line in enumerate(ctx.lines, 1):
+        for m, args in _rb_call_args(ctx, i, send_pat, stripped):
+            name = m.group(1)
+            first = _first_arg(args).strip() if args.strip() else ""
+            if not first or first.startswith("="):
+                # send() with no argument, or `send = x` — an
+                # assignment to a variable named send, not a call.
+                continue
+            # Literal method names are safe: send(:name),
+            # send("name"). is_single_string_literal() does not know
+            # Ruby #{...} interpolation, so check it first: a dynamic
+            # symbol (:"del_#{x}") is not a literal.
+            if not _rb_interp_present(first) and (
+                    first.startswith(":") or is_single_string_literal(first)):
+                continue
+            taint_var, taint_src = _disp_flow(ctx, first, i)
+            if taint_var is None and taint_src is None:
+                continue
+            if _rb_allowlisted(ctx, first, taint_var, i):
+                continue
+            out.append(ctx.hit(
+                "DISP001", "high",
+                f"{name}() with user-controlled method name", i,
+                f"{name}() turns a string into a method call, so a "
+                "user-controlled method name hands the attacker every "
+                "method on the object — including destructive ones.",
+                "Only dispatch method names from an allowlist, or map "
+                "the input to a fixed set of methods with a case "
+                "statement.",
+                taint=_taint_note(taint_var, taint_src, f"{name}()")))
+    for i, code in enumerate(stripped, 1):
+        for m in re.finditer(r"\.constantize\b", code):
+            # Receiver: the expression feeding .constantize — text
+            # after the last statement separator / assignment.
+            receiver = re.split(r"[;=]", code[:m.start()])[-1].strip()
+            if not receiver:
+                continue
+            taint_var, taint_src = _disp_flow(ctx, receiver, i)
+            if taint_var is None and taint_src is None:
+                continue
+            if _rb_allowlisted(ctx, receiver, taint_var, i):
+                continue
+            out.append(ctx.hit(
+                "DISP001", "high",
+                "constantize() with user-controlled class name", i,
+                "constantize() turns a string into a class, so a "
+                "user-controlled class name hands the attacker "
+                "arbitrary class instantiation.",
+                "Only constantize class names from an allowlist, or "
+                "map the input to a fixed set of classes.",
+                taint=_taint_note(taint_var, taint_src, "constantize()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # EVAL003 — PHP extract / parse_str on request data (variable overwrite)
 # ---------------------------------------------------------------------------
 
@@ -5929,7 +6060,8 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 90 rules
+# Rule registry — 91 rules
+
 # ---------------------------------------------------------------------------
 
 RULES = [
@@ -6006,6 +6138,7 @@ RULES = [
     ("XSS006", ("py",), rule_XSS006),
     ("DESER003", ("rb",), rule_DESER003),
     ("MASS001", ("rb",), rule_MASS001),
+    ("DISP001", ("rb",), rule_DISP001),
     ("SEC006", ("js", "py", "go", "php", "rb"), rule_SEC006),
     ("PERM001", ("js", "py", "go", "php", "rb"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
@@ -6024,6 +6157,7 @@ RULES = [
     ("MSG001", ("js",), rule_MSG001),
     ("PPROF001", ("go",), rule_PPROF001),
     ("EXTRACT001", ("py", "js"), rule_EXTRACT001),
+
 ]
 
 
@@ -6097,6 +6231,9 @@ RULE_CWE = {
     "DESER001": "CWE-502", "DESER002": "CWE-502", "DESER003": "CWE-502",
     # Mass assignment (CWE-915).
     "MASS001": "CWE-915",
+    # Unsafe reflection: externally-controlled input selecting
+    # classes or code (CWE-470).
+    "DISP001": "CWE-470",
     "NOSQL001": "CWE-943",
     "XXE001": "CWE-611", "XXE002": "CWE-611",
     "REDIR001": "CWE-601", "REDIR002": "CWE-601",
@@ -6160,6 +6297,8 @@ _CWE_NAMES = {
     "CWE-352": "Cross-Site Request Forgery (CSRF)",
     "CWE-377": "Insecure Temporary File",
     "CWE-434": "Unrestricted Upload of File with Dangerous Type",
+    "CWE-470": "Use of Externally-Controlled Input to Select Classes "
+               "or Code ('Unsafe Reflection')",
     "CWE-473": "PHP External Variable Modification",
     "CWE-489": "Active Debug Code",
     "CWE-502": "Deserialization of Untrusted Data",
@@ -6450,7 +6589,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 72 rules, fired or not) stays fast. Returns {} when the file
+    all 91 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
