@@ -234,7 +234,7 @@ def validate_sarif(sarif, testcase):
 # rule -> fixtures that must trigger it (subset assertion: each listed rule
 # must appear at least once in the fixture's findings)
 EXPECTED = {
-    "js_vuln.js": {"SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
+    "js_vuln.js": {"EXC001", "SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
                    "CMD001", "EVAL001", "EVAL002", "JWT001", "CORS001", "TLS001",
                    "ERR001", "RAND001", "SSRF001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
@@ -4588,6 +4588,33 @@ class TestCWE(unittest.TestCase):
         finally:
             os.unlink(path)
         return findings
+
+    def test_exc001_js_lines(self):
+        """EXC001 for JS: only an empty (or comment-only) catch body is
+        flagged, on the line of the `catch`."""
+        code = (
+            "try { a(); } catch (e) {}\n"                        # 1 flag
+            "try { a(); } catch {}\n"                            # 2 flag
+            "try { a(); } catch (e) {\n"                         # 3 flag
+            "  // ignored on purpose\n"
+            "}\n"
+            "p.catch(() => {});\n"                               # 6 flag
+            "p.catch(err => { /* nothing */ });\n"               # 7 flag
+            "p.catch(function (e) {});\n"                        # 8 flag
+            "try { a(); } catch (e) { console.error(e); }\n"     # 9 clean
+            "try { a(); } catch (e) { throw e; }\n"              # 10 clean
+            "p.catch((e) => log(e));\n"                          # 11 clean
+            "p.catch(handleError);\n"                            # 12 clean
+            "p.catch((e) => { retry(e); });\n"                   # 13 clean
+            "p.catch(({ code }, extra = 1) => {});\n"           # 14 flag
+            "p.catch(async (e: Error) => {});\n"                 # 15 flag
+            "try { a(); } /* x */ catch /* y */ (e) /* z */ {}\n"  # 16 flag
+            "class Q { catch() {} }\n"                           # 17 clean: a method
+            "const q = { catch(e) {} };\n"                       # 18 clean: a method
+        )
+        findings = self._scan_source(code, ".js")
+        lines = sorted(f["line"] for f in findings if f["rule_id"] == "EXC001")
+        self.assertEqual(lines, [1, 2, 3, 6, 7, 8, 14, 15, 16])
 
     def test_cookie001_per_finding_cwe(self):
         """Bot review on PR #112: COOKIE001 must report CWE-614 for

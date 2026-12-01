@@ -193,3 +193,10 @@ fastify.post('/save', async (request, reply) => {
   const body = request.body;
   exec(body.command, (err, out) => reply.send(out)); // CMD001 (tainted via request.body)
 });
+
+function loadPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem("prefs"));
+  } catch (e) {} // EXC001 (empty catch)
+}
+fetch("/api/sync").catch(() => {}); // EXC001 (empty .catch handler)

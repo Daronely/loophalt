@@ -40,6 +40,7 @@ Stdlib only. No dependencies.
 
 import argparse
 import ast
+import bisect
 import difflib
 from datetime import datetime, timezone
 import fnmatch
@@ -5610,10 +5611,49 @@ def rule_TIMEOUT001(ctx):
     return out
 
 
+# JS trivia (whitespace and comments) and an empty block made only of it.
+_JS_TRIVIA = r"(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*"
+_JS_EMPTY_BLOCK = r"\{" + _JS_TRIVIA + r"\}"
+_JS_EMPTY_CATCH = re.compile(
+    # A catch clause follows the try block's closing brace, which keeps a
+    # method that happens to be named `catch() {}` out:
+    #   } catch (e) { }   /   } catch { }
+    r"\}" + _JS_TRIVIA + r"(?P<clause>catch)" + _JS_TRIVIA
+    + r"(?:\([^()]*\)" + _JS_TRIVIA + r")?" + _JS_EMPTY_BLOCK
+    # promise.catch(() => {}) / .catch(({ code }) => {}) / .catch(function (e) {})
+    + r"|\.(?P<method>catch)" + _JS_TRIVIA + r"\(" + _JS_TRIVIA
+    + r"(?:(?:async" + _JS_TRIVIA + r")?(?:\([^()]*\)|[\w$]+)" + _JS_TRIVIA + r"=>"
+    + r"|(?:async" + _JS_TRIVIA + r")?function\b" + _JS_TRIVIA + r"[\w$]*" + _JS_TRIVIA
+    + r"\([^()]*\))" + _JS_TRIVIA + _JS_EMPTY_BLOCK + _JS_TRIVIA + r"\)")
+
+
 def rule_EXC001(ctx):
-    """Python exception silently swallowed (except: pass)."""
+    """Exception silently swallowed: Python except: pass, JS empty catch."""
     out = []
     lines = ctx.lines
+    if ctx.lang == "js":
+        # Only an empty body (whitespace or comments) counts, so a catch
+        # that logs, rethrows or handles the error stays silent. The
+        # finding goes on the line of the `catch` keyword.
+        text = "\n".join(lines)
+        line_starts = [0]
+        for pos, char in enumerate(text):
+            if char == "\n":
+                line_starts.append(pos + 1)
+        for m in _JS_EMPTY_CATCH.finditer(text):
+            at = m.start("clause") if m.group("clause") else m.start("method")
+            out.append(ctx.hit(
+                "EXC001", "medium",
+                "Exception silently swallowed (empty catch)",
+                bisect.bisect_right(line_starts, at),
+                "An empty catch block (or a .catch() handler that does "
+                "nothing) hides bugs, failed writes and security errors "
+                "alike — the program continues as if the operation "
+                "succeeded, and a rejected promise vanishes without a "
+                "trace.",
+                "Handle the error, rethrow it, or at minimum log it with "
+                "enough context to debug later."))
+        return out
     for i, line in enumerate(lines, 1):
         m = re.match(r"\s*except\b[^:]*:\s*(pass)?\s*$", line)
         if not m:
@@ -5971,7 +6011,7 @@ RULES = [
     ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
-    ("EXC001", ("py",), rule_EXC001),
+    ("EXC001", ("py", "js"), rule_EXC001),
     ("ASSERT001", ("py",), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),
