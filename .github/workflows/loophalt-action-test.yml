@@ -44,3 +44,47 @@ jobs:
         with:
           name: loophalt-sarif
           path: loophalt-results.sarif
+
+  action-test-defaults:
+    # Exercises the Action exactly as most users run it: default inputs
+    # (upload-sarif: "true", fail-on-findings: "true") against the
+    # intentionally vulnerable fixtures. The Action step is expected to
+    # fail (findings above the fail-on threshold), so it runs with
+    # continue-on-error and the failure is asserted explicitly below —
+    # the workflow itself stays green. Only runs on pushes to main:
+    # the SARIF upload needs security-events: write, which fork PRs do
+    # not get, so the upload-sarif: "false" job above stays the one that
+    # can pass on fork PRs.
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Run Loophalt Action with default inputs
+        id: defaults
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/fixtures
+
+      - name: Assert default-input behaviour
+        shell: bash
+        run: |
+          test "${{ steps.defaults.outputs['exit-code'] }}" = "1"
+          test -s "${{ steps.defaults.outputs['sarif-file'] }}"
+          python3 -c "
+          import json
+          d = json.load(open('${{ steps.defaults.outputs['sarif-file'] }}'))
+          n = len(d['runs'][0]['results'])
+          print(f'SARIF results: {n}')
+          assert n > 0, 'expected findings in the vulnerable fixtures'
+          "
+
+      - name: Assert the Action step failed as intended
+        shell: bash
+        run: |
+          test "${{ steps.defaults.outcome }}" = "failure"
