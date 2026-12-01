@@ -130,6 +130,9 @@ ctx = ssl.SSLContext(ssl.PROTOCOL_TLSv1)  # TLS002
 
 cipher = AES.new(key, AES.MODE_ECB)  # CRY005
 
+iv = b'0123456789abcdef'  # CRY004
+cipher = DES.new(key, DES.MODE_CBC, iv)  # CRY003
+
 
 def log_attempt(token):
     app.logger.info("login token: " + token)  # LOG001
