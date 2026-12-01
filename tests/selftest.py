@@ -3685,6 +3685,17 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(scan_block["scanner"]["id"], "loophalt")
         self.assertEqual(scan_block["scanner"]["name"], "Loophalt")
         self.assertTrue(scan_block["scanner"]["version"])
+        # schema 15.x requires scan.analyzer with id/name/version/
+        # vendor, and pins start_time/end_time to
+        # yyyy-mm-ddThh:mm:ss with no "Z" or offset suffix
+        analyzer = scan_block["analyzer"]
+        self.assertEqual(analyzer["id"], "loophalt")
+        self.assertEqual(analyzer["name"], "Loophalt")
+        self.assertTrue(analyzer["version"])
+        self.assertTrue(analyzer["vendor"]["name"])
+        ts_pattern = r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$"
+        self.assertRegex(scan_block["start_time"], ts_pattern)
+        self.assertRegex(scan_block["end_time"], ts_pattern)
         _, findings = scan(target)
         vulns = report["vulnerabilities"]
         self.assertEqual(len(vulns), len(findings),
@@ -3736,6 +3747,36 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(clean_report["vulnerabilities"], [])
         self.assertEqual(clean_report["scan"]["type"], "sast")
         self.assertEqual(clean_report["scan"]["status"], "success")
+
+    def test_gitlab_duplicate_findings_get_unique_ids(self):
+        """The same construct flagged on two lines shares a baseline
+        key (rule, path, snippet); the report must still give each
+        vulnerability a unique id, with the first keeping the plain
+        baseline hash and the ids stable across scans."""
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "dup.py")
+            with open(target, "w") as fh:
+                fh.write("def a(x):\n    eval(x)\n"
+                         "def b(x):\n    eval(x)\n")
+            code, report = scan_gitlab(target)
+            self.assertEqual(code, 1)
+            vulns = report["vulnerabilities"]
+            self.assertEqual(len(vulns), 2)
+            ids = [v["id"] for v in vulns]
+            self.assertEqual(len(set(ids)), 2,
+                             "duplicate findings share a GitLab id")
+            self.assertEqual(
+                sorted(v["location"]["start_line"] for v in vulns),
+                [2, 4])
+            # first occurrence keeps the plain baseline hash
+            key = "|".join(("EVAL001", target, "eval(x)"))
+            self.assertIn(
+                hashlib.sha256(key.encode("utf-8")).hexdigest(), ids)
+            # ids are stable across scans
+            _, report2 = scan_gitlab(target)
+            self.assertEqual(
+                {v["id"] for v in report2["vulnerabilities"]},
+                set(ids))
 
 
 class TestNosqlPhp(unittest.TestCase):

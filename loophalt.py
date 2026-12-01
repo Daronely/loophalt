@@ -9330,11 +9330,42 @@ def _gitlab_vuln_id(f):
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
+def _gitlab_vuln_ids(findings):
+    """One unique vulnerability id per finding, in findings order.
+
+    The schema requires each vulnerability `id` to be unique within
+    the report, but the baseline key (rule id, path, snippet) is not:
+    the same construct flagged on two lines — or two messages from
+    one rule on one line — shares a baseline key. The first finding
+    with a given key keeps the plain baseline hash, so existing ids
+    do not change; later duplicates hash the key plus their line
+    (plus an occurrence counter if even that collides), which keeps
+    their ids unique and stable across scans of the same code."""
+    ids = []
+    seen = set()
+    for f in findings:
+        vid = _gitlab_vuln_id(f)
+        if vid in seen:
+            key = "|".join((f.rule_id, f.path, f.snippet,
+                            str(f.line)))
+            vid = hashlib.sha256(key.encode("utf-8")).hexdigest()
+            n = 2
+            while vid in seen:
+                vid = hashlib.sha256(
+                    f"{key}|{n}".encode("utf-8")).hexdigest()
+                n += 1
+        seen.add(vid)
+        ids.append(vid)
+    return ids
+
+
 def write_gitlab(findings, out_path):
     """GitLab SAST report (schema 15.x).
 
     One vulnerability entry per finding: `id` is the stable hash of
-    the baseline key, `category` is always "sast", `severity` maps
+    the baseline key, made unique per finding when two findings share
+    a baseline key (see `_gitlab_vuln_ids`), `category` is always
+    "sast", `severity` maps
     Loophalt's critical/high/medium onto GitLab's Critical/High/
     Medium, and `identifiers` carries the Loophalt rule id (with a
     link to the rule docs) plus the rule's CWE identifier (with a
@@ -9342,9 +9373,13 @@ def write_gitlab(findings, out_path):
     taint-tracked findings and Medium otherwise. A clean scan emits
     an empty `vulnerabilities` list with the same `scan` block.
     """
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Schema 15.x pins start_time/end_time to
+    # ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$ (UTC, no "Z" suffix and
+    # no numeric offset), so format the UTC time without either.
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    vuln_ids = _gitlab_vuln_ids(findings)
     vulns = [{
-        "id": _gitlab_vuln_id(f),
+        "id": vid,
         "category": "sast",
         "name": f.title,
         "message": f.why,
@@ -9366,7 +9401,7 @@ def write_gitlab(findings, out_path):
         }] if f.cwe else []),
         "location": {"file": f.path, "start_line": f.line,
                      "end_line": f.line},
-    } for f in findings]
+    } for f, vid in zip(findings, vuln_ids)]
     report = {
         "version": _GITLAB_SCHEMA_VERSION,
         "schema": _GITLAB_SCHEMA_URL,
@@ -9376,6 +9411,12 @@ def write_gitlab(findings, out_path):
             "start_time": now,
             "end_time": now,
             "scanner": {
+                "id": "loophalt",
+                "name": "Loophalt",
+                "version": VERSION,
+                "vendor": {"name": "Loophalt"},
+            },
+            "analyzer": {
                 "id": "loophalt",
                 "name": "Loophalt",
                 "version": VERSION,
