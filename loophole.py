@@ -5856,6 +5856,8 @@ def rule_CLEAR001(ctx):
         "js": [r"\brequire\s*\(\s*['\"](?:ftp|telnet-client)['\"]\s*\)",
                r"\bfrom\s+['\"](?:ftp|telnet-client)['\"]"],
         "go": [r"\"net/textproto\".*telnet|\"github\.com/.*telnet"],
+        "rb": [r"\brequire\s*\(?\s*['\"]net/(?:ftp|telnet)['\"]",
+               r"\bNet::(?:FTP|Telnet)\s*\.\s*(?:new|open)\b"],
     }
     return regex_rule(
         ctx, "CLEAR001", "medium",
@@ -6161,7 +6163,7 @@ RULES = [
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
     ("EXC001", ("py", "js"), rule_EXC001),
     ("ASSERT001", ("py",), rule_ASSERT001),
-    ("CLEAR001", ("js", "py", "go", "php"), rule_CLEAR001),
+    ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),
     ("DOCK002", ("docker",), rule_DOCK002),
     ("DOCK003", ("docker",), rule_DOCK003),

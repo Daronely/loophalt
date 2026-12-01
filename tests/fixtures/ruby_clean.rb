@@ -64,3 +64,12 @@ open("https://example.com/feed.xml") # safe: fixed URL (open-uri)
 URI.open('https://example.com/#{feed}') # safe: single quotes, no interpolation
 
 # Net::HTTP.get(params[:url]) in a comment must stay silent
+
+# encrypted equivalents of FTP/Telnet stay clean (CLEAR001)
+require 'net/sftp'
+Net::SFTP.start('example.com', 'deploy') do |sftp|
+  sftp.download!('/remote/file', '/local/file')
+end
+require 'net/ssh'
+ssh = Net::SSH.start('example.com', 'deploy')
+ssh.close
