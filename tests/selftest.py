@@ -5274,6 +5274,38 @@ class TestVariableMediatedSqliXss(unittest.TestCase):
         safe_php_prop = '<?php\n$user = User::find($_GET["id"]);\necho $user->name;\n'
         self.assertEqual(loophalt.rule_XSS004(loophalt.Ctx("safe_prop.php", "php", safe_php_prop.splitlines())), [])
 
+    def test_formatted_var_is_scoped_to_its_function(self):
+        """PR #315 review: a string built in one function must not flag a
+        same-named constant query in another; same-function use fires."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def ids(lang, src, fn):
+            ctx = loophalt.Ctx(f"t.{lang}", lang, src.splitlines())
+            return [(f.rule_id, f.line) for f in fn(ctx)]
+
+        two_funcs = ('function a() { const sql = "SELECT 1"; db.query(sql); }\n'
+                     'function b(id) { const sql = "label: " + id; console.log(sql); }\n')
+        self.assertEqual(ids("js", two_funcs, loophalt._sqli_js), [])
+        same_func = ('function a() { const sql = "SELECT 1"; db.query(sql); }\n'
+                     'function b(id) {\n'
+                     '  const sql = "SELECT * FROM t WHERE id = " + id;\n'
+                     '  db.query(sql);\n}\n')
+        self.assertEqual(ids("js", same_func, loophalt._sqli_js), [("SQLI001", 4)])
+        nested = ('function outer(id) {\n  const sql = `SELECT ${id}`;\n'
+                  '  return function () {\n    db.query(sql);\n  };\n}\n')
+        self.assertEqual(ids("js", nested, loophalt._sqli_js), [("SQLI001", 4)])
+        py = ('def a():\n    q = "SELECT 1"\n    cur.execute(q)\n\n'
+              'def b(i):\n    q = "x " + i\n    print(q)\n')
+        self.assertEqual(ids("py", py, loophalt._sqli_py), [])
+        go = ('package main\nfunc a() {\n\tq := "SELECT 1"\n\tdb.Query(q)\n}\n'
+              'func b(id string) {\n\tq := "x " + id\n\tfmt.Println(q)\n}\n')
+        self.assertEqual(ids("go", go, loophalt._sqli_go), [])
+        php = ('<?php\nfunction a() {\n  $sql = "SELECT 1";\n  $conn->query($sql);\n}\n'
+               'function b($id) {\n  $sql = "x " . $id;\n  echo $sql;\n}\n')
+        self.assertEqual(ids("php", php, loophalt._sqli_php), [])
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

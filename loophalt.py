@@ -1684,8 +1684,8 @@ def _iter_call_args(lines, start_line, func_pat):
             yield text[start:]  # unterminated; return what we have
 
 
-def find_formatted_vars(lines, lang):
-    """Variables assigned a dynamically-built string.
+def _formatted_sites(lines, lang):
+    """[(name, line_idx)] for variables assigned a dynamically-built string.
 
     q = f"SELECT ...{x}" / q = `...${x}` / q := fmt.Sprintf(...) /
     $q = "...$x..." — string-built before reaching a sink (SQLi-relevant).
@@ -1720,18 +1720,53 @@ def find_formatted_vars(lines, lang):
         # Ruby: double-quoted / backtick string with #{...} interpolation.
         "rb": [r"([A-Za-z_]\w*)\s*=\s*(?:\"[^\"]*#\{|`[^`]*#\{)"],
     }
-    found = set()
+    sites = []
     lang_pats = pats.get(lang)
     if not lang_pats:
-        return found
-    for line in lines:
+        return sites
+    for idx, line in enumerate(lines):
         code = _code_line(line, lang)
         for pat in lang_pats:
             m = re.search(pat, code)
             if m:
-                found.add(m.group(1))
+                sites.append((m.group(1), idx))
                 break
-    return found
+    return sites
+
+
+def find_formatted_vars(lines, lang):
+    """Names of variables assigned a dynamically-built string anywhere."""
+    return {name for name, _idx in _formatted_sites(lines, lang)}
+
+
+_PHP_FUNC_DECL = re.compile(
+    r"^\s*(?:(?:public|private|protected|static|final|abstract)\s+)*"
+    r"function\s+&?[A-Za-z_]\w*\s*\(")
+_JS_FUNC_EXPR = re.compile(r"(?:\bfunction\b[^{]*|=>\s*)\{\s*$")
+
+
+def _scope_spans(lines, lang):
+    """[(start, end)] 0-based inclusive spans of function bodies.
+
+    Used to keep a formatted-string assignment inside the function that
+    made it. py/js/go reuse _function_spans; js also counts function
+    expressions and arrow bodies opened at the end of a line; php
+    counts `function name(` declarations.
+    """
+    if lang in _FUNC_DECL:
+        spans = [(s, e) for _n, s, e, _p in _function_spans(lines, lang)]
+    else:
+        spans = []
+    if lang == "js":
+        for i, line in enumerate(lines):
+            code = _code_line(line, lang)
+            if not _FUNC_DECL["js"].match(code) and _JS_FUNC_EXPR.search(code):
+                spans.append((i, _brace_end(lines, i, lang)))
+    elif lang == "php":
+        for i, line in enumerate(lines):
+            if _PHP_FUNC_DECL.match(_code_line(line, lang)):
+                spans.append((i, _brace_end(lines, i, lang)))
+    return spans
 
 
 def _taint_note(var, src, sink):
@@ -1758,7 +1793,20 @@ class Ctx:
         self.returners = returners
         self.scoped = scoped
         self.tainted = find_tainted_vars(lines, lang, returners)
-        self.formatted = find_formatted_vars(lines, lang)
+        fmt_sites = _formatted_sites(lines, lang)
+        self.formatted = {name for name, _idx in fmt_sites}
+        # Each assignment is visible only inside its innermost enclosing
+        # function (the whole file when it sits at top level), so a
+        # built string in one function does not taint a same-named
+        # constant query in another.
+        spans = _scope_spans(lines, lang) if fmt_sites else []
+        self._fmt_scoped = []
+        for name, idx in fmt_sites:
+            inner = (0, len(lines) - 1)
+            for start, end in spans:
+                if start <= idx <= end and end - start < inner[1] - inner[0]:
+                    inner = (start, end)
+            self._fmt_scoped.append((name, inner[0], inner[1]))
         self._asof_line = 0      # lines replayed into _asof_state so far
         self._asof_state = {}
         self._asof_origin = {}
@@ -1767,6 +1815,12 @@ class Ctx:
         self._fmt_asof_state = set()
         self._loop_tail_cache = {}  # loop head -> whole-body back-edge taint
         self._rb_code_lines = None  # comment-stripped lines, built once
+
+    def formatted_at(self, lineno):
+        """Formatted vars whose assignment's function encloses lineno."""
+        idx = lineno - 1
+        return {name for name, start, end in self._fmt_scoped
+                if start <= idx <= end}
 
     def formatted_asof(self, lineno):
         """Formatted (interpolated-string) vars as of a sink line.
@@ -1777,7 +1831,8 @@ class Ctx:
         assignments in order instead: an interpolated-string assignment
         adds the name, a plain `=` reassignment to a non-interpolated
         value removes it, and `||=`/`&&=` leave it alone (conditional).
-        Other languages keep the file-wide set.
+        Other languages return the file-wide set here; their SQLi
+        rules use formatted_at() (function-scoped) instead.
         """
         if self.lang != "rb":
             return set(self.formatted)
@@ -2116,7 +2171,7 @@ def _sqli_js(ctx):
         taint_var, taint_src = ctx.flow(args, i)
         if ("${" in first
                 or re.search(r"['\"`]\s*\+\s*|\+\s*['\"`]", first)
-                or first in ctx.formatted):
+                or first in ctx.formatted_at(i)):
             out.append(ctx.hit("SQLI001", "high",
                                "SQL injection via string building (JS/TS)", i,
                                SQLI_WHY, SQLI_FIX,
@@ -2174,7 +2229,7 @@ def _sqli_py(ctx):
                    or ".format(" in first
                    or re.search(r"""['"]\s*\+\s*|\+\s*['"]""", first)
                    is not None
-                   or first in ctx.formatted)
+                   or first in ctx.formatted_at(i))
         has_placeholder = ("?" in first or "%s" in first
                            or re.search(r":\w|%\(", first) is not None)
         if dynamic:
@@ -2202,7 +2257,7 @@ def _sqli_go(ctx):
         taint_var, taint_src = ctx.flow(args, i)
         if ("fmt.Sprintf" in first
                 or re.search(r'"\s*\+\s*|\+\s*"', first) is not None
-                or first in ctx.formatted):
+                or first in ctx.formatted_at(i)):
             out.append(ctx.hit("SQLI003", "high",
                                "SQL injection via string building (Go)", i,
                                SQLI_WHY, SQLI_FIX,
@@ -2230,7 +2285,7 @@ def _sqli_php(ctx):
             continue
         # mysqli_query($conn, $sql): the query may be the 2nd arg
         taint_var, taint_src = ctx.flow(args, i)
-        formatted_hit = any(word_in(args, v) for v in ctx.formatted)
+        formatted_hit = any(word_in(args, v) for v in ctx.formatted_at(i))
         if (re.search(r"""\$\w+\s*\.\s*['"]|['"]\s*\.\s*\$\w+""", args)  # loophalt: skip=REDOS002
                 or formatted_hit):
             out.append(ctx.hit("SQLI004", "high",
@@ -2517,7 +2572,8 @@ def rule_XSS004(ctx):
         code = _code_line(line, "php")
         if re.search(esc_call, code):
             continue
-        m = re.search(r"(?:<\?=\s*|\b(?:echo|print)\s*\(?\s*)([^;?]+)", code)
+        m = re.search(r"(?:<\?=|\b(?:echo|print))\s*(?:\(\s*)?([^;?\s][^;?]*)",
+                      code)
         if not m:
             continue
         expr = m.group(1)
@@ -2528,7 +2584,9 @@ def rule_XSS004(ctx):
                          expr):
             continue
         src_code = _code_line(taint_src, "php").strip()
-        direct_src = re.match(r"^\(?\s*" + super_pat, src_code) is not None
+        # super_pat is a fixed pattern, not user input.
+        direct_src = re.match(r"^\(?\s*" + super_pat,  # loophalt: skip=REDOS002
+                              src_code) is not None
         str_built = (re.match(r"""^['"]""", src_code) is not None
                      and re.search(super_pat, src_code) is not None
                      and re.search(esc_call, src_code) is None)
