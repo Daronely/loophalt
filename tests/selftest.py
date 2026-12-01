@@ -278,7 +278,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -343,6 +343,15 @@ class TestFixtures(unittest.TestCase):
                             self.assertNotIn(
                                 n, redir_hits,
                                 f"{name}:{n} fixed redirect must stay silent")
+                    # Each ERR001-marked line must fire on its own line.
+                    err001_hits = {f["line"] for f in findings
+                                   if f["rule_id"] == "ERR001"}
+                    for n, text in enumerate(lines, 1):
+                        if "# ERR001" in text:
+                            self.assertIn(
+                                n, err001_hits,
+                                f"{name}:{n} marked ERR001 but did not fire: "
+                                f"{text.strip()}")
 
     def test_clean_fixtures(self):
         for name in CLEAN:
@@ -4335,14 +4344,15 @@ class TestCache(unittest.TestCase):
         cache written as version 3 must be rescanned — a stale EVAL003
         entry must not keep reporting CWE-95. It was later bumped to 5
         when findings gained taint_trace, to 6 for Ruby TLS/JWT002,
-        to 7 for PHP EXC001, and to 8 when HDR001/CSRF001 stopped
-        firing on non-entrypoint files (issue #265); the version-3
+        to 7 for PHP EXC001, to 8 when HDR001/CSRF001 stopped
+        firing on non-entrypoint files (issue #265), and to 9 when
+        ERR001 was ported to Ruby (issue #284); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 8,
-                         "CACHE_VERSION must be 8 after the issue #265 "
-                         "entrypoint gating")
+        self.assertEqual(loophalt.CACHE_VERSION, 9,
+                         "CACHE_VERSION must be 9 after the issue #284 "
+                         "ERR001 Ruby port")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

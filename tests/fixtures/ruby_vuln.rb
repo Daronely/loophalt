@@ -111,3 +111,28 @@ JWT.decode(token.to_s.strip, key, false)
 JWT.decode(token, key, true,
   algorithms: %w[HS256 none])
 JWT.encode(payload, nil, 'none')
+
+# Exception details rendered to the client (ERR001).
+begin
+  @user.save!
+rescue => e
+  render json: { error: e.message }, status: 500 # ERR001
+  render plain: e.full_message # ERR001
+  render json: { error: e.backtrace.first } # ERR001
+  render json: { error: $!.message } # ERR001
+  render json: { error: $!.full_message } # ERR001
+  render plain: e.to_s # ERR001
+  render body: e.message # ERR001
+  render(json: e.message) # ERR001
+  halt(500, e.message) # ERR001 (Sinatra)
+  render json: { error: "failed: #{e.message}" } # ERR001
+  render json: { # ERR001
+    error: e.message
+  }, status: 500
+  halt 500, e.message # ERR001 (Sinatra)
+end
+begin
+  @user.save!
+rescue => error
+  render json: { error: error.message }, status: 500 # ERR001
+end

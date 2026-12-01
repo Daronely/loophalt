@@ -63,7 +63,8 @@ VERSION = "1.4.0"
 # v6: Ruby TLS checks require rescanning previously clean Ruby files.
 # v6: JWT002 now checks Ruby files, so previous caches need rescanning.
 # v7: EXC001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 8
+# v9: ERR001 now checks Ruby files, so previous caches need rescanning.
+CACHE_VERSION = 9
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -4329,8 +4330,87 @@ def rule_DBG001(ctx):
         "or serve it on a separate localhost-only listener).")
 
 
+def _err001_rb_stmt(text):
+    """Text up to the first ';' at bracket depth 0 (end of statement).
+
+    A ';' inside a render/halt argument list (e.g. inside #{...} or a
+    hash) is not a statement end, so bracket depth is tracked.
+    """
+    depth = 0
+    for k, ch in enumerate(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == ";" and depth == 0:
+            return text[:k]
+    return text
+
+
+def _err001_rb_args_leak(args, needs_form):
+    """True if render/halt args leak exception details to the client.
+
+    A render leaks only through a response body form (json/plain/status/
+    body); a halt body is the response itself, so any exception detail
+    in its args leaks. Rescue variables are usually `e`, but `error`,
+    `exception` and `err` are common too; `$!` is the implicit exception.
+    """
+    if needs_form and not re.search(r"\b(?:json|plain|status|body)\s*:", args):
+        return False
+    return re.search(
+        r"(?:\b(?:e|error|exception|err)\.(?:message|full_message|backtrace|to_s)"
+        r"|\$!\.(?:message|full_message|backtrace|to_s))\b", args) is not None
+
+
+def _err001_rb_hit(code, start):
+    """True if a render/halt call starting on code[start - 1] leaks."""
+    line = code[start - 1]
+    if not re.search(r"\b(?:render|halt)\b", line):
+        return False
+    for func_pat, needs_form in ((r"\brender\b", True), (r"\bhalt\b", False)):
+        # Parenthesised calls: args may span lines until parens balance.
+        for args in _iter_call_args(code, start, func_pat):
+            if _err001_rb_args_leak(args, needs_form):
+                return True
+        # Command-style calls: rest of the line, joined across lines
+        # while a hash/array stays open (multiline render json: {...}).
+        for m in re.finditer(func_pat + r"(?!\s*\()", line):
+            args = _err001_rb_stmt(line[m.end():])
+            depth = sum(args.count(c) for c in "([{") - sum(
+                args.count(c) for c in ")]}")
+            j = start
+            while depth > 0 and j < len(code) and j - start < 8:
+                args += "\n" + _err001_rb_stmt(code[j])
+                depth = sum(args.count(c) for c in "([{") - sum(
+                    args.count(c) for c in ")]}")
+                j += 1
+            if _err001_rb_args_leak(args, needs_form):
+                return True
+    return False
+
+
+def _err001_rb(ctx, why, fix):
+    """Ruby ERR001 on comment- and literal-stripped lines.
+
+    Comments and inert string contents are stripped first (via the same
+    helpers PATH001 uses), so a commented-out render or a quoted example
+    stays silent, while live #{...} interpolation is kept and still
+    detected.
+    """
+    code = [_rb_strip_literals(_code_line(l, "rb")) for l in ctx.lines]
+    return [ctx.hit("ERR001", "medium", "Exception details leaked to client",
+                    i, why, fix)
+            for i in range(1, len(code) + 1) if _err001_rb_hit(code, i)]
+
+
 def rule_ERR001(ctx):
     """Stack traces / exception details sent to the client."""
+    why = ("Stack traces and raw exception messages disclose paths, library "
+           "versions and internals that help attackers aim exploits.")
+    fix = ("Log the full error server-side; return a generic message and "
+           "correlation ID to the client.")
+    if ctx.lang == "rb":
+        return _err001_rb(ctx, why, fix)
     pats = {
         "js": [r"\.(send|json)\s*\([^)]*err\.stack",
                r"\.(send|json)\s*\([^)]*\.stack\b"],
@@ -4341,10 +4421,7 @@ def rule_ERR001(ctx):
     }
     return regex_rule(
         ctx, "ERR001", "medium", "Exception details leaked to client", pats,
-        "Stack traces and raw exception messages disclose paths, library "
-        "versions and internals that help attackers aim exploits.",
-        "Log the full error server-side; return a generic message and "
-        "correlation ID to the client.")
+        why, fix)
 
 
 # ---------------------------------------------------------------------------
@@ -7310,7 +7387,7 @@ RULES = [
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb"), rule_TLS001),
     ("DBG001", ("js", "py", "go", "php"), rule_DBG001),
-    ("ERR001", ("js", "py", "go", "php"), rule_ERR001),
+    ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
     ("DESER001", ("js", "py", "php"), rule_DESER001),
     ("NOSQL001", ("js", "py", "php"), rule_NOSQL001),
