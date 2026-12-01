@@ -3044,8 +3044,13 @@ class TestFixtures(unittest.TestCase):
             out = os.path.join(d, "report.xml")
             loophole.write_junit([finding], out)
             case = ET.parse(out).getroot().find("testcase")
-            self.assertEqual(case.get("classname"), text)
-            self.assertEqual(case.get("name"), text + ":7")
+            # XML parsers normalize CR to LF (XML spec); ElementTree
+            # only escapes CR as &#13; in attributes from Python 3.9,
+            # so on 3.8 the round-trip returns \n instead of \r.
+            expected = (text if sys.version_info >= (3, 9)
+                        else text.replace("\r", "\n"))
+            self.assertEqual(case.get("classname"), expected)
+            self.assertEqual(case.get("name"), expected + ":7")
             self.assertIn(text.replace("\r", "\n"), case.findtext("failure"))
 
     def test_gitlab_output(self):
