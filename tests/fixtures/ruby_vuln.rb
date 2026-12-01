@@ -136,3 +136,13 @@ begin
 rescue => error
   render json: { error: error.message }, status: 500 # ERR001
 end
+require 'net/ldap'
+ldap = Net::LDAP.new(host: 'ldap.example.com') # LDAP001 (gate)
+ldap.search(base: 'dc=example,dc=com', filter: "(uid=#{params[:user]})") # LDAP001 (interpolation)
+ldap.search(filter: "(|(uid=#{params[:u]})(mail=#{params[:m]}))") # LDAP001 (interpolation)
+ldap.search(filter: "(uid=" + params[:user] + ")") # LDAP001 (concatenation)
+filter_str = "(uid=#{params[:user]})" # tainted
+ldap.search(filter: filter_str) # LDAP001 (tainted var)
+ldap.search(filter: params[:filter]) # LDAP001 (direct source)
+ldap.search(base: 'dc=example,dc=com', filter: '(uid=alice)') # safe: static filter
+ldap.search(filter: Net::LDAP::Filter.eq('cn', params[:name])) # safe: library escaping

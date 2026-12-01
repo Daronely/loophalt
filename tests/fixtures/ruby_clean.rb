@@ -109,3 +109,9 @@ Rails.logger.error(e.full_message)
 # render json: e.message
 example = 'render json: e.message'
 render plain: 'Error'; Rails.logger.error(e.message)
+# LDAP filters built with the library or fully static strings stay clean.
+require 'net/ldap'
+ldap = Net::LDAP.new(host: 'ldap.example.com')
+ldap.search(base: 'dc=example,dc=com', filter: '(uid=alice)') # safe: static filter
+ldap.search(filter: Net::LDAP::Filter.eq('cn', params[:name])) # safe: library escaping
+ldap.search(filter: Net::LDAP::Filter.eq('uid', 'bob')) # safe: static library filter
