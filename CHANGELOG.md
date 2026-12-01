@@ -1,8 +1,22 @@
 # Changelog
 
-All notable changes to Loophole are documented here.
+All notable changes to Loophalt (formerly Loophole) are documented here.
 
-## Unreleased
+## 1.4.0 — 2026-12-01
+
+### Renamed
+
+- **Loophole is now Loophalt.** The old name was too generic to own:
+  `loophole` on PyPI was taken, and the word belongs to tax law in
+  search results. The scanner is now `loophalt.py`, the package is
+  `pip install loophalt`, and the repo is `rootsiemen/loophalt`
+  (GitHub redirects the old URLs). Backwards compatibility is kept:
+  `loophole.py` / `loophole_mcp.py` shims forward to the new files,
+  and `.loophole.json` / `.loopholeignore` are still read when the
+  new `.loophalt.json` / `.loophaltignore` names are absent.
+- **Cross-platform packaging:** standalone binaries for Windows,
+  macOS and Linux are built by the release workflow (PyInstaller);
+  the Linux binary is attached to this release.
 
 ### Added
 

@@ -26,32 +26,32 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Build image
-        run: docker build -t loophole .
+        run: docker build -t loophalt .
 
       - name: Verify image runs as a non-root user
         run: |
-          id_output="$(docker run --rm --entrypoint id loophole)"
+          id_output="$(docker run --rm --entrypoint id loophalt)"
           echo "$id_output"
           echo "$id_output" | grep -q "uid=10001"
 
       - name: Verify entrypoint lists rules
-        run: docker run --rm loophole scan --rules .
+        run: docker run --rm loophalt scan --rules .
 
       - name: Smoke-test vulnerable fixture (must exit 1)
         shell: bash
         run: |
           set +e
-          docker run --rm -v "$PWD:/src" loophole scan /src/tests/fixtures/py_vuln.py
+          docker run --rm -v "$PWD:/src" loophalt scan /src/tests/fixtures/py_vuln.py
           test $? -eq 1
 
       - name: Smoke-test clean fixture (must exit 0)
-        run: docker run --rm -v "$PWD:/src" loophole scan /src/tests/fixtures/py_clean.py
+        run: docker run --rm -v "$PWD:/src" loophalt scan /src/tests/fixtures/py_clean.py
 
       - name: Smoke-test vulnerable fixture directory (must exit 1)
         shell: bash
         run: |
           set +e
-          docker run --rm -v "$PWD:/src" loophole scan /src/tests/fixtures
+          docker run --rm -v "$PWD:/src" loophalt scan /src/tests/fixtures
           test $? -eq 1
 
   publish:
@@ -81,5 +81,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/rootsiemen/loophole:${{ github.ref_name }}
-            ghcr.io/rootsiemen/loophole:latest
+            ghcr.io/rootsiemen/loophalt:${{ github.ref_name }}
+            ghcr.io/rootsiemen/loophalt:latest

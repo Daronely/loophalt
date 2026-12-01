@@ -1,15 +1,19 @@
-# 🕳️ Loophole
+# 🕳️ Loophalt
 
-[![CI](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml/badge.svg)](https://github.com/rootsiemen/loophole/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/releases)
-[![License: MIT](https://img.shields.io/github/license/rootsiemen/loophole)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/rootsiemen/loophole)](https://github.com/rootsiemen/loophole/stargazers)
+[![CI](https://github.com/rootsiemen/loophalt/actions/workflows/ci.yml/badge.svg)](https://github.com/rootsiemen/loophalt/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rootsiemen/loophalt)](https://github.com/rootsiemen/loophalt/releases)
+[![License: MIT](https://img.shields.io/github/license/rootsiemen/loophalt)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/rootsiemen/loophalt)](https://github.com/rootsiemen/loophalt/stargazers)
 
-🌐 **Website:** https://frinjo.me/loophole · 📦 **Latest release:** [v1.3.0](https://github.com/rootsiemen/loophole/releases/tag/v1.3.0)
+🌐 **Website:** https://frinjo.me/loophalt · 📦 **Latest release:** [v1.4.0](https://github.com/rootsiemen/loophalt/releases/tag/v1.4.0)
+
+> **Renamed in v1.4.0:** Loophalt was previously called **Loophole**. Old
+> commands (`python3 loophole.py ...`), `.loophole.json` configs and
+> `.loopholeignore` files keep working — see the changelog.
 
 This project is tested with BrowserStack.
 
-**Loophole** is a zero-dependency static security scanner that finds the holes
+**Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
 crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
 and Dockerfiles, plus Terraform and Kubernetes manifests**. 99 rules, taint tracking, SARIF output — one Python file,
@@ -18,14 +22,14 @@ It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
 
 ```bash
-python3 loophole.py scan ./src
+python3 loophalt.py scan ./src
 # or, with the wrapper on your PATH:
-loophole scan ./src
+loophalt scan ./src
 ```
 
 ```text
-$ loophole scan ./app.py
-Loophole found 3 issue(s): 1 critical, 2 high
+$ loophalt scan ./app.py
+Loophalt found 3 issue(s): 1 critical, 2 high
 
 ── CRITICAL (1) ──────────────────────────────────────────────────
   CMD002 Command injection via shell (Python)
@@ -42,7 +46,7 @@ Loophole found 3 issue(s): 1 critical, 2 high
   › return conn.execute("SELECT * FROM users WHERE name = '" + name + "'")
 ```
 
-📊 **Measured, not marketed:** on a hand-labelled corpus Loophole detects
+📊 **Measured, not marketed:** on a hand-labelled corpus Loophalt detects
 72% of vulnerable files — 100% when the dangerous value is built at the
 sink — with the misses published too. Full method and numbers:
 [BENCHMARK.md](BENCHMARK.md).
@@ -50,7 +54,7 @@ sink — with the misses published too. Full method and numbers:
 ## Why another scanner?
 
 Most scanners are either heavyweight SaaS products or regex grep-scripts with
-noisy output. Loophole sits in the middle:
+noisy output. Loophalt sits in the middle:
 
 - **Single file, stdlib only** — no install, no dependencies, runs anywhere
   Python 3.8+ exists. Drop it into CI in seconds.
@@ -69,51 +73,51 @@ noisy output. Loophole sits in the middle:
 
 ```bash
 # scan a directory or file
-python3 loophole.py scan ./src
+python3 loophalt.py scan ./src
 
 # scan several paths in one invocation — one merged report, one exit code
-python3 loophole.py scan ./src ./tools extra.py
+python3 loophalt.py scan ./src ./tools extra.py
 
 # JSON report for tooling
-python3 loophole.py scan ./src --json report.json
+python3 loophalt.py scan ./src --json report.json
 
 # SARIF for GitHub code scanning
-python3 loophole.py scan ./src --sarif results.sarif
+python3 loophalt.py scan ./src --sarif results.sarif
 
 # GitHub workflow-command annotations: one ::error/::warning per finding,
 # shown inline on the PR diff with no SARIF upload step
-python3 loophole.py scan ./src --format annotations
+python3 loophalt.py scan ./src --format annotations
 # (--annotations is shorthand for --format annotations)
 
 # self-contained HTML report (inline CSS, no external assets)
-python3 loophole.py scan ./src --html report.html
+python3 loophalt.py scan ./src --html report.html
 
 # JUnit XML for CI dashboards (Jenkins, GitLab CI, Azure DevOps, CircleCI)
-python3 loophole.py scan ./src --junit report.xml
+python3 loophalt.py scan ./src --junit report.xml
 
 # GitLab SAST report for the Security Dashboard / merge request widget
-python3 loophole.py scan ./src --gitlab gl-sast-report.json
+python3 loophalt.py scan ./src --gitlab gl-sast-report.json
 
 # adopt on an existing codebase: record today's findings as a baseline,
 # then fail CI only on NEW ones
-python3 loophole.py scan ./src --write-baseline baseline.json
-python3 loophole.py scan ./src --baseline baseline.json
+python3 loophalt.py scan ./src --write-baseline baseline.json
+python3 loophalt.py scan ./src --baseline baseline.json
 
 # every finding carries a priority score and band (P1–P4) in the
 # terminal, JSON and SARIF reports — severity + taint verification +
 # rule class — so the fix-first order is obvious: clear the P1s first
 
 # show suggested fixes as diffs (read-only)
-python3 loophole.py scan ./src --fix-dry
+python3 loophalt.py scan ./src --fix-dry
 
 # list all rules
-python3 loophole.py scan --rules .
+python3 loophalt.py scan --rules .
 
 # show what one rule checks, its severity and how to fix it
-python3 loophole.py scan --explain SEC001
+python3 loophalt.py scan --explain SEC001
 
 # only critical findings, skip tests
-python3 loophole.py scan ./src --severity critical --exclude 'tests/*'
+python3 loophalt.py scan ./src --severity critical --exclude 'tests/*'
 ```
 
 Exit code is **1** when any critical/high finding exists (CI-friendly),
@@ -122,7 +126,7 @@ Exit code is **1** when any critical/high finding exists (CI-friendly),
 Use `--fail-on {critical,high,medium,never}` to change the threshold
 (default: `high`). `--fail-on medium` also fails on medium findings;
 `--fail-on never` always exits **0** (report-only). The threshold compares
-against post-override severities (`.loophole.json`), and suppressed findings
+against post-override severities (`.loophalt.json`), and suppressed findings
 are excluded. `--severity` is the minimum severity for the *whole run*:
 findings below it appear in no output — console, JSON/SARIF/HTML/JUnit/
 GitLab reports, summary counts and baseline records — and never affect the
@@ -131,41 +135,41 @@ survive `--severity`, so `--severity critical --fail-on medium` exits 1 only
 when a critical finding survives. Usage errors still exit 2.
 
 When several paths are given, each root is scanned with its own
-`.loophole.json` and `.loopholeignore`, and all findings are merged into
+`.loophalt.json` and `.loophaltignore`, and all findings are merged into
 the single report pipeline (text / JSON / SARIF / HTML / JUnit / GitLab /
 baseline / exit code). A file reachable through two of the paths is
 reported once: it is scanned under each path's own config, so the
 result is the union of the separate runs regardless of path order, and
 ignored-file tallies sum across roots. The shown severity comes from the
 first path (in argument order) that reports the finding, so that path's
-`.loophole.json` overrides apply; `--fail-on` uses the most severe copy,
+`.loophalt.json` overrides apply; `--fail-on` uses the most severe copy,
 so the exit code does not depend on path order.
 
 ## Docker
 
 No local Python needed — scan from the container image instead.
-The image is `python:3.12-slim`, contains only `loophole.py`
+The image is `python:3.12-slim`, contains only `loophalt.py`
 (stdlib only, no extra dependencies), and runs as a non-root user.
 
 ```bash
-docker build -t loophole .
-docker run --rm -v "$PWD:/src" loophole scan /src
+docker build -t loophalt .
+docker run --rm -v "$PWD:/src" loophalt scan /src
 ```
 
 ### Published image (GHCR)
 
 On every release, the smoke-tested image is published to GitHub
-Container Registry as `ghcr.io/rootsiemen/loophole:<tag>` and
+Container Registry as `ghcr.io/rootsiemen/loophalt:<tag>` and
 `:latest` — no local build needed:
 
 ```bash
-docker pull ghcr.io/rootsiemen/loophole:latest
-docker run --rm -v "$PWD:/src" ghcr.io/rootsiemen/loophole:latest scan /src
+docker pull ghcr.io/rootsiemen/loophalt:latest
+docker run --rm -v "$PWD:/src" ghcr.io/rootsiemen/loophalt:latest scan /src
 ```
 
 For a specific release, replace `latest` with the tag, for
-example `ghcr.io/rootsiemen/loophole:v1.2.0`. The entrypoint is
-the same (`python3 loophole.py`), so all `scan` arguments work
+example `ghcr.io/rootsiemen/loophalt:v1.2.0`. The entrypoint is
+the same (`python3 loophalt.py`), so all `scan` arguments work
 unchanged.
 
 That mounts the current directory at `/src` inside the container
@@ -175,8 +179,8 @@ and scans it. The exit code is the same as the local scanner:
 Scan a single file or a different directory the same way:
 
 ```bash
-docker run --rm -v "$PWD:/src" loophole scan /src/tests/fixtures/py_vuln.py
-docker run --rm -v "$PWD:/src" loophole scan /src --json /src/report.json
+docker run --rm -v "$PWD:/src" loophalt scan /src/tests/fixtures/py_vuln.py
+docker run --rm -v "$PWD:/src" loophalt scan /src --json /src/report.json
 ```
 
 Note: with `--json`, `--sarif`, `--html` or `--junit`, write the report to a
@@ -185,7 +189,7 @@ path under `/src` so the file lands in your mounted directory.
 
 ## GitHub Action
 
-Run Loophole on every push and pull request, with findings uploaded to
+Run Loophalt on every push and pull request, with findings uploaded to
 GitHub code scanning (your repo's **Security** tab):
 
 ```yaml
@@ -198,11 +202,11 @@ permissions:
   security-events: write   # required for the SARIF upload
 
 jobs:
-  loophole:
+  loophalt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rootsiemen/loophole@v1
+      - uses: rootsiemen/loophalt@v1
 ```
 
 Options (all optional):
@@ -213,7 +217,7 @@ Options (all optional):
 | `severity` | `medium` | Minimum severity to report: `critical`, `high` or `medium` |
 | `fail-on` | `high` | Lowest severity that fails the scan: `critical`, `high`, `medium` or `never` (report-only). `severity` still controls which findings are reported |
 | `exclude` | — | Comma-separated directory names to skip |
-| `config` | — | Config file (default: `.loophole.json` in the scanned root, if present) |
+| `config` | — | Config file (default: `.loophalt.json` in the scanned root, if present) |
 | `baseline` | — | Baseline file: findings recorded in it are hidden, so a scan passes on known findings but still fails on new ones |
 | `upload-sarif` | `true` | Upload the SARIF report to code scanning |
 | `fail-on-findings` | `true` | Fail the step when findings at or above the `fail-on` threshold exist |
@@ -222,36 +226,36 @@ Options (all optional):
 Example — scan only `src`, never block the build:
 
 ```yaml
-      - uses: rootsiemen/loophole@v1
+      - uses: rootsiemen/loophalt@v1
         with:
           path: src
           fail-on-findings: "false"
 ```
 
-Example — adopt Loophole on a legacy codebase with a baseline:
+Example — adopt Loophalt on a legacy codebase with a baseline:
 
 ```yaml
-      - uses: rootsiemen/loophole@v1
+      - uses: rootsiemen/loophalt@v1
         with:
-          baseline: loophole-baseline.json
+          baseline: loophalt-baseline.json
 ```
 
 Generate the baseline first and commit it:
 
 ```bash
-python3 loophole.py scan . --write-baseline loophole-baseline.json
+python3 loophalt.py scan . --write-baseline loophalt-baseline.json
 ```
 
 Findings already recorded in the baseline are hidden, so the workflow
 passes on the known findings — but any new finding still fails the build,
 which is how a legacy codebase adopts the scanner without failing every
 build on day one. A `config` input works the same way for a
-`.loophole.json` kept in a non-standard location:
+`.loophalt.json` kept in a non-standard location:
 
 ```yaml
-      - uses: rootsiemen/loophole@v1
+      - uses: rootsiemen/loophalt@v1
         with:
-          config: config/loophole.json
+          config: config/loophalt.json
 ```
 
 ## Pre-commit
@@ -261,36 +265,36 @@ Catch findings before they are committed, with the
 
 ```yaml
 repos:
-  - repo: https://github.com/rootsiemen/loophole
+  - repo: https://github.com/rootsiemen/loophalt
     rev: v1.2.2
     hooks:
-      - id: loophole
+      - id: loophalt
 ```
 
 The hook scans every staged JavaScript, TypeScript, Python, Go, PHP and Ruby
 file and fails the commit when a file has critical or high findings
 (the scanner's default exit behaviour). Until the package is
 pip-installable (issue #21), the hook runs from a checkout of this
-repository via a small wrapper script, because `loophole scan` is not
+repository via a small wrapper script, because `loophalt scan` is not
 yet installed as a console entry point.
 
 ## AI agent skill
 
-Loophole ships as an installable **agent skill** (the open SKILL.md
+Loophalt ships as an installable **agent skill** (the open SKILL.md
 format used by Claude Code and other coding agents):
-[`skills/loophole-security-scan/`](skills/loophole-security-scan/SKILL.md)
+[`skills/loophalt-security-scan/`](skills/loophalt-security-scan/SKILL.md)
 teaches an agent the full workflow — choosing between a full scan, a
 `--diff` PR scan and a `--history` secrets audit, triaging findings
 from the JSON report (including taint traces), fixing them with each
 finding's own guidance, and proving every fix with a re-scan. Copy the
 folder into your agent's skills directory (e.g. `.claude/skills/`) and
-the agent will reach for Loophole whenever a security review, a
+the agent will reach for Loophalt whenever a security review, a
 pre-commit check or a secrets audit comes up. The folder's
 `REFERENCE.md` carries the full command and rule tables.
 
 ## MCP server
 
-`loophole_mcp.py` is a zero-dependency **MCP server** (stdio transport)
+`loophalt_mcp.py` is a zero-dependency **MCP server** (stdio transport)
 that puts the scanner inside MCP clients such as Claude Code and
 Cursor. It exposes three tools — `scan` (full, `--diff` or `--history`
 scans), `explain_rule` and `list_rules` — and relays the scanner's own
@@ -298,9 +302,9 @@ JSON report, so the agent sees rule IDs, severities, locations and
 fixes. Point your client at it:
 
 ```json
-{ "mcpServers": { "loophole": {
+{ "mcpServers": { "loophalt": {
     "command": "python3",
-    "args": ["/path/to/loophole_mcp.py"] } } }
+    "args": ["/path/to/loophalt_mcp.py"] } } }
 ```
 
 ## Shell completions
@@ -310,11 +314,11 @@ Tab-completion for `bash` and `zsh` lives in `completions/`:
 ```bash
 # bash — copy the script into your completions directory, then start
 # a new shell (or `source` it for the current session only)
-cp completions/loophole.bash ~/.local/share/bash-completion/completions/loophole
+cp completions/loophalt.bash ~/.local/share/bash-completion/completions/loophalt
 
 # zsh — copy the file to a directory on your fpath, then re-run compinit
 mkdir -p ~/.zsh/completions
-cp completions/_loophole ~/.zsh/completions/_loophole
+cp completions/_loophalt ~/.zsh/completions/_loophalt
 rm -f ~/.zcompdump; compinit
 ```
 
@@ -330,13 +334,13 @@ Both complete the `scan` subcommand, every `scan` flag, the
 the report/config options (`--json`, `--sarif`, `--html`, `--junit`,
 `--gitlab`, `--config`, `--baseline`, `--write-baseline`, `--cache`), rule IDs for
 `--explain`, and files/directories for the scan target. The selftest
-suite checks that every flag in `loophole scan --help` appears in both
+suite checks that every flag in `loophalt scan --help` appears in both
 files, so the completions cannot silently drift from the CLI.
 
 ## Example output
 
 ```
-Loophole found 3 issue(s): 1 critical, 2 high, 0 medium
+Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
 
 ── CRITICAL (1) ──────────────────────────────────────────────
   CMD001 Command injection via child_process (JS/TS)
@@ -356,7 +360,7 @@ The catalogue is also available as JSON — the same fields
 list by hand:
 
 ```console
-python3 loophole.py scan --rules --json rules.json
+python3 loophalt.py scan --rules --json rules.json
 ```
 
 That writes one object per rule with `id`, `languages`, `severity`,
@@ -469,7 +473,7 @@ path (when tracked), *why it matters*, and a *fix suggestion*.
 
 ## Taint tracking (v1)
 
-Loophole performs lightweight intra-file taint analysis:
+Loophalt performs lightweight intra-file taint analysis:
 
 1. **Sources** — assignments from `req.query` / `req.body` / `req.params`,
    `ctx.query` / `ctx.request.body` (Koa), `request.query` / `request.body`
@@ -498,19 +502,19 @@ deeper analysis is on the roadmap.
 name: security-scan
 on: [push, pull_request]
 jobs:
-  loophole:
+  loophalt:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Run Loophole
-        run: python3 loophole.py scan ./src --sarif loophole.sarif
+      - name: Run Loophalt
+        run: python3 loophalt.py scan ./src --sarif loophalt.sarif
       - name: Upload SARIF
         uses: github/codeql-action/upload-sarif@v3
         with:
-          sarif_file: loophole.sarif
+          sarif_file: loophalt.sarif
 ```
 
 The step fails (exit 1) when critical/high findings exist, and results
@@ -525,8 +529,8 @@ report — `::error` for critical/high, `::warning` for medium — with
 workflow-command spec. No SARIF upload step is needed:
 
 ```yaml
-      - name: Run Loophole
-        run: python3 loophole.py scan ./src --format annotations
+      - name: Run Loophalt
+        run: python3 loophalt.py scan ./src --format annotations
 ```
 
 The exit code is unchanged (1 when critical/high findings exist), the
@@ -539,22 +543,22 @@ When a finding is a false positive (or a risk you've accepted), silence it
 inline — no config file needed:
 
 ```python
-token = derive_token(salt)  # loophole: skip=SEC005
+token = derive_token(salt)  # loophalt: skip=SEC005
 ```
 
 ```js
-// loophole: skip=CORS001  (bare form silences every rule on the line)
+// loophalt: skip=CORS001  (bare form silences every rule on the line)
 res.setHeader('Access-Control-Allow-Origin', '*');
 ```
 
-Comma-separated rule ids are supported: `# loophole: skip=SEC001,SEC005`.
+Comma-separated rule ids are supported: `# loophalt: skip=SEC001,SEC005`.
 Use suppressions sparingly — each one is a hole you're choosing not to see.
 
-`loophole:ignore` is an alias with a space-separated form, handy in
+`loophalt:ignore` is an alias with a space-separated form, handy in
 languages where `=` looks odd in comments:
 
 ```js
-res.cookie('session', id, opts);  // loophole:ignore COOKIE001
+res.cookie('session', id, opts);  // loophalt:ignore COOKIE001
 ```
 
 A suppression comment can also sit on the line immediately **above** the
@@ -563,7 +567,7 @@ code, long SQL strings, generated code you cannot reformat) where there is
 nowhere to put a trailing comment:
 
 ```python
-# loophole:ignore EVAL001
+# loophalt:ignore EVAL001
 eval(user_input)
 ```
 
@@ -575,7 +579,7 @@ findings two lines down.
 
 ## Configuration
 
-Drop a `.loophole.json` in the directory you scan (or point `--config`
+Drop a `.loophalt.json` in the directory you scan (or point `--config`
 at any file) to tune the scan per project:
 
 ```json
@@ -613,9 +617,9 @@ at any file) to tune the scan per project:
 A broken config file prints a warning and is ignored — a scan never
 dies because of its config.
 
-## Ignoring files (`.loopholeignore`)
+## Ignoring files (`.loophaltignore`)
 
-Commit a `.loopholeignore` in the directory you scan to skip files
+Commit a `.loophaltignore` in the directory you scan to skip files
 and directories, gitignore-style — one pattern per line:
 
 ```
@@ -643,7 +647,7 @@ directories, and the count appears as `ignored` in the JSON summary
 the command line follows the ignore file too — it no longer bypasses
 it — so re-include such a file with `!pattern`. `--exclude` and the
 config `exclude` keep working and combine with the ignore file.
-Removing `.loopholeignore` restores the skipped findings. When a
+Removing `.loophaltignore` restores the skipped findings. When a
 scan finds no scannable files because they were all ignored or
 excluded, the warning says so instead of claiming nothing scannable
 was found.
@@ -655,10 +659,10 @@ byte in the first 8 KB) or larger than `--max-size` kilobytes
 (default 1024 KB; `0` disables the size cap):
 
 ```bash
-python3 loophole.py scan ./src --max-size 512
+python3 loophalt.py scan ./src --max-size 512
 ```
 
-Skipped files are counted separately from `.loopholeignore` skips:
+Skipped files are counted separately from `.loophaltignore` skips:
 the count appears as `skipped` in the JSON summary
 (`summary.skipped`) and on the terminal. Skipping happens before
 the cache lookup, so a skipped file is never hashed or cached.
@@ -669,13 +673,13 @@ Adopting a scanner on an existing codebase usually means a wall of
 findings you can't fix today. Record them once:
 
 ```bash
-python3 loophole.py scan ./src --write-baseline baseline.json
+python3 loophalt.py scan ./src --write-baseline baseline.json
 ```
 
 Commit `baseline.json`, and later scans hide everything in it:
 
 ```bash
-python3 loophole.py scan ./src --baseline baseline.json
+python3 loophalt.py scan ./src --baseline baseline.json
 ```
 
 CI then fails only on **new** findings. Entries are keyed by rule,
@@ -687,15 +691,15 @@ Repeat scans of a large tree re-analyse every file. Opt in to a cache
 to skip unchanged files:
 
 ```bash
-python3 loophole.py scan ./src --cache .loophole-cache.json
+python3 loophalt.py scan ./src --cache .loophalt-cache.json
 ```
 
 - The first run is a cold cache (everything scanned); the second
   reuses stored findings for files that did not change.
 - Entries are keyed by file path plus size, mtime and a SHA-256 of the
   contents, so editing a file invalidates only that file's entry.
-- The cache also records the Loophole version and the scan config: a
-  Loophole upgrade or a config change (disabled rules, severity
+- The cache also records the Loophalt version and the scan config: a
+  Loophalt upgrade or a config change (disabled rules, severity
   overrides) invalidates the whole cache automatically.
 - Baseline and severity filtering still apply after cache retrieval,
   so a cached run produces exactly the same findings as an uncached
@@ -712,8 +716,8 @@ Scanning is single-threaded by default, which dominates CI time on
 multi-thousand-file repos. Spread the work over a process pool:
 
 ```bash
-python3 loophole.py scan ./src --jobs 4
-python3 loophole.py scan ./src --jobs 0   # one worker per CPU
+python3 loophalt.py scan ./src --jobs 4
+python3 loophalt.py scan ./src --jobs 0   # one worker per CPU
 ```
 
 - `--jobs 1` (the default) is the current sequential behaviour;
@@ -733,7 +737,7 @@ python3 loophole.py scan ./src --jobs 0   # one worker per CPU
 ## HTML report
 
 ```bash
-python3 loophole.py scan ./src --html report.html
+python3 loophalt.py scan ./src --html report.html
 ```
 
 Produces a single self-contained HTML file — inline CSS, no external
@@ -743,7 +747,7 @@ file/line, the code snippet, why it matters and the fix.
 ## JUnit report
 
 ```bash
-python3 loophole.py scan ./src --junit report.xml
+python3 loophalt.py scan ./src --junit report.xml
 ```
 
 Produces a JUnit XML report for CI systems that ingest test-style
@@ -762,24 +766,24 @@ and other report formats are unchanged.
 ## GitLab SAST report
 
 ```bash
-python3 loophole.py scan ./src --gitlab gl-sast-report.json
+python3 loophalt.py scan ./src --gitlab gl-sast-report.json
 ```
 
 Produces a GitLab SAST report (schema 15.x) for the Security
 Dashboard and the merge request widget: one `vulnerability` per
 finding, with a stable `id` (a hash of rule + file + snippet, so the
 same finding keeps the same id across scans), `category: "sast"`,
-`severity` mapped from Loophole's `critical`/`high`/`medium` onto
+`severity` mapped from Loophalt's `critical`/`high`/`medium` onto
 GitLab's `Critical`/`High`/`Medium`, the rule id in `identifiers`
 (with a link to the rule docs), and `location` (`file`,
 `start_line`). A clean scan emits an empty `vulnerabilities` list.
 Wire it into `.gitlab-ci.yml`:
 
 ```yaml
-loophole:
+loophalt:
   image: python:3.12-slim
   script:
-    - python3 loophole.py scan ./src --gitlab gl-sast-report.json
+    - python3 loophalt.py scan ./src --gitlab gl-sast-report.json
   artifacts:
     reports:
       sast: gl-sast-report.json
@@ -788,13 +792,13 @@ loophole:
 ## Project layout
 
 ```
-loophole/
-├── loophole.py            # the scanner (single file, stdlib only)
+loophalt/
+├── loophalt.py            # the scanner (single file, stdlib only)
 ├── completions/           # shell completions for bash and zsh
-│   ├── loophole.bash
-│   └── _loophole
+│   ├── loophalt.bash
+│   └── _loophalt
 ├── Dockerfile               # container image: python:3.12-slim, non-root, stdlib only
-├── loophole                # shell wrapper: loophole scan <path>
+├── loophalt                # shell wrapper: loophalt scan <path>
 ├── README.md
 └── tests/
     ├── selftest.py        # python3 tests/selftest.py
@@ -803,17 +807,17 @@ loophole/
 
 ## Contributing
 
-1. New rules go in `loophole.py`: write a `rule_XXXnnn(ctx)` function
+1. New rules go in `loophalt.py`: write a `rule_XXXnnn(ctx)` function
    returning a list of findings, register it in `RULES` with its languages.
 2. Add a vulnerable fixture *and* a clean counterpart under
    `tests/fixtures/` — the clean one must produce **zero** findings.
 3. Run `python3 tests/selftest.py` and the dogfood check below before
    submitting.
 
-**Dogfood rule:** every change must keep `python3 loophole.py scan loophole.py`
+**Dogfood rule:** every change must keep `python3 loophalt.py scan loophalt.py`
 clean (exit 0).
 
 ## License
 
-MIT — see `LICENSE`. Loophole is free and non-commercial: no paid tiers, no telemetry, no usage restrictions beyond the MIT terms.
+MIT — see `LICENSE`. Loophalt is free and non-commercial: no paid tiers, no telemetry, no usage restrictions beyond the MIT terms.
 

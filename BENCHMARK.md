@@ -1,12 +1,12 @@
-# Loophole Accuracy Benchmark — v1
+# Loophalt Accuracy Benchmark — v1
 
-An honest, reproducible accuracy check of the [Loophole](https://github.com/rootsiemen/loophole)
+An honest, reproducible accuracy check of the [Loophalt](https://github.com/rootsiemen/loophalt)
 static security scanner against a hand-labelled corpus of vulnerable and
 clean code samples.
 
 | | |
 |---|---|
-| Scanner | Loophole **v1.2.2** (single-file `loophole.py`) |
+| Scanner | Loophalt **v1.2.2** (single-file `loophalt.py`) |
 | Scanner commit | `beead92ae59a78c1d42a88c5094b638438fee601` (main, 2026-11-30) |
 | Benchmark date | 2026-11-30 |
 | Corpus | 43 files — 25 vulnerable, 18 clean |
@@ -25,7 +25,7 @@ clean code samples.
 | False-positive findings | 5 total (3 app-configuration heuristics, 2 substantive) |
 | Total findings across corpus | 29 |
 
-The split is the story of this benchmark: Loophole detects **every**
+The split is the story of this benchmark: Loophalt detects **every**
 vulnerability in the corpus when the dangerous value is constructed at the
 sink (concatenated into the query/command/markup in the sink call itself),
 and **none** of them when the same payload is first assembled into an
@@ -34,8 +34,8 @@ intermediate variable — the shape a large share of real-world code takes.
 ## Methodology
 
 **Corpus design.** Each vulnerable file contains exactly one known
-vulnerability of a class a Loophole rule claims to detect (rule list taken
-from `loophole.py scan --rules`). Each clean file is the secure counterpart
+vulnerability of a class a Loophalt rule claims to detect (rule list taken
+from `loophalt.py scan --rules`). Each clean file is the secure counterpart
 of a vulnerable pattern (parameterized queries, environment secrets,
 argument-array process execution, escaped output, bcrypt, …) and should
 produce no findings. Labels live in `corpus/labels.json`; every sample also
@@ -196,7 +196,7 @@ they are one finding per app, not per file.
 
 ## What this means for adopters
 
-Loophole, out of the box, is a reliable detector for the *direct* form of
+Loophalt, out of the box, is a reliable detector for the *direct* form of
 the injection, XSS, command-execution, secret and weak-crypto patterns it
 covers — 18 of 18 such samples were caught, across all five languages,
 with zero false positives on the corresponding secure counterparts
@@ -204,7 +204,7 @@ with zero false positives on the corresponding secure counterparts
 passed silently). Its current blind spot is data-flow depth: payloads
 assembled in intermediate variables — a common refactoring of the same
 bugs — pass undetected in every language tested, and formatter-wrapped
-sink calls can evade line-scoped matching. Teams adopting Loophole today
+sink calls can evade line-scoped matching. Teams adopting Loophalt today
 should treat it as a fast first-pass linter for direct patterns, not as
 their only SAST layer for injection-class bugs.
 
@@ -223,4 +223,4 @@ their only SAST layer for injection-class bugs.
 - `corpus/` — the 43 labelled samples (`corpus/labels.json` is the manifest)
 - `run_benchmark.py` — the runner (stdlib only)
 - `results.json` — full machine-readable results of the run reported here
-- `repo/` — pristine clone of rootsiemen/loophole used for the run (unmodified)
+- `repo/` — pristine clone of rootsiemen/loophalt used for the run (unmodified)

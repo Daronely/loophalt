@@ -1,10 +1,10 @@
-#compdef loophole
-# Zsh completion for loophole (https://github.com/rootsiemen/loophole).
+#compdef loophalt
+# Zsh completion for loophalt (https://github.com/rootsiemen/loophalt).
 #
 # Install: copy this file to a directory on your fpath
 # (e.g. ~/.zsh/completions), then re-run compinit:
 #
-#   cp completions/_loophole ~/.zsh/completions/_loophole
+#   cp completions/_loophalt ~/.zsh/completions/_loophalt
 #   rm -f ~/.zcompdump; compinit
 #
 # Completes the `scan` subcommand, every `scan` flag, the `--severity`
@@ -13,15 +13,15 @@
 # command takes several paths, issue #47).
 # See README.md ("Shell completions").
 
-_loophole_rule_ids() {
+_loophalt_rule_ids() {
     local -a ids
-    if (( $+commands[loophole] )); then
-        ids=(${(f)"$(loophole scan --rules . 2>/dev/null | grep -oE '[A-Z]+[0-9]{3}' | sort -u)"})
+    if (( $+commands[loophalt] )); then
+        ids=(${(f)"$(loophalt scan --rules . 2>/dev/null | grep -oE '[A-Z]+[0-9]{3}' | sort -u)"})
     fi
     _describe 'rule ID' ids
 }
 
-_loophole() {
+_loophalt() {
     local -a subcommands
     subcommands=('scan:scan a file or directory')
     if (( CURRENT == 2 )); then
@@ -53,11 +53,11 @@ _loophole() {
                 '--cache[opt-in incremental cache file]:cache file:_files' \
                 '--jobs[scan files with N parallel workers]:workers:' \
                 '--rules[list all rule IDs and exit]' \
-                '--explain[show detail for one rule ID and exit]:rule ID:_loophole_rule_ids' \
+                '--explain[show detail for one rule ID and exit]:rule ID:_loophalt_rule_ids' \
                 '--diff[only report findings on lines changed vs this git ref]:ref:' \
                 '--history[scan git history (all refs) instead of the working tree]'
             ;;
     esac
 }
 
-_loophole "$@"
+_loophalt "$@"

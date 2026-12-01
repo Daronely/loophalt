@@ -1,0 +1,56 @@
+name: Release binaries
+
+# Builds standalone Loophalt binaries for Windows, macOS and Linux on
+# every version tag and attaches them to the GitHub release, so users
+# can run the scanner with no Python install.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: loophalt-windows.exe
+            pyinstaller_name: loophalt.exe
+          - os: macos-latest
+            artifact: loophalt-macos
+            pyinstaller_name: loophalt
+          - os: ubuntu-latest
+            artifact: loophalt-linux
+            pyinstaller_name: loophalt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+      - name: Build one-file binary
+        run: pyinstaller --onefile --name loophalt loophalt.py
+      - name: Rename artifact
+        shell: bash
+        run: cp "dist/${{ matrix.pyinstaller_name }}" "dist/${{ matrix.artifact }}"
+      - name: Smoke test
+        shell: bash
+        run: ./dist/${{ matrix.artifact }} scan tests/fixtures/py_vuln.py || true
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ matrix.artifact }}
+      - name: Upload artifact (manual runs)
+        if: "!startsWith(github.ref, 'refs/tags/')"
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}

@@ -1,15 +1,15 @@
-# Bash completion for loophole (https://github.com/rootsiemen/loophole).
+# Bash completion for loophalt (https://github.com/rootsiemen/loophalt).
 #
 # Install: copy this file into your bash-completion directory, then
 # start a new shell (or `source` it for the current session only):
 #
-#   cp completions/loophole.bash ~/.local/share/bash-completion/completions/loophole
+#   cp completions/loophalt.bash ~/.local/share/bash-completion/completions/loophalt
 #
 # Completes the `scan` subcommand, every `scan` flag, the `--severity`
 # choices, file paths for the report/config options, rule IDs for
 # `--explain`, and files/directories for the scan target.
 # See README.md ("Shell completions").
-_loophole() {
+_loophalt() {
     local cur prev sub
     local -a flags=(
         -h --help
@@ -41,7 +41,7 @@ _loophole() {
         return 0
     fi
 
-    # Find the subcommand: the first non-flag word after `loophole`.
+    # Find the subcommand: the first non-flag word after `loophalt`.
     sub=""
     local i
     for (( i=1; i < COMP_CWORD; i++ )); do
@@ -83,8 +83,8 @@ _loophole() {
                     ;;
                 --explain)
                     local -a ids=()
-                    if command -v loophole >/dev/null 2>&1; then
-                        mapfile -t ids < <(loophole scan --rules . 2>/dev/null | grep -oE '[A-Z]+[0-9]{3}' | sort -u)
+                    if command -v loophalt >/dev/null 2>&1; then
+                        mapfile -t ids < <(loophalt scan --rules . 2>/dev/null | grep -oE '[A-Z]+[0-9]{3}' | sort -u)
                     fi
                     COMPREPLY=( $(compgen -W "${ids[*]}" -- "$cur") )
                     return 0
@@ -101,4 +101,4 @@ _loophole() {
     esac
 }
 
-complete -F _loophole loophole
+complete -F _loophalt loophalt

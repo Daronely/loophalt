@@ -1,24 +1,24 @@
-# Loophole — command & rule reference
+# Loophalt — command & rule reference
 
 Companion to `SKILL.md` in this folder. Generated from the scanner
-itself (`loophole scan --rules`); regenerate after any rule change.
+itself (`loophalt scan --rules`); regenerate after any rule change.
 
 ## Commands
 
 | Task | Command |
 | --- | --- |
-| Scan a path | `loophole scan <path>` |
-| Scan only lines changed vs a ref (PR work) | `loophole scan <path> --diff origin/main` |
-| Scan git history (all refs) for removed secrets | `loophole scan <repo> --history` |
-| Machine-readable findings | `loophole scan <path> --json out.json` |
-| SARIF for code-scanning UIs | `loophole scan <path> --sarif out.sarif` |
-| Minimum severity shown | `loophole scan <path> --severity high` |
-| Exit 1 at/above a severity (CI gate) | `loophole scan <path> --fail-on critical` |
-| Record accepted findings | `loophole scan <path> --write-baseline base.json` |
-| Scan against a baseline | `loophole scan <path> --baseline base.json` |
-| Silence one line (with a reason in review) | trailing or preceding-line `loophole:ignore` comment |
-| Explain one rule | `loophole scan --explain SQLI001 .` |
-| List all rules | `loophole scan --rules .` |
+| Scan a path | `loophalt scan <path>` |
+| Scan only lines changed vs a ref (PR work) | `loophalt scan <path> --diff origin/main` |
+| Scan git history (all refs) for removed secrets | `loophalt scan <repo> --history` |
+| Machine-readable findings | `loophalt scan <path> --json out.json` |
+| SARIF for code-scanning UIs | `loophalt scan <path> --sarif out.sarif` |
+| Minimum severity shown | `loophalt scan <path> --severity high` |
+| Exit 1 at/above a severity (CI gate) | `loophalt scan <path> --fail-on critical` |
+| Record accepted findings | `loophalt scan <path> --write-baseline base.json` |
+| Scan against a baseline | `loophalt scan <path> --baseline base.json` |
+| Silence one line (with a reason in review) | trailing or preceding-line `loophalt:ignore` comment |
+| Explain one rule | `loophalt scan --explain SQLI001 .` |
+| List all rules | `loophalt scan --rules .` |
 
 Exit codes: `0` clean at the `--fail-on` threshold, `1` findings at or
 above it, `2` usage/environment errors (missing path, bad git ref).

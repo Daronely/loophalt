@@ -1,4 +1,4 @@
 #!/bin/sh
-# Loophole launcher — runs the scanner with the system Python 3.
-# Usage: loophole scan <path> [<path> ...] [options]
-exec python3 "$(dirname "$0")/loophole.py" "$@"
+# Loophole was renamed to Loophalt in v1.4.0 — this launcher still works.
+echo "loophole: renamed to Loophalt - please use the loophalt launcher." >&2
+exec python3 "$(dirname "$0")/loophalt.py" "$@"

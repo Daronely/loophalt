@@ -1,6 +1,6 @@
-name: Loophole Action self-test
+name: Loophalt Action self-test
 
-# Exercises the Loophole GitHub Action (action.yml) against the test
+# Exercises the Loophalt GitHub Action (action.yml) against the test
 # fixtures on every push and pull request. The fixtures are intentionally
 # vulnerable, so the scan must find issues — but this job must not fail.
 
@@ -19,8 +19,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Run Loophole Action on fixtures
-        id: loophole
+      - name: Run Loophalt Action on fixtures
+        id: loophalt
         uses: ./
         with:
           path: tests/fixtures
@@ -30,10 +30,10 @@ jobs:
       - name: Verify SARIF was produced
         shell: bash
         run: |
-          test -s loophole-results.sarif
+          test -s loophalt-results.sarif
           python3 -c "
           import json
-          d = json.load(open('loophole-results.sarif'))
+          d = json.load(open('loophalt-results.sarif'))
           n = len(d['runs'][0]['results'])
           print(f'SARIF results: {n}')
           assert n > 0, 'expected findings in the vulnerable fixtures'
@@ -42,5 +42,5 @@ jobs:
       - name: Keep SARIF as artifact
         uses: actions/upload-artifact@v4
         with:
-          name: loophole-sarif
-          path: loophole-results.sarif
+          name: loophalt-sarif
+          path: loophalt-results.sarif

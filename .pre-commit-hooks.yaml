@@ -1,15 +1,15 @@
-# Loophole pre-commit hook.
+# Loophalt pre-commit hook.
 #
 # The package is pip-installable (pyproject.toml, issue #21), so this is a
-# `language: python` hook whose entry is the installed `loophole` console
+# `language: python` hook whose entry is the installed `loophalt` console
 # script. It replaces the interim `language: script` wrapper from issue #53.
 #
-# The hook runs `loophole scan` on every staged file in one invocation
+# The hook runs `loophalt scan` on every staged file in one invocation
 # (issue #47) and fails the commit if any file has critical/high findings
 # (the scanner's default exit behaviour: exit 1).
-- id: loophole
-  name: Loophole security scan
+- id: loophalt
+  name: Loophalt security scan
   description: Static security scan for hardcoded secrets, SQLi, XSS, command injection and more.
-  entry: loophole scan
+  entry: loophalt scan
   language: python
   types_or: [javascript, jsx, ts, tsx, python, go, php, ruby, erb]

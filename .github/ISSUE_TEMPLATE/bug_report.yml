@@ -6,19 +6,19 @@ body:
   - type: textarea
     attributes:
       label: What happened?
-      description: What did Loophole report (or miss)? Paste the finding or the command output.
+      description: What did Loophalt report (or miss)? Paste the finding or the command output.
     validations:
       required: true
   - type: input
     attributes:
       label: Command you ran
-      placeholder: python3 loophole.py scan ./my-project
+      placeholder: python3 loophalt.py scan ./my-project
     validations:
       required: true
   - type: textarea
     attributes:
       label: Smallest code sample that triggers it
-      description: A minimal file Loophole gets wrong. False-positive samples usually become regression fixtures.
+      description: A minimal file Loophalt gets wrong. False-positive samples usually become regression fixtures.
       render: text
     validations:
       required: true
@@ -29,5 +29,5 @@ body:
       required: true
   - type: input
     attributes:
-      label: Loophole version and Python version
+      label: Loophalt version and Python version
       placeholder: v1.0.0, Python 3.12

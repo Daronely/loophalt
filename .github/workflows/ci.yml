@@ -1,6 +1,6 @@
 name: CI — selftest suite
 
-# Runs the Loophole self-test suite (tests/selftest.py, unittest cases
+# Runs the Loophalt self-test suite (tests/selftest.py, unittest cases
 # covering rule fixtures, config handling, baselines, severity validation
 # and output formats) on every push to main and on every pull request
 # (issue #20). A PR that breaks the suite must fail CI instead of

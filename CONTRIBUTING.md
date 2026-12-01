@@ -1,24 +1,24 @@
-# Contributing to Loophole
+# Contributing to Loophalt
 
-Thanks for helping make codebases safer. Loophole is a single-file Python
-scanner (`loophole.py`) with zero dependencies — contributions should keep it
+Thanks for helping make codebases safer. Loophalt is a single-file Python
+scanner (`loophalt.py`) with zero dependencies — contributions should keep it
 that way: standard library only, Python 3.8+.
 
 ## Getting started
 
 ```bash
-git clone https://github.com/rootsiemen/loophole
-cd loophole
-python3 loophole.py scan ./some-project
+git clone https://github.com/rootsiemen/loophalt
+cd loophalt
+python3 loophalt.py scan ./some-project
 python3 tests/selftest.py   # must pass before you open a PR
 ```
 
 No build step, no virtualenv, no pip install. If it needs a dependency, it
-doesn't belong in Loophole.
+doesn't belong in Loophalt.
 
 ## How rules work
 
-Every check is a function in `loophole.py` named `rule_<ID>` taking a scan
+Every check is a function in `loophalt.py` named `rule_<ID>` taking a scan
 context (`ctx`):
 
 ```python
@@ -66,7 +66,7 @@ Rule IDs are grouped by family:
 | `XXE`   | XML external entities                           |
 | `ZIP`   | unsafe archive extraction (Zip Slip)            |
 
-Run `python3 loophole.py scan --rules` for the authoritative list of rules
+Run `python3 loophalt.py scan --rules` for the authoritative list of rules
 and families — it always reflects the scanner, even if this table lags.
 
 A rule reports a `Finding` with a rule id, severity
@@ -77,13 +77,13 @@ fix it**. A finding without a fix suggestion is incomplete.
 ## Adding a new rule
 
 1. Pick the next free ID in the family (check the existing `rule_` functions).
-2. Write the rule in `loophole.py`. Prefer precise patterns and, where the
+2. Write the rule in `loophalt.py`. Prefer precise patterns and, where the
    family supports it, taint information over raw keyword matching — false
    positives are the enemy.
 3. Add a fixture: a small vulnerable sample (and a safe counterpart) under
    `tests/fixtures/`, and cover the rule in `tests/selftest.py`.
-4. Run the self-tests, then scan Loophole itself:
-   `python3 loophole.py scan .` must stay clean.
+4. Run the self-tests, then scan Loophalt itself:
+   `python3 loophalt.py scan .` must stay clean.
 5. Open a PR using the *New rule* issue/PR description: what it catches, the
    vulnerable pattern, and why the safe counterpart is safe.
 
@@ -96,8 +96,8 @@ becomes a regression fixture.
 ## Pull requests
 
 - One rule or one fix per PR; small PRs get reviewed the same day.
-- Keep the single-file design: everything ships in `loophole.py`.
-- Tests must pass (`python3 tests/selftest.py`) and Loophole must scan its
+- Keep the single-file design: everything ships in `loophalt.py`.
+- Tests must pass (`python3 tests/selftest.py`) and Loophalt must scan its
   own codebase clean.
 - By contributing you agree to the [Code of Conduct](CODE_OF_CONDUCT.md) and
   that your contribution is licensed under the project's MIT license.

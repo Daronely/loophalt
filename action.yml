@@ -1,4 +1,4 @@
-name: "Loophole Security Scan"
+name: "Loophalt Security Scan"
 description: "Zero-dependency static security scanner for JS, TS, Python, Go, PHP, Ruby, Dockerfiles, Terraform and Kubernetes — 99 rules, taint tracking and SARIF upload."
 author: "Muhamad Raza Haider"
 branding:
@@ -23,7 +23,7 @@ inputs:
     required: false
     default: ""
   config:
-    description: "Config file (default: .loophole.json in the scanned root, if present)"
+    description: "Config file (default: .loophalt.json in the scanned root, if present)"
     required: false
     default: ""
   baseline:
@@ -59,7 +59,7 @@ runs:
       with:
         python-version: ${{ inputs.python-version }}
 
-    - name: Run Loophole scan
+    - name: Run Loophalt scan
       id: scan
       shell: bash
       env:
@@ -70,7 +70,7 @@ runs:
         SCAN_CONFIG: ${{ inputs.config }}
         SCAN_BASELINE: ${{ inputs.baseline }}
       run: |
-        SARIF_FILE="loophole-results.sarif"
+        SARIF_FILE="loophalt-results.sarif"
         args=(scan "$SCAN_PATH" --sarif "$SARIF_FILE" --severity "$SCAN_SEVERITY" --fail-on "$SCAN_FAIL_ON" --no-color)
         if [ -n "$SCAN_EXCLUDE" ]; then
           args+=(--exclude "$SCAN_EXCLUDE")
@@ -82,23 +82,23 @@ runs:
           args+=(--baseline "$SCAN_BASELINE")
         fi
         set +e
-        python3 "${{ github.action_path }}/loophole.py" "${args[@]}"
+        python3 "${{ github.action_path }}/loophalt.py" "${args[@]}"
         code=$?
         set -e
         echo "exit_code=$code" >> "$GITHUB_OUTPUT"
         echo "sarif_file=$SARIF_FILE" >> "$GITHUB_OUTPUT"
-        echo "Loophole exit code: $code"
+        echo "Loophalt exit code: $code"
 
     - name: Upload SARIF to code scanning
       if: ${{ inputs.upload-sarif == 'true' }}
       uses: github/codeql-action/upload-sarif@v3
       with:
-        sarif_file: loophole-results.sarif
-        category: loophole
+        sarif_file: loophalt-results.sarif
+        category: loophalt
 
     - name: Fail on findings
       if: ${{ inputs.fail-on-findings == 'true' && steps.scan.outputs.exit_code != '0' }}
       shell: bash
       run: |
-        echo "::error::Loophole found security issues at or above the fail-on threshold. See the Security tab (code scanning) for details."
+        echo "::error::Loophalt found security issues at or above the fail-on threshold. See the Security tab (code scanning) for details."
         exit 1

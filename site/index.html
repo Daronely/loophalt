@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Loophole — Zero-Dependency Static Security Scanner</title>
-<meta name="description" content="Loophole is a static security scanner in a single Python file with zero dependencies. 61 checks for secrets, injection, XSS and more across JavaScript/TypeScript, Python, Go and PHP — with taint tracking and a fix for every finding.">
-<link rel="icon" type="image/x-icon" href="https://raw.githubusercontent.com/rootsiemen/loophole/main/assets/favicon.ico">
-<link rel="icon" type="image/png" sizes="32x32" href="https://raw.githubusercontent.com/rootsiemen/loophole/main/assets/favicon-32.png">
-<link rel="icon" type="image/png" sizes="192x192" href="https://raw.githubusercontent.com/rootsiemen/loophole/main/assets/favicon-192.png">
-<link rel="apple-touch-icon" sizes="180x180" href="https://raw.githubusercontent.com/rootsiemen/loophole/main/assets/apple-touch-icon.png">
+<title>Loophalt — Zero-Dependency Static Security Scanner</title>
+<meta name="description" content="Loophalt is a static security scanner in a single Python file with zero dependencies. 61 checks for secrets, injection, XSS and more across JavaScript/TypeScript, Python, Go and PHP — with taint tracking and a fix for every finding.">
+<link rel="icon" type="image/x-icon" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/favicon.ico">
+<link rel="icon" type="image/png" sizes="32x32" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/favicon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/apple-touch-icon.png">
 <style>
 :root{
   --bg:#0a0c10; --bg2:#0d1117; --panel:#0d1117; --panel2:#11161f;
@@ -142,7 +142,7 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
 
 <nav>
   <div class="wrap nav-in">
-    <a class="brand" href="/"><img src="https://raw.githubusercontent.com/rootsiemen/loophole/main/assets/logo.png" alt="Loophole logo">Loophole <span class="ver">v1.1.0</span></a>
+    <a class="brand" href="/"><img src="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/logo.png" alt="Loophalt logo">Loophalt <span class="ver">v1.1.0</span></a>
     <div class="nav-links">
       <a href="#rules">Rules</a>
       <a href="/tools.html">Tools</a>
@@ -150,7 +150,7 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
       <a href="#usage">Usage</a>
       <a href="#action">GitHub Action</a>
       <a href="#contribute">Contribute</a>
-      <a class="gh-btn" href="https://github.com/rootsiemen/loophole"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a>
+      <a class="gh-btn" href="https://github.com/rootsiemen/loophalt"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a>
     </div>
   </div>
 </nav>
@@ -159,18 +159,18 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
   <div class="wrap hero-in">
     <div class="eyebrow">// SAST · SECRETS · ZERO DEPENDENCIES</div>
     <h1>Find the security holes in your code — <span class="grad">before someone else does.</span></h1>
-    <p class="sub">Loophole is a static security scanner that ships as <strong>one Python file</strong> with <strong>zero dependencies</strong>. Point it at a codebase and it finds hardcoded secrets, injection flaws, XSS and more — then tells you <strong>why each one matters and how to fix it</strong>.</p>
+    <p class="sub">Loophalt is a static security scanner that ships as <strong>one Python file</strong> with <strong>zero dependencies</strong>. Point it at a codebase and it finds hardcoded secrets, injection flaws, XSS and more — then tells you <strong>why each one matters and how to fix it</strong>.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/rootsiemen/loophole">Get Loophole — it's free</a>
+      <a class="btn primary" href="https://github.com/rootsiemen/loophalt">Get Loophalt — it's free</a>
       <a class="btn" href="#output">See a real scan ↓</a>
     </div>
     <div class="hero-meta"><span>MIT LICENSE</span>·<span>PYTHON 3.8+</span>·<span>NO PIP INSTALL</span>·<span>RUNS OFFLINE</span></div>
 
     <div class="term fadein" id="output">
-      <div class="term-bar"><span class="dot" style="background:#f85149"></span><span class="dot" style="background:#d29922"></span><span class="dot" style="background:#3fb950"></span><span class="term-title">zsh — loophole scan</span></div>
-      <div class="term-body"><span class="t-prompt">➜ ~</span> <span class="t-cmd">python3 loophole.py scan ./api-server</span>
+      <div class="term-bar"><span class="dot" style="background:#f85149"></span><span class="dot" style="background:#d29922"></span><span class="dot" style="background:#3fb950"></span><span class="term-title">zsh — loophalt scan</span></div>
+      <div class="term-body"><span class="t-prompt">➜ ~</span> <span class="t-cmd">python3 loophalt.py scan ./api-server</span>
 
-<span style="color:#e6edf3;font-weight:700">Loophole found 55 issue(s): 9 critical, 29 high, 17 medium</span>
+<span style="color:#e6edf3;font-weight:700">Loophalt found 55 issue(s): 9 critical, 29 high, 17 medium</span>
 
 <span class="t-crit">CRITICAL</span> CMD001 Command injection via child_process (JS/TS)
   <span class="t-file">src/run.js:33</span>  › exec(cmd, (err, out) =&gt; res.send(out));
@@ -200,20 +200,20 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
     <div class="stat"><div class="n">0</div><div class="l">dependencies</div></div>
     <div class="stat"><div class="n">1</div><div class="l">file — that's the install</div></div>
   </div>
-  <p class="table-note" style="text-align:center">DOGFOODED — LOOPHOLE SCANS ITS OWN CODEBASE CLEAN · GITHUB ACTION VERIFIED IN CI · SARIF → GITHUB SECURITY TAB</p>
+  <p class="table-note" style="text-align:center">DOGFOODED — LOOPHALT SCANS ITS OWN CODEBASE CLEAN · GITHUB ACTION VERIFIED IN CI · SARIF → GITHUB SECURITY TAB</p>
 
   <section>
     <div class="sec-head"><span class="sec-num">Fig. 01</span><h2>Built like a tool developers actually keep</h2></div>
     <div class="steps">
-      <div class="step"><div class="no">TAINT TRACKING</div><h3>Data-flow, not grep</h3><p>Loophole follows user input from source to sink — <span class="mono" style="color:var(--purple)">req.query.cmd → cmd → exec</span> — so findings are real, reachable flows instead of keyword noise.</p></div>
+      <div class="step"><div class="no">TAINT TRACKING</div><h3>Data-flow, not grep</h3><p>Loophalt follows user input from source to sink — <span class="mono" style="color:var(--purple)">req.query.cmd → cmd → exec</span> — so findings are real, reachable flows instead of keyword noise.</p></div>
       <div class="step"><div class="no">WHY + FIX</div><h3>Every finding teaches</h3><p>Each result explains the risk in plain English and ships the concrete fix. No cryptic rule codes that send you to a wiki — the answer is in the output.</p></div>
-      <div class="step"><div class="no">ZERO SETUP</div><h3>No platform. No account.</h3><p>No SaaS onboarding, no required config, no telemetry, no API keys. If Python 3 runs — laptop, CI runner, air-gapped box — Loophole runs. Offline, in seconds.</p></div>
+      <div class="step"><div class="no">ZERO SETUP</div><h3>No platform. No account.</h3><p>No SaaS onboarding, no required config, no telemetry, no API keys. If Python 3 runs — laptop, CI runner, air-gapped box — Loophalt runs. Offline, in seconds.</p></div>
     </div>
   </section>
 
   <section>
-    <div class="sec-head"><span class="sec-num">NEW</span><h2>Loophole now guards running servers, too</h2></div>
-    <p class="lead">Scanning code is only half the job. <strong>Loophole Server Guard</strong> watches your live web and SSH logs, scores every suspicious IP, rings the alarm — terminal, email, Telegram or webhook — and auto-bans repeat offenders at the firewall, whitelist-protected and dry-run by default. It even runs Loophole's own scans on the server's code on a schedule, so code holes and live attacks land in one dashboard.</p>
+    <div class="sec-head"><span class="sec-num">NEW</span><h2>Loophalt now guards running servers, too</h2></div>
+    <p class="lead">Scanning code is only half the job. <strong>Loophalt Server Guard</strong> watches your live web and SSH logs, scores every suspicious IP, rings the alarm — terminal, email, Telegram or webhook — and auto-bans repeat offenders at the firewall, whitelist-protected and dry-run by default. It even runs Loophalt's own scans on the server's code on a schedule, so code holes and live attacks land in one dashboard.</p>
     <div class="cta" style="justify-content:flex-start;margin-top:4px">
       <a class="btn" href="/tools.html#server-guard">Meet Server Guard →</a>
     </div>
@@ -252,37 +252,37 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
       <div class="code">
         <div class="code-bar"><span class="dot" style="background:#f85149"></span><span class="dot" style="background:#d29922"></span><span class="dot" style="background:#3fb950"></span>&nbsp; terminal</div>
         <pre><span class="c"># clone — that's the entire install</span>
-git clone https://github.com/rootsiemen/loophole
-<span class="k">cd</span> loophole
+git clone https://github.com/rootsiemen/loophalt
+<span class="k">cd</span> loophalt
 
 <span class="c"># scan a project</span>
-python3 loophole.py scan ./your-project
+python3 loophalt.py scan ./your-project
 
 <span class="c"># criticals and highs only, specific folder</span>
-python3 loophole.py scan ./src \
+python3 loophalt.py scan ./src \
   --severity high
 
 <span class="c"># preview fixes as diffs (dry run)</span>
-python3 loophole.py scan . --fix-dry</pre>
+python3 loophalt.py scan . --fix-dry</pre>
       </div>
       <div class="code">
         <div class="code-bar"><span class="dot" style="background:#f85149"></span><span class="dot" style="background:#d29922"></span><span class="dot" style="background:#3fb950"></span>&nbsp; pipeline output</div>
         <pre><span class="c"># JSON for your own tooling</span>
-python3 loophole.py scan . --json
+python3 loophalt.py scan . --json
 
 <span class="c"># SARIF 2.1.0 for code scanning UIs</span>
-python3 loophole.py scan . --sarif
+python3 loophalt.py scan . --sarif
 
 <span class="c"># exit code 1 on critical/high findings,</span>
 <span class="c"># so CI fails the build exactly when it should</span>
-python3 loophole.py scan . ; <span class="k">echo</span> $?</pre>
+python3 loophalt.py scan . ; <span class="k">echo</span> $?</pre>
       </div>
     </div>
   </section>
 
   <section id="action">
     <div class="sec-head"><span class="sec-num">Fig. 04</span><h2>First-class in GitHub Actions</h2></div>
-    <p class="lead">The official Action runs Loophole on every push and pull request and uploads SARIF results to your repository's <strong>Security tab</strong> — findings show up where your team already reviews code.</p>
+    <p class="lead">The official Action runs Loophalt on every push and pull request and uploads SARIF results to your repository's <strong>Security tab</strong> — findings show up where your team already reviews code.</p>
     <div class="grid2">
       <div class="code">
         <div class="code-bar"><span class="dot" style="background:#f85149"></span><span class="dot" style="background:#d29922"></span><span class="dot" style="background:#3fb950"></span>&nbsp; .github/workflows/security.yml</div>
@@ -291,11 +291,11 @@ python3 loophole.py scan . ; <span class="k">echo</span> $?</pre>
 <span class="k">permissions:</span>
   <span class="k">security-events:</span> write
 <span class="k">jobs:</span>
-  <span class="k">loophole:</span>
+  <span class="k">loophalt:</span>
     <span class="k">runs-on:</span> ubuntu-latest
     <span class="k">steps:</span>
       - <span class="k">uses:</span> actions/checkout@v4
-      - <span class="k">uses:</span> <span class="f">rootsiemen/loophole@v1</span></pre>
+      - <span class="k">uses:</span> <span class="f">rootsiemen/loophalt@v1</span></pre>
       </div>
       <div>
         <table class="mini">
@@ -314,15 +314,15 @@ python3 loophole.py scan . ; <span class="k">echo</span> $?</pre>
 
   <section id="contribute">
     <div class="sec-head"><span class="sec-num">Fig. 05</span><h2>Open source, built in the open</h2></div>
-    <p class="lead">Loophole is MIT-licensed and maintained in public. A new rule is one focused function plus fixtures — the codebase is a single readable file, so your first contribution is an afternoon, not a week.</p>
+    <p class="lead">Loophalt is MIT-licensed and maintained in public. A new rule is one focused function plus fixtures — the codebase is a single readable file, so your first contribution is an afternoon, not a week.</p>
     <div class="steps">
-      <div class="step"><div class="no">STEP 1</div><h3>Pick an issue</h3><p>Start with a <a href="https://github.com/rootsiemen/loophole/labels/good%20first%20issue">good first issue</a> — three new-rule proposals are already scoped and waiting.</p></div>
-      <div class="step"><div class="no">STEP 2</div><h3>Read the guide</h3><p><a href="https://github.com/rootsiemen/loophole/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> documents the rule anatomy, the families, and the fixture workflow.</p></div>
+      <div class="step"><div class="no">STEP 1</div><h3>Pick an issue</h3><p>Start with a <a href="https://github.com/rootsiemen/loophalt/labels/good%20first%20issue">good first issue</a> — three new-rule proposals are already scoped and waiting.</p></div>
+      <div class="step"><div class="no">STEP 2</div><h3>Read the guide</h3><p><a href="https://github.com/rootsiemen/loophalt/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> documents the rule anatomy, the families, and the fixture workflow.</p></div>
       <div class="step"><div class="no">STEP 3</div><h3>Ship a rule</h3><p>Small PR, tests included, self-scan clean. Reviews land the same day — that's a promise kept so far on every PR.</p></div>
     </div>
     <div class="cta" style="justify-content:flex-start;margin-top:30px">
-      <a class="btn primary" href="https://github.com/rootsiemen/loophole">Star it on GitHub</a>
-      <a class="btn" href="https://github.com/rootsiemen/loophole/releases/tag/v1.1.0">v1.1.0 release notes</a>
+      <a class="btn primary" href="https://github.com/rootsiemen/loophalt">Star it on GitHub</a>
+      <a class="btn" href="https://github.com/rootsiemen/loophalt/releases/tag/v1.1.0">v1.1.0 release notes</a>
     </div>
   </section>
 </div>
@@ -331,14 +331,14 @@ python3 loophole.py scan . ; <span class="k">echo</span> $?</pre>
   <div class="wrap">
     <div class="foot">
       <div>
-        <a class="brand" href="/" style="margin-bottom:12px"><img src="https://raw.githubusercontent.com/rootsiemen/loophole/main/assets/logo.png" alt="Loophole logo">Loophole</a>
+        <a class="brand" href="/" style="margin-bottom:12px"><img src="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/logo.png" alt="Loophalt logo">Loophalt</a>
         <p class="about">A zero-dependency static security scanner in a single Python file. Built with the standard library only — because your security tool shouldn't be a supply-chain risk itself.</p>
       </div>
-      <div><h4>Project</h4><a href="https://github.com/rootsiemen/loophole">Repository</a><a href="https://github.com/rootsiemen/loophole/releases">Releases</a><a href="https://github.com/rootsiemen/loophole/issues">Issues</a><a href="#rules">Rule catalog</a><a href="/about.html">About</a></div>
-      <div><h4>Resources</h4><a href="#usage">Usage guide</a><a href="#action">GitHub Action</a><a href="https://github.com/rootsiemen/loophole/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/rootsiemen/loophole/labels/good%20first%20issue">Good first issues</a><a href="/tools.html">All 61 checks</a><a href="/other-tools.html">Other tools</a></div>
-      <div><h4>Trust</h4><a href="https://github.com/rootsiemen/loophole/blob/main/SECURITY.md">Security policy</a><a href="https://github.com/rootsiemen/loophole/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a><a href="https://github.com/rootsiemen/loophole/blob/main/LICENSE">MIT License</a><a href="/privacy.html">Privacy Policy</a><a href="/contact.html">Contact</a></div>
+      <div><h4>Project</h4><a href="https://github.com/rootsiemen/loophalt">Repository</a><a href="https://github.com/rootsiemen/loophalt/releases">Releases</a><a href="https://github.com/rootsiemen/loophalt/issues">Issues</a><a href="#rules">Rule catalog</a><a href="/about.html">About</a></div>
+      <div><h4>Resources</h4><a href="#usage">Usage guide</a><a href="#action">GitHub Action</a><a href="https://github.com/rootsiemen/loophalt/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/rootsiemen/loophalt/labels/good%20first%20issue">Good first issues</a><a href="/tools.html">All 61 checks</a><a href="/other-tools.html">Other tools</a></div>
+      <div><h4>Trust</h4><a href="https://github.com/rootsiemen/loophalt/blob/main/SECURITY.md">Security policy</a><a href="https://github.com/rootsiemen/loophalt/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a><a href="https://github.com/rootsiemen/loophalt/blob/main/LICENSE">MIT License</a><a href="/privacy.html">Privacy Policy</a><a href="/contact.html">Contact</a></div>
     </div>
-    <div class="foot-base"><span>© 2026 Loophole — created &amp; maintained by <a href="https://github.com/rootsiemen" style="display:inline;color:var(--muted)">@rootsiemen</a></span><span>PYTHON STDLIB ONLY · NO TELEMETRY · NO ACCOUNTS</span></div>
+    <div class="foot-base"><span>© 2026 Loophalt — created &amp; maintained by <a href="https://github.com/rootsiemen" style="display:inline;color:var(--muted)">@rootsiemen</a></span><span>PYTHON STDLIB ONLY · NO TELEMETRY · NO ACCOUNTS</span></div>
   </div>
 </footer>
 </body>

@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release of Loophole is supported with security fixes.
+Only the latest release of Loophalt is supported with security fixes.
 The scanner itself is a single stdlib-only Python file with no runtime
 dependencies, which keeps its own attack surface small by design.
 
@@ -28,7 +28,7 @@ notes, unless you ask to stay anonymous.
 
 ## Scope notes
 
-Loophole analyzes source code; it never executes the code it scans.
+Loophalt analyzes source code; it never executes the code it scans.
 Crashes or hangs caused by malformed input files are treated as
 security-relevant bugs, because the scanner is meant to run on
 untrusted repositories in CI.

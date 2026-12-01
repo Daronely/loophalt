@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loophole self-test: vulnerable fixtures must be caught, clean ones pass.
+"""Loophalt self-test: vulnerable fixtures must be caught, clean ones pass.
 
 Run:  python3 tests/selftest.py
 """
@@ -17,7 +17,7 @@ import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-SCANNER = os.path.join(ROOT, "loophole.py")
+SCANNER = os.path.join(ROOT, "loophalt.py")
 FIX = os.path.join(HERE, "fixtures")
 
 
@@ -141,8 +141,8 @@ def validate_sarif(sarif, testcase):
     testcase.assertEqual(len(runs), 1, "SARIF must have exactly one run")
     run = runs[0]
     driver = run["tool"]["driver"]
-    testcase.assertEqual(driver.get("name"), "Loophole",
-                         "SARIF driver name is not Loophole")
+    testcase.assertEqual(driver.get("name"), "Loophalt",
+                         "SARIF driver name is not Loophalt")
     version = driver.get("version")
     testcase.assertIsInstance(version, str, "SARIF driver version is not a string")
     testcase.assertTrue(version.strip(), "SARIF driver version is empty")
@@ -526,7 +526,7 @@ class TestFixtures(unittest.TestCase):
                                 f"{rule['id']}: empty help")
                 self.assertEqual(
                     rule["helpUri"],
-                    "https://github.com/rootsiemen/loophole#rule-"
+                    "https://github.com/rootsiemen/loophalt#rule-"
                     + rule["id"].lower())
                 self.assertIn(rule["defaultConfiguration"]["level"],
                               ("error", "warning"))
@@ -571,7 +571,7 @@ class TestFixtures(unittest.TestCase):
                 re.search(r"%(?!25|0D|0A)", line),
                 f"unescaped % in annotation line: {line!r}")
         # annotations replace the human report, not duplicate it
-        self.assertFalse(any("Loophole found" in l for l in lines))
+        self.assertFalse(any("Loophalt found" in l for l in lines))
 
     def test_annotations_severity_filter(self):
         """Issue #27: --severity filters annotations like the human
@@ -600,7 +600,7 @@ class TestFixtures(unittest.TestCase):
             proc, data = run_scan_full(d, "--severity", "critical")
             self.assertEqual(proc.returncode, 0,
                              "console said clean but the exit code was 1")
-            self.assertIn("No loopholes found", proc.stdout)
+            self.assertIn("No loophalts found", proc.stdout)
             self.assertEqual(data["findings"], [],
                              "JSON still listed sub-critical findings")
             self.assertEqual(data["summary"]["high"], 0)
@@ -652,20 +652,20 @@ class TestFixtures(unittest.TestCase):
         """Issue #27: workflow-command escaping escapes % first, so the
         % introduced by later steps is not double-escaped."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         self.assertEqual(
-            loophole._escape_workflow_data("100% sure\r\nnext"),
+            loophalt._escape_workflow_data("100% sure\r\nnext"),
             "100%25 sure%0D%0Anext")
         self.assertEqual(
-            loophole._escape_workflow_property("a:b,c%d"),
+            loophalt._escape_workflow_property("a:b,c%d"),
             "a%3Ab%2Cc%25d")
         self.assertEqual(
-            loophole._escape_workflow_property("%3A"), "%253A")
-        finding = loophole.Finding(
+            loophalt._escape_workflow_property("%3A"), "%253A")
+        finding = loophalt.Finding(
             "SEC002", "high", "Hardcoded password", "we,ird:path.py", 3,
             "x = 100% ok", "why", "fix")
         self.assertEqual(
-            loophole.annotation_line(finding),
+            loophalt.annotation_line(finding),
             "::error file=we%2Cird%3Apath.py,line=3,title=SEC002::"
             "Hardcoded password — x = 100%25 ok")
 
@@ -746,7 +746,7 @@ class TestFixtures(unittest.TestCase):
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
             and r.get("helpUri", "").startswith(
-                "https://github.com/rootsiemen/loophole#rule-")
+                "https://github.com/rootsiemen/loophalt#rule-")
             for r in rules),
             "0-finding SARIF must still carry full rule metadata")
 
@@ -941,7 +941,7 @@ class TestFixtures(unittest.TestCase):
                 self.assertTrue(entry["title"])
                 self.assertEqual(
                     entry["help_uri"],
-                    "https://github.com/rootsiemen/loophole#rule-"
+                    "https://github.com/rootsiemen/loophalt#rule-"
                     + entry["id"].lower())
 
     def test_action_config_baseline_inputs(self):
@@ -998,7 +998,7 @@ class TestFixtures(unittest.TestCase):
         for name in ("config", "baseline"):
             self.assertIn(f"`{name}`", readme,
                           f"README does not document the {name} input")
-        self.assertIn("baseline: loophole-baseline.json", readme,
+        self.assertIn("baseline: loophalt-baseline.json", readme,
                       "README has no baseline-adoption example")
 
     def test_explain_every_rule(self):
@@ -1067,11 +1067,11 @@ class TestFixtures(unittest.TestCase):
         """Every rule function must run without raising (regression net for
         bad-regex crashes that scan_file would otherwise swallow)."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         bad = []
-        for rule_id, langs, func in loophole.RULES:
+        for rule_id, langs, func in loophalt.RULES:
             for lang in langs:
-                ctx = loophole.Ctx("t." + lang, lang, ["x = 1"])
+                ctx = loophalt.Ctx("t." + lang, lang, ["x = 1"])
                 try:
                     func(ctx)
                 except Exception as exc:  # noqa: BLE001
@@ -1080,18 +1080,18 @@ class TestFixtures(unittest.TestCase):
 
     def test_inline_suppression(self):
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         with tempfile.NamedTemporaryFile(
                 suffix=".py", mode="w", delete=False) as tmp:
             tmp.write('API_KEY = "sk-live-abcdef1234567890"  '
-                      '# loophole: skip=SEC001\n')
+                      '# loophalt: skip=SEC001\n')
             # issue #144: the skip comment above now silences the
             # next line too, so the control line sits two lines below it
             tmp.write('\n')
             tmp.write('SECRET_KEY = "sk-live-abcdef1234567890"\n')
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             line1 = {f.rule_id for f in findings if f.line == 1}
             line2 = {f.rule_id for f in findings if f.line == 3}
             self.assertNotIn("SEC001", line1,
@@ -1107,10 +1107,10 @@ class TestFixtures(unittest.TestCase):
         while genuinely different messages from the same rule on the
         same line stay separate."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         # --- unit level: the dedupe helper itself ---------------------
         def mk(**kw):
-            return loophole.Finding(
+            return loophalt.Finding(
                 kw.get("rule_id", "SEC001"), kw.get("severity", "high"),
                 kw.get("title", "Hardcoded API key / token / secret"),
                 kw.get("path", "app.py"), kw.get("line", 3),
@@ -1120,7 +1120,7 @@ class TestFixtures(unittest.TestCase):
         dup = mk()
         less_severe = mk(severity="medium")
         more_severe = mk(severity="critical")
-        merged = loophole._dedupe_findings([less_severe, more_severe])
+        merged = loophalt._dedupe_findings([less_severe, more_severe])
         self.assertEqual(len(merged), 1,
                          "overlapping roots should still report one finding")
         self.assertIs(merged[0], less_severe)
@@ -1128,7 +1128,7 @@ class TestFixtures(unittest.TestCase):
                          "deduplication must preserve the first displayed severity")
         self.assertEqual(merged[0]._threshold_severity, "medium",
                          "threshold evaluation must agree with the displayed severity (issue #198)")
-        deduped = loophole._dedupe_findings([
+        deduped = loophalt._dedupe_findings([
             dup,
             mk(rule_id="SEC002"),            # different rule: kept
             mk(),                             # exact duplicate: dropped
@@ -1148,46 +1148,46 @@ class TestFixtures(unittest.TestCase):
                 # literal secret for the scanner to flag.
                 fh.write('API_KEY = "' + "sk-live-" + "abcdef1234567890"
                          + '"\n')
-            baseline, _ = loophole.scan_path(tmp, [])
+            baseline, _ = loophalt.scan_path(tmp, [])
             self.assertTrue(
                 any(f.rule_id == "SEC001" for f in baseline),
                 "fixture did not trigger SEC001 as expected")
-            orig_scan_file = loophole.scan_file
+            orig_scan_file = loophalt.scan_file
 
             def double_emit(path, config=None, max_size_kb=None):
                 # Simulate a rule double-emitting the same finding.
                 return orig_scan_file(path, config, max_size_kb) * 2
 
-            loophole.scan_file = double_emit
+            loophalt.scan_file = double_emit
             try:
-                doubled, _ = loophole.scan_path(tmp, [])
+                doubled, _ = loophalt.scan_path(tmp, [])
             finally:
-                loophole.scan_file = orig_scan_file
+                loophalt.scan_file = orig_scan_file
             self.assertEqual(
                 [(f.rule_id, f.path, f.line) for f in doubled],
                 [(f.rule_id, f.path, f.line) for f in baseline],
                 "scan_path must report a double-emitted finding once")
             self.assertEqual(
-                {loophole._baseline_key(f) for f in doubled},
-                {loophole._baseline_key(f) for f in baseline},
+                {loophalt._baseline_key(f) for f in doubled},
+                {loophalt._baseline_key(f) for f in baseline},
                 "baseline keys must be unchanged by dedupe")
             # --- every output format sees the finding once -----------
             import io
             from contextlib import redirect_stdout
             buf = io.StringIO()
             with redirect_stdout(buf):
-                loophole.print_report(doubled, loophole.Color(False))
+                loophalt.print_report(doubled, loophalt.Color(False))
             self.assertEqual(buf.getvalue().count("SEC001"), 1,
                              "text report repeated the finding")
             json_path = os.path.join(tmp, "out.json")
-            loophole.write_json(doubled, json_path)
+            loophalt.write_json(doubled, json_path)
             with open(json_path) as fh:
                 data = json.load(fh)
             self.assertEqual(
                 [f["rule_id"] for f in data["findings"]].count("SEC001"),
                 1, "JSON report repeated the finding")
             sarif_path = os.path.join(tmp, "out.sarif")
-            loophole.write_sarif(doubled, sarif_path)
+            loophalt.write_sarif(doubled, sarif_path)
             with open(sarif_path) as fh:
                 sarif = json.load(fh)
             results = sarif["runs"][0]["results"]
@@ -1285,7 +1285,7 @@ class TestFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # Benign source: these tests are about the report
             # writer, not the rules, and a vulnerable literal here
-            # would be flagged when Loophole scans itself.
+            # would be flagged when Loophalt scans itself.
             sample = os.path.join(tmp, "a.py")
             with open(sample, "w") as fh:
                 fh.write("x = 1\n")
@@ -1299,7 +1299,7 @@ class TestFixtures(unittest.TestCase):
                         capture_output=True, text=True, cwd=ROOT)
                     self.assertEqual(proc.returncode, 2, proc.stderr)
                     self.assertNotIn("Traceback", proc.stderr)
-                    self.assertIn(f"loophole: cannot write {missing}",
+                    self.assertIn(f"loophalt: cannot write {missing}",
                                   proc.stderr)
 
     def test_report_path_that_is_a_directory_reports_cleanly(self):
@@ -1308,7 +1308,7 @@ class TestFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # Benign source: these tests are about the report
             # writer, not the rules, and a vulnerable literal here
-            # would be flagged when Loophole scans itself.
+            # would be flagged when Loophalt scans itself.
             sample = os.path.join(tmp, "a.py")
             with open(sample, "w") as fh:
                 fh.write("x = 1\n")
@@ -1326,7 +1326,7 @@ class TestFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             # Benign source: these tests are about the report
             # writer, not the rules, and a vulnerable literal here
-            # would be flagged when Loophole scans itself.
+            # would be flagged when Loophalt scans itself.
             sample = os.path.join(tmp, "a.py")
             with open(sample, "w") as fh:
                 fh.write("x = 1\n")
@@ -1349,7 +1349,7 @@ class TestFixtures(unittest.TestCase):
         """Issue #226: .rake, .pyw, well-known extensionless names and
         shebang scripts are plain source, but extension-only detection
         left them unscanned. Bodies are concatenated so this file
-        carries no literal taint flow for Loophole to flag on itself."""
+        carries no literal taint flow for Loophalt to flag on itself."""
         py_body = "u = input()\n" + "open" + "(u)\n"
         rb_body = 'u = params[:id]\n' + 'User.where("name = #{u}")\n'
         cases = [
@@ -1400,7 +1400,7 @@ class TestFixtures(unittest.TestCase):
         rule = {"id": "ACME001", "severity": "high",
                 "languages": ["py"], "pattern": "acme" + "_secret",
                 "title": "Acme secret", "why": "w", "fix": "f"}
-        with open(os.path.join(tmp, ".loophole.json"), "w") as fh:
+        with open(os.path.join(tmp, ".loophalt.json"), "w") as fh:
             json.dump({"custom_rules": [rule]}, fh)
         target = os.path.join(tmp, "c.py")
         with open(target, "w") as fh:
@@ -1431,11 +1431,11 @@ class TestFixtures(unittest.TestCase):
         added to the built-in branch alone (e.g. "cwe" in #112)
         turns --explain on a custom rule into a KeyError."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         rule = {"id": "ACME001", "severity": "high", "languages": ["py"],
                 "title": "t", "why": "w", "fix": "f"}
-        built_in = loophole.get_rule_info("PATH001")
-        custom = loophole._custom_rule_info(rule)
+        built_in = loophalt.get_rule_info("PATH001")
+        custom = loophalt._custom_rule_info(rule)
         missing = set(built_in) - set(custom)
         self.assertFalse(missing,
                          f"custom rule metadata is missing {sorted(missing)}")
@@ -1533,7 +1533,7 @@ class TestFixtures(unittest.TestCase):
         quote inside a block comment is punctuation. Getting either
         wrong keeps a real trailing comment, which would taint an
         assignment from the comment's own text."""
-        import loophole
+        import loophalt
         cases = [
             ("raw", 'x := `foo\\` // r.URL.Query().Get("h")'),
             ("block", 'x := 1 /* don\'t */ // r.URL.Query().Get("h")'),
@@ -1541,16 +1541,16 @@ class TestFixtures(unittest.TestCase):
         ]
         for name, line in cases:
             with self.subTest(name=name):
-                code = loophole._code_line(line, "go")
+                code = loophalt._code_line(line, "go")
                 self.assertNotIn("r.URL.Query()", code,
                                  name + ": real comment was kept")
 
     def test_marker_inside_a_literal_is_not_a_comment(self):
         """Issue #151: the whole point — a `//` inside the string must
         leave the line intact."""
-        import loophole
+        import loophalt
         line = 'u := "http://" + r.URL.Query().Get("h")'
-        self.assertEqual(loophole._code_line(line, "go"), line)
+        self.assertEqual(loophalt._code_line(line, "go"), line)
 
     def test_negative_max_size_rejected(self):
         """Issue #229: a negative --max-size exits 2 with a clear
@@ -1563,7 +1563,7 @@ class TestFixtures(unittest.TestCase):
             proc, data = run_scan_full(tmp, "--max-size", "-1")
             self.assertEqual(proc.returncode, 2,
                              proc.stdout + proc.stderr)
-            self.assertIn("loophole: --max-size must be >= 0",
+            self.assertIn("loophalt: --max-size must be >= 0",
                           proc.stderr)
             self.assertIsNone(data, "no report is written on exit 2")
             # 0 still disables the cap: the file is scanned and flagged.
@@ -1577,7 +1577,7 @@ class TestFixtures(unittest.TestCase):
         medium on dynamic data of unknown origin, and silent on string
         literals, allowed_classes and json_decode (issue #10)."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "<?php\n"
             "$a = unserialize($_COOKIE['prefs']);\n"
@@ -1594,7 +1594,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = [f for f in loophole.scan_file(path)
+            findings = [f for f in loophalt.scan_file(path)
                         if f.rule_id == "DESER001"]
             by_line = {f.line: f for f in findings}
             for ln in (2, 4, 9):
@@ -1663,7 +1663,7 @@ class TestFixtures(unittest.TestCase):
         to the payload argument, comment-only sources, and literal
         payloads with an options argument."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "<?php\n"                                              # 1
             "$a = $_GET['data'];\n"                               # 2
@@ -1691,7 +1691,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = [f for f in loophole.scan_file(path)
+            findings = [f for f in loophalt.scan_file(path)
                         if f.rule_id == "DESER001"]
             by_line = {f.line: f for f in findings}
             self.assertEqual(by_line[4].severity, "high",
@@ -1724,7 +1724,7 @@ class TestFixtures(unittest.TestCase):
         interpolation flags SQLi/CMD/EVAL, hash/placeholder/array forms
         stay silent, and comments naming a source or sink do not flag."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "name = params[:name]\n"                            # 1
             "copy = name\n"                                     # 2
@@ -1733,8 +1733,8 @@ class TestFixtures(unittest.TestCase):
             "User.where(\"name = ?\", name)\n"                    # 5 silent (?)
             "system(copy)\n"                                    # 6 CMD005 critical
             "system(\"ls\", \"-la\")\n"                           # 7 silent (array)
-            "eval(copy)\n"                                      # 8 EVAL004 critical  # loophole: skip=EVAL001
-            "eval(\"1+1\")\n"                                    # 9 silent (literal)  # loophole: skip=EVAL001
+            "eval(copy)\n"                                      # 8 EVAL004 critical  # loophalt: skip=EVAL001
+            "eval(\"1+1\")\n"                                    # 9 silent (literal)  # loophalt: skip=EVAL001
             "obj = Marshal.load(copy)\n"                         # 10 DESER003 high
             "obj2 = Marshal.load(\"fixed\")\n"                    # 11 silent (literal)
             "doc = YAML.load(copy)\n"                            # 12 DESER003 high
@@ -1744,14 +1744,14 @@ class TestFixtures(unittest.TestCase):
             "dice = rand(1..6)\n"                               # 16 silent
             "# system(cmd) in a comment\n"                       # 17 silent
             "x = 1 # params[:id] in a comment\n"                 # 18
-            "eval(x)\n"                                         # 19 EVAL004, no taint  # loophole: skip=EVAL001
+            "eval(x)\n"                                         # 19 EVAL004, no taint  # loophalt: skip=EVAL001
         )
         with tempfile.NamedTemporaryFile(
                 suffix=".rb", mode="w", delete=False) as tmp:
             tmp.write(src)
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_key = {(f.rule_id, f.line): f for f in findings}
             self.assertEqual(by_key[("SQLI005", 3)].severity, "high")
             self.assertIn("copy", by_key[("SQLI005", 3)].taint)
@@ -1796,7 +1796,7 @@ class TestFixtures(unittest.TestCase):
             'example = "\n'
             "http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n"
             '\"; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n'
-            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE # loophole: skip=TLS001\n"
+            "http.verify_mode = OpenSSL::SSL::VERIFY_NONE # loophalt: skip=TLS001\n"
         )
         with tempfile.NamedTemporaryFile(
                 suffix=".rb", mode="w", delete=False) as tmp:
@@ -1847,7 +1847,7 @@ class TestFixtures(unittest.TestCase):
     def test_ruby_password_hash_rules(self):
         """Ruby digest checks span lines and ignore comments."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "Digest::MD5.hexdigest(\n"
             "  user_password\n"
@@ -1867,7 +1867,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_key = {(f.rule_id, f.line) for f in findings}
             self.assertEqual(by_key, {
                 ("CRY001", 1), ("CRY002", 4),
@@ -1884,7 +1884,7 @@ class TestFixtures(unittest.TestCase):
         unpaired delimiters, eval() concatenation, and the formatted-var
         reassignment that must stay silent."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "name = params[:name]\n"                            # 1
             "system \"ls #{name}\"\n"                            # 2 CMD005
@@ -1898,14 +1898,14 @@ class TestFixtures(unittest.TestCase):
             "User.where(q)\n"                                   # 10 SQLI005
             "User.where({name: name})\n"                         # 11 silent (braced hash)
             "User.where(params[:sql])\n"                         # 12 SQLI005 direct
-            "exec(params[:cmd])\n"                               # 13 CMD005 critical  # loophole: skip=EVAL001
+            "exec(params[:cmd])\n"                               # 13 CMD005 critical  # loophalt: skip=EVAL001
             "where(\"id = #{params[:id]}\")\n"                    # 14 SQLI005 unqualified
             "obj = Marshal.restore(params[:data])\n"             # 15 DESER003
             "Open3.popen2e(\"sh -c #{params[:cmd]}\")\n"          # 16 CMD005
             "target.instance_eval(params[:code])\n"              # 17 EVAL004
             "binding.eval(params[:code])\n"                      # 18 EVAL004
             "%x!echo #{params[:msg]}!\n"                         # 19 CMD005
-            "eval(\"prefix\" + params[:code])\n"                 # 20 EVAL004 concat  # loophole: skip=EVAL001
+            "eval(\"prefix\" + params[:code])\n"                 # 20 EVAL004 concat  # loophalt: skip=EVAL001
             "s = 'a #{params[:y]}'\n"                           # 21 literal '#{' text
             "User.where(s)\n"                                   # 22 silent
             "q = \"id = #{params[:id]}\"\n"                      # 23
@@ -1920,7 +1920,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_key = {(f.rule_id, f.line): f for f in findings}
             for rid, ln in (("CMD005", 2), ("CMD005", 3), ("CMD005", 6),
                             ("CMD005", 8), ("SQLI005", 10),
@@ -1947,7 +1947,7 @@ class TestFixtures(unittest.TestCase):
         silent; a tainted variable derived from params fires unless
         its origin went through .permit(...)."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "@user = User.new(params[:user])\n"                  # 1 MASS001
             "@account.update(params[:account])\n"                # 2 MASS001
@@ -1977,7 +1977,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_key = {(f.rule_id, f.line): f for f in findings}
             for ln in (1, 2, 3, 4, 6, 7, 8, 9, 21):
                 self.assertIn(("MASS001", ln), by_key,
@@ -2001,7 +2001,7 @@ class TestFixtures(unittest.TestCase):
         fire; literal names, allowlisted names, string-literal
         mentions and comments stay silent."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "obj.send(params[:method])\n"                        # 1 DISP001
             "user.public_send(params[:action])\n"                # 2 DISP001
@@ -2033,7 +2033,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_key = {(f.rule_id, f.line): f for f in findings}
             for ln in (1, 2, 3, 4, 7, 8, 9, 23, 24):
                 self.assertIn(("DISP001", ln), by_key,
@@ -2058,7 +2058,7 @@ class TestFixtures(unittest.TestCase):
         the tainted assignment, or after a reassignment to a literal, is
         not a taint-based SSRF001 finding. A sink after the source is."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "import requests\n"
             "def before(request):\n"
@@ -2078,7 +2078,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            flagged = sorted(f.line for f in loophole.scan_file(path)
+            flagged = sorted(f.line for f in loophalt.scan_file(path)
                              if f.rule_id == "SSRF001")
             self.assertEqual(flagged, [12])
         finally:
@@ -2089,7 +2089,7 @@ class TestFixtures(unittest.TestCase):
         taint for later sinks, and a sink in a loop sees taint assigned
         later in the same loop body (next iteration)."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "import requests\n"
             "def branch(request, c):\n"
@@ -2112,7 +2112,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            flagged = sorted(f.line for f in loophole.scan_file(path)
+            flagged = sorted(f.line for f in loophalt.scan_file(path)
                              if f.rule_id == "SSRF001")
             self.assertEqual(flagged, [6, 9])
         finally:
@@ -2122,7 +2122,7 @@ class TestFixtures(unittest.TestCase):
         """Taint follows plain variable copies (u -> w -> sink), but not
         through a call that may sanitise (w = sanitize(u))."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "import requests\n"
             "def chain(request):\n"
@@ -2139,7 +2139,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = [f for f in loophole.scan_file(path)
+            findings = [f for f in loophalt.scan_file(path)
                         if f.rule_id == "SSRF001"]
             self.assertEqual(sorted(f.line for f in findings), [5],
                              "copy chain must flag line 5 only")
@@ -2154,7 +2154,7 @@ class TestFixtures(unittest.TestCase):
         taints its callers' variables. A helper also called with clean
         data keeps its parameter clean."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "def show(p):\n"
             "    open(p)\n"
@@ -2179,7 +2179,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = [f for f in loophole.scan_file(path)
+            findings = [f for f in loophalt.scan_file(path)
                         if f.rule_id == "PATH001"]
             self.assertEqual(sorted(f.line for f in findings), [2, 11],
                              "helper param and helper return must taint "
@@ -2223,14 +2223,14 @@ class TestFixtures(unittest.TestCase):
              "}\n", [7]),
         ]
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         for suffix, src, expected in cases:
             with tempfile.NamedTemporaryFile(
                     suffix=suffix, mode="w", delete=False) as tmp:
                 tmp.write(src)
                 path = tmp.name
             try:
-                findings = [f for f in loophole.scan_file(path)
+                findings = [f for f in loophalt.scan_file(path)
                             if f.rule_id == "PATH001"]
                 self.assertEqual(sorted(f.line for f in findings),
                                  expected, f"{suffix} case:\n{src}")
@@ -2252,13 +2252,13 @@ class TestFixtures(unittest.TestCase):
             "open(q)\n"
         )
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         with tempfile.NamedTemporaryFile(
                 suffix=".py", mode="w", delete=False) as tmp:
             tmp.write(src)
             path = tmp.name
         try:
-            findings = [f for f in loophole.scan_file(path)
+            findings = [f for f in loophalt.scan_file(path)
                         if f.rule_id == "PATH001"]
             self.assertEqual(sorted(f.line for f in findings), [2, 4, 6],
                              "top-level q stays tainted after show() ends")
@@ -2272,7 +2272,7 @@ class TestFixtures(unittest.TestCase):
         methods on non-request objects (db.Query, w.Header) stay silent,
         and a gin source line does not flag itself as SQLI003."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         src = (
             "package main\n"
             "var db *sql.DB\n"
@@ -2326,7 +2326,7 @@ class TestFixtures(unittest.TestCase):
             tmp.write(src)
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_rule = {}
             for f in findings:
                 by_rule.setdefault(f.rule_id, []).append(f)
@@ -2354,57 +2354,57 @@ class TestFixtures(unittest.TestCase):
             os.unlink(path)
 
     def test_ignore_suppression(self):
-        """loophole:ignore (space and = forms, plus bare) silences rules."""
+        """loophalt:ignore (space and = forms, plus bare) silences rules."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         with tempfile.NamedTemporaryFile(
                 suffix=".py", mode="w", delete=False) as tmp:
             tmp.write('API_KEY = "sk-live-abcdef1234567890"  '
-                      '# loophole:ignore SEC001\n')
+                      '# loophalt:ignore SEC001\n')
             tmp.write('API_SECRET = "sk-live-abcdef1234567890"  '
-                      '# loophole:ignore=SEC001\n')
+                      '# loophalt:ignore=SEC001\n')
             tmp.write('AUTH_TOKEN = "sk-live-abcdef1234567890"  '
-                      '# loophole:ignore\n')
+                      '# loophalt:ignore\n')
             # issue #144: the bare ignore above now silences the
             # next line too, so the control line sits two lines below it
             tmp.write('\n')
             tmp.write('CLIENT_SECRET = "sk-live-abcdef1234567890"\n')
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_line = {}
             for f in findings:
                 by_line.setdefault(f.line, set()).add(f.rule_id)
             for ln in (1, 2, 3):
                 self.assertNotIn(
                     "SEC001", by_line.get(ln, set()),
-                    f"loophole:ignore did not silence line {ln}")
+                    f"loophalt:ignore did not silence line {ln}")
             self.assertIn("SEC001", by_line.get(5, set()),
                           "unsuppressed line should still fire")
         finally:
             os.unlink(path)
 
     def test_suppression_next_line(self):
-        """Issue #144: a loophole:ignore comment on the line above a
+        """Issue #144: a loophalt:ignore comment on the line above a
         finding suppresses it (disable-next-line style), but only the
         next line and only the listed rule; the two forms stack."""
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         with tempfile.NamedTemporaryFile(
                 suffix=".py", mode="w", delete=False) as tmp:
             tmp.write("import sys\n")                                   # 1
             tmp.write("x = sys.argv[1]\n")                              # 2
-            tmp.write("# loophole:ignore EVAL001\n")                    # 3
+            tmp.write("# loophalt:ignore EVAL001\n")                    # 3
             tmp.write("eval(x)\n")                                      # 4 suppressed
             tmp.write("eval(x)\n")                                      # 5 fires: two lines below
-            tmp.write("# loophole:ignore EVAL001\n")                    # 6
+            tmp.write("# loophalt:ignore EVAL001\n")                    # 6
             tmp.write("eval(x); API_KEY = \"sk-live-abcdefgh12345678\"\n")  # 7 EVAL001 off, SEC001 fires
-            tmp.write("eval(x)  # loophole:ignore EVAL001\n")           # 8 same-line still works
-            tmp.write("# loophole:ignore EVAL001\n")                    # 9
-            tmp.write("eval(x)  # loophole:ignore SEC001\n")           # 10 stacked: both forms
+            tmp.write("eval(x)  # loophalt:ignore EVAL001\n")           # 8 same-line still works
+            tmp.write("# loophalt:ignore EVAL001\n")                    # 9
+            tmp.write("eval(x)  # loophalt:ignore SEC001\n")           # 10 stacked: both forms
             path = tmp.name
         try:
-            findings = loophole.scan_file(path)
+            findings = loophalt.scan_file(path)
             by_line = {}
             for f in findings:
                 by_line.setdefault(f.line, set()).add(f.rule_id)
@@ -2425,7 +2425,7 @@ class TestFixtures(unittest.TestCase):
             os.unlink(path)
 
     def test_config_file(self):
-        """A .loophole.json can disable rules, override severities and
+        """A .loophalt.json can disable rules, override severities and
         exclude paths — picked up automatically from the scanned root."""
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "app.py"), "w") as fh:
@@ -2433,7 +2433,7 @@ class TestFixtures(unittest.TestCase):
                 fh.write('DB_PASSWORD = "hunter2hunter2"\n')
             with open(os.path.join(d, "skipme.py"), "w") as fh:
                 fh.write('API_KEY = "sk-live-abcdef1234567890"\n')
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump({"disable": ["SEC002"],
                            "severity": {"SEC001": "medium"},
                            "exclude": ["skipme.py"]}, fh)
@@ -2453,7 +2453,7 @@ class TestFixtures(unittest.TestCase):
                              "only-medium findings should exit 0")
 
     def test_custom_rules(self):
-        """Issue #25: a `custom_rules` entry in .loophole.json fires on
+        """Issue #25: a `custom_rules` entry in .loophalt.json fires on
         its pattern, flows through JSON, SARIF and --rules, honors
         `disable`, and stays silent on the safe counterpart."""
         cfg = {"custom_rules": [{
@@ -2468,7 +2468,7 @@ class TestFixtures(unittest.TestCase):
                         os.path.join(d, "app.py"))
             shutil.copy(os.path.join(FIX, "custom_rule_clean.py"),
                         os.path.join(d, "clean.py"))
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump(cfg, fh)
             code, findings = scan(d)
             acme = [f for f in findings if f["rule_id"] == "ACME001"]
@@ -2499,7 +2499,7 @@ class TestFixtures(unittest.TestCase):
                 ["ACME001"])
             # `disable` silences a custom rule like a built-in one
             cfg["disable"] = ["ACME001"]
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump(cfg, fh)
             code, findings = scan(d)
             self.assertNotIn("ACME001", rule_ids(findings),
@@ -2537,7 +2537,7 @@ class TestFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             shutil.copy(os.path.join(FIX, "custom_rule_vuln.py"),
                         os.path.join(d, "app.py"))
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump(cfg, fh)
             proc, data = run_scan_full(d)
             self.assertIsNotNone(
@@ -2574,8 +2574,8 @@ class TestFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "app.py"), "w") as fh:
                 fh.write('API_KEY = "abcdefghijklm"; acme_check(API_KEY)'
-                         '  # loophole: skip=ACME_CHECK\n')
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                         '  # loophalt: skip=ACME_CHECK\n')
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump(cfg, fh)
             proc, data = run_scan_full(d)
             self.assertIsNotNone(data, "scan wrote no JSON report")
@@ -2597,8 +2597,8 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(hit[0]["severity"], "critical",
                              "severity override did not apply to ACME_CHECK")
 
-    def test_loopholeignore(self):
-        """A .loopholeignore in the scanned root skips matching files
+    def test_loophaltignore(self):
+        """A .loophaltignore in the scanned root skips matching files
         (name match, glob match, directory prefix); comments and blank
         lines are ignored; removing the file restores the findings; the
         JSON summary counts ignored files; --exclude still combines."""
@@ -2613,7 +2613,7 @@ class TestFixtures(unittest.TestCase):
             os.mkdir(os.path.join(d, "generated"))
             with open(os.path.join(d, "generated", "gen.py"), "w") as fh:
                 fh.write(vuln)
-            ignore = os.path.join(d, ".loopholeignore")
+            ignore = os.path.join(d, ".loophaltignore")
             with open(ignore, "w") as fh:
                 fh.write("# ignore generated output and vendored files\n"
                          "\n"
@@ -2624,7 +2624,7 @@ class TestFixtures(unittest.TestCase):
             paths = {f["path"] for f in findings}
             self.assertTrue(
                 any(p.endswith("app.py") for p in paths),
-                "app.py findings missing under .loopholeignore")
+                "app.py findings missing under .loophaltignore")
             self.assertFalse(
                 any("skipme.py" in p or "app.min.js" in p or
                     "generated" in p for p in paths),
@@ -2652,7 +2652,7 @@ class TestFixtures(unittest.TestCase):
             code, findings = scan(d, "--exclude", "app.py")
             self.assertEqual(findings, [],
                              "--exclude did not combine with "
-                             ".loopholeignore")
+                             ".loophaltignore")
 
             # removing the file restores every finding
             os.unlink(ignore)
@@ -2663,10 +2663,10 @@ class TestFixtures(unittest.TestCase):
                 self.assertTrue(
                     any(p.endswith(name) for p in paths),
                     f"{name} findings did not return after removing "
-                    f".loopholeignore")
+                    f".loophaltignore")
 
-    def test_loopholeignore_negation(self):
-        """Issue #45: a '!pattern' line in .loopholeignore re-includes
+    def test_loophaltignore_negation(self):
+        """Issue #45: a '!pattern' line in .loophaltignore re-includes
         a file inside an ignored directory — the last matching pattern
         wins — while the rest of the directory stays ignored and
         counted; a later ignore pattern can re-ignore the file."""
@@ -2679,7 +2679,7 @@ class TestFixtures(unittest.TestCase):
                 fh.write(vuln)
             with open(os.path.join(d, "app.py"), "w") as fh:
                 fh.write(vuln)
-            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+            with open(os.path.join(d, ".loophaltignore"), "w") as fh:
                 fh.write("generated/\n!generated/keep.py\n")
             code, findings = scan(d)
             paths = {f["path"] for f in findings}
@@ -2703,7 +2703,7 @@ class TestFixtures(unittest.TestCase):
 
             # last matching pattern wins: a later ignore pattern for
             # keep.py re-ignores it
-            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+            with open(os.path.join(d, ".loophaltignore"), "w") as fh:
                 fh.write("generated/\n!generated/keep.py\n"
                          "generated/keep.py\n")
             code, findings = scan(d)
@@ -2713,9 +2713,9 @@ class TestFixtures(unittest.TestCase):
                 "keep.py should be ignored again when a later "
                 "pattern re-ignores it")
 
-    def test_loopholeignore_explicit_file(self):
+    def test_loophaltignore_explicit_file(self):
         """Issue #155: a file passed directly on the command line
-        follows .loopholeignore (and --exclude) instead of bypassing
+        follows .loophaltignore (and --exclude) instead of bypassing
         them; a '!pattern' re-includes it; and the 'scanned 0 files'
         warning says the files were ignored instead of claiming
         nothing scannable was found."""
@@ -2725,7 +2725,7 @@ class TestFixtures(unittest.TestCase):
             secret = os.path.join(d, "secret.py")
             with open(secret, "w") as fh:
                 fh.write(vuln)
-            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+            with open(os.path.join(d, ".loophaltignore"), "w") as fh:
                 fh.write("secret.py\n")
 
             # explicit file: skipped, counted, exit 0
@@ -2735,7 +2735,7 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(report["summary"]["ignored"], 1,
                              "JSON summary should count the explicitly "
                              "passed ignored file")
-            self.assertIn("1 file(s) skipped by .loopholeignore",
+            self.assertIn("1 file(s) skipped by .loophaltignore",
                           proc.stdout)
             self.assertIn("scanned 0", proc.stderr)
             self.assertIn("all scannable files were ignored/excluded",
@@ -2750,7 +2750,7 @@ class TestFixtures(unittest.TestCase):
             self.assertNotIn("(nothing scannable found)", proc.stderr)
 
             # '!pattern' re-includes the explicit file
-            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+            with open(os.path.join(d, ".loophaltignore"), "w") as fh:
                 fh.write("secret.py\n!secret.py\n")
             code, findings = scan(secret)
             self.assertEqual(code, 1)
@@ -2761,7 +2761,7 @@ class TestFixtures(unittest.TestCase):
 
             # --exclude skips the explicit file too (ignore file
             # removed, so only --exclude can skip it)
-            os.unlink(os.path.join(d, ".loopholeignore"))
+            os.unlink(os.path.join(d, ".loophaltignore"))
             proc, report = run_scan_full(secret, "--exclude",
                                          "secret.py")
             self.assertEqual(proc.returncode, 0)
@@ -2774,7 +2774,7 @@ class TestFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "app.py"), "w") as fh:
                 fh.write('API_KEY = "sk-live-abcdef1234567890"\n')
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "medium"}}, fh)
 
             def scan(path, *extra):
@@ -2796,7 +2796,7 @@ class TestFixtures(unittest.TestCase):
                              "--fail-on medium should fail on medium")
             self.assertIn("SEC001", proc.stdout,
                           "threshold failure must come from a finding")
-            self.assertIn("Loophole found", proc.stdout)
+            self.assertIn("Loophalt found", proc.stdout)
             self.assertEqual(scan(d, "--fail-on", "high").returncode, 0)
             self.assertEqual(scan(d, "--fail-on", "never").returncode, 0)
 
@@ -2805,19 +2805,19 @@ class TestFixtures(unittest.TestCase):
             proc = scan(clean, "--fail-on", threshold)
             self.assertEqual(proc.returncode, 0,
                              f"clean fixture should pass --fail-on {threshold}")
-            self.assertIn("No loopholes found", proc.stdout)
+            self.assertIn("No loophalts found", proc.stdout)
 
         target = os.path.join(FIX, "py_vuln.py")
         proc = scan(target, "--fail-on", "critical")
         self.assertEqual(proc.returncode, 1,
                          "critical fixture should fail --fail-on critical")
-        self.assertIn("Loophole found", proc.stdout)
+        self.assertIn("Loophalt found", proc.stdout)
         self.assertIn("CMD002", proc.stdout,
                       "critical threshold failure must be caused by a finding")
 
     def test_severity_validation(self):
         """An unsupported --severity fails fast with a clean CLI error
-        (no traceback), and a bad severity level in .loophole.json is
+        (no traceback), and a bad severity level in .loophalt.json is
         ignored with a warning naming the rule — never a crash."""
         target = os.path.join(FIX, "py_vuln.py")
         proc = subprocess.run(
@@ -2832,7 +2832,7 @@ class TestFixtures(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "app.py"), "w") as fh:
                 fh.write('API_KEY = "sk-live-abcdef1234567890"\n')
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "low",
                                         "SEC002": ["high"]}}, fh)
             proc = subprocess.run(
@@ -2867,9 +2867,9 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(code, 0)
 
             sys.path.insert(0, ROOT)
-            import loophole
-            direct_findings = loophole.scan_file(target)
-            loophole.write_baseline(direct_findings, base)
+            import loophalt
+            direct_findings = loophalt.scan_file(target)
+            loophalt.write_baseline(direct_findings, base)
             code, findings = scan(target, "--baseline", base)
             self.assertEqual(findings, [],
                              "rootless baseline did not match its original "
@@ -2948,13 +2948,13 @@ class TestFixtures(unittest.TestCase):
                              "baseline from a.py hid a finding in b.py")
 
     def test_config_parser_edge_cases(self):
-        """Issue #51: a broken .loophole.json warns on stderr and is
+        """Issue #51: a broken .loophalt.json warns on stderr and is
         ignored — the scan still completes with the same findings and
         no traceback. Covers malformed JSON, a JSON array, wrong-type
         exclude / disable / severity values, a severity override for
         an unknown rule id, and --config pointing at a directory."""
         vuln = ('API_KEY = "sk-live-abcdef1234567890"\n'
-                'DB_PASSWORD = "hunter2hunter2"\n')  # loophole: skip=SEC002
+                'DB_PASSWORD = "hunter2hunter2"\n')  # loophalt: skip=SEC002
         cases = [
             ("malformed JSON", "{not json", "cannot read config"),
             ("JSON array", '["SEC001"]', "not a JSON object"),
@@ -2978,7 +2978,7 @@ class TestFixtures(unittest.TestCase):
                     base_keys = sorted(
                         (f["rule_id"], os.path.basename(f["path"]),
                          f["line"], f["severity"]) for f in base)
-                    with open(os.path.join(d, ".loophole.json"),
+                    with open(os.path.join(d, ".loophalt.json"),
                               "w") as fh:
                         fh.write(content)
                     proc, data = run_scan_full(d)
@@ -3044,7 +3044,7 @@ class TestFixtures(unittest.TestCase):
                 self.assertEqual(got_keys, base_keys,
                                  "--config directory changed findings")
 
-    def test_loopholeignore_edge_cases(self):
+    def test_loophaltignore_edge_cases(self):
         """Issue #51: CRLF line endings, blank lines and '#' comments
         interleaved with patterns, and a pattern naming a file that
         does not exist must never crash a scan — ignored files stay
@@ -3061,7 +3061,7 @@ class TestFixtures(unittest.TestCase):
             with open(os.path.join(d, "generated", "gen.py"),
                       "w") as fh:
                 fh.write(vuln)
-            with open(os.path.join(d, ".loopholeignore"), "wb") as fh:
+            with open(os.path.join(d, ".loophaltignore"), "wb") as fh:
                 fh.write(b"# ignore generated output\r\n"
                          b"\r\n"
                          b"skipme.py\r\n"
@@ -3071,14 +3071,14 @@ class TestFixtures(unittest.TestCase):
                          b"generated/\r\n")
             proc, data = run_scan_full(d)
             self.assertIsNotNone(
-                data, "CRLF .loopholeignore stopped the JSON report")
+                data, "CRLF .loophaltignore stopped the JSON report")
             self.assertNotIn("Traceback", proc.stderr,
-                             "CRLF .loopholeignore crashed the scan")
+                             "CRLF .loophaltignore crashed the scan")
             self.assertEqual(proc.returncode, 1)
             paths = {f["path"] for f in data["findings"]}
             self.assertTrue(
                 any(p.endswith("app.py") for p in paths),
-                "app.py findings missing under CRLF .loopholeignore")
+                "app.py findings missing under CRLF .loophaltignore")
             self.assertFalse(
                 any("skipme.py" in p or "app.min.js" in p or
                     "generated" in p for p in paths),
@@ -3092,7 +3092,7 @@ class TestFixtures(unittest.TestCase):
                 fh.write(vuln)
             with open(os.path.join(d, "skipme.py"), "w") as fh:
                 fh.write(vuln)
-            with open(os.path.join(d, ".loopholeignore"), "w") as fh:
+            with open(os.path.join(d, ".loophaltignore"), "w") as fh:
                 fh.write("skipme.py\nno-such-file.py\n")
             proc, data = run_scan_full(d)
             self.assertIsNotNone(
@@ -3127,7 +3127,7 @@ class TestFixtures(unittest.TestCase):
             with self.subTest(case=label):
                 with tempfile.NamedTemporaryFile(
                         suffix=".json", delete=False, mode="w") as tmp:
-                    json.dump({"tool": "loophole", "version": "1.2.0",
+                    json.dump({"tool": "loophalt", "version": "1.2.0",
                                "entries": entries}, tmp)
                     base = tmp.name
                 try:
@@ -3178,7 +3178,7 @@ class TestFixtures(unittest.TestCase):
                 capture_output=True, text=True, cwd=ROOT)
             self.assertEqual(proc.returncode, 2)
             self.assertIn("unsupported baseline format 3", proc.stderr)
-            self.assertNotIn("older loophole", proc.stderr)
+            self.assertNotIn("older loophalt", proc.stderr)
         finally:
             os.unlink(base)
 
@@ -3195,7 +3195,7 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             with open(out) as fh:
                 page = fh.read()
-            self.assertIn("Loophole", page)
+            self.assertIn("Loophalt", page)
             self.assertIn("SEC001", page)
             self.assertNotIn("http://", page.replace(
                 "http://www.w3.org", ""),
@@ -3271,7 +3271,7 @@ class TestFixtures(unittest.TestCase):
 
     def test_junit_report_escapes_invalid_xml_characters_in_all_fields(self):
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
 
         invalid = [chr(n) for n in range(32) if n not in (9, 10, 13)]
         invalid += ["\ud800", "\udfff", "\ufffe", "\uffff"]
@@ -3280,10 +3280,10 @@ class TestFixtures(unittest.TestCase):
             for char in invalid:
                 with self.subTest(codepoint=ord(char)):
                     text = "before" + char + "after"
-                    finding = loophole.Finding(text, text, text, text, 7,
+                    finding = loophalt.Finding(text, text, text, text, 7,
                                                text, text, text)
                     original = finding.to_dict()
-                    loophole.write_junit([finding], out)
+                    loophalt.write_junit([finding], out)
                     suite = ET.parse(out).getroot()
                     case = suite.find("testcase")
                     failure = case.find("failure")
@@ -3301,14 +3301,14 @@ class TestFixtures(unittest.TestCase):
 
     def test_junit_report_preserves_valid_xml_characters(self):
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
 
         text = "\t\n\r <&>\"' café汉字🙂\x7f\x85\ud7ff\ue000\ufffd\U00010000\U0010ffff"
-        finding = loophole.Finding(text, "high", text, text, 7,
+        finding = loophalt.Finding(text, "high", text, text, 7,
                                    text, text, text)
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "report.xml")
-            loophole.write_junit([finding], out)
+            loophalt.write_junit([finding], out)
             case = ET.parse(out).getroot().find("testcase")
             # XML parsers normalize CR to LF (XML spec); ElementTree
             # only escapes CR as &#13; in attributes from Python 3.9,
@@ -3332,8 +3332,8 @@ class TestFixtures(unittest.TestCase):
         scan_block = report["scan"]
         self.assertEqual(scan_block["type"], "sast")
         self.assertEqual(scan_block["status"], "success")
-        self.assertEqual(scan_block["scanner"]["id"], "loophole")
-        self.assertEqual(scan_block["scanner"]["name"], "Loophole")
+        self.assertEqual(scan_block["scanner"]["id"], "loophalt")
+        self.assertEqual(scan_block["scanner"]["name"], "Loophalt")
         self.assertTrue(scan_block["scanner"]["version"])
         _, findings = scan(target)
         vulns = report["vulnerabilities"]
@@ -3353,10 +3353,10 @@ class TestFixtures(unittest.TestCase):
                 self.assertEqual(vuln["category"], "sast")
                 self.assertIn(vuln["severity"],
                               ("Critical", "High", "Medium"))
-                self.assertEqual(vuln["scanner"]["id"], "loophole")
+                self.assertEqual(vuln["scanner"]["id"], "loophalt")
                 rule_id = vuln["identifiers"][0]["value"]
                 self.assertEqual(
-                    vuln["identifiers"][0]["type"], "loophole_rule")
+                    vuln["identifiers"][0]["type"], "loophalt_rule")
                 self.assertTrue(vuln["identifiers"][0]["url"].endswith(
                     "#rule-" + rule_id.lower()))
                 loc = vuln["location"]
@@ -3519,11 +3519,11 @@ class TestPrecommit(unittest.TestCase):
     """pre-commit hook (issue #53): the hooks file parses, the hook
     entry is executable, and the entry fails on vulnerable fixtures
     while passing clean ones. This is the local simulation of
-    `pre-commit try-repo . loophole --files <fixture>`, since pre-commit
+    `pre-commit try-repo . loophalt --files <fixture>`, since pre-commit
     itself is a dev-side tool and is not installed in CI."""
 
     HOOKS_FILE = os.path.join(ROOT, ".pre-commit-hooks.yaml")
-    ENTRY = os.path.join(ROOT, "scripts", "loophole-pre-commit.sh")
+    ENTRY = os.path.join(ROOT, "scripts", "loophalt-pre-commit.sh")
 
     def test_hooks_yaml_parses(self):
         try:
@@ -3535,10 +3535,10 @@ class TestPrecommit(unittest.TestCase):
         self.assertIsInstance(data, list)
         self.assertEqual(len(data), 1)
         hook = data[0]
-        self.assertEqual(hook["id"], "loophole")
-        self.assertEqual(hook["name"], "Loophole security scan")
+        self.assertEqual(hook["id"], "loophalt")
+        self.assertEqual(hook["name"], "Loophalt security scan")
         self.assertEqual(hook["language"], "python")
-        self.assertEqual(hook["entry"], "loophole scan")
+        self.assertEqual(hook["entry"], "loophalt scan")
         for tag in ("javascript", "jsx", "ts", "tsx", "python", "go",
                     "php"):
             self.assertIn(tag, hook["types_or"],
@@ -3548,8 +3548,8 @@ class TestPrecommit(unittest.TestCase):
         """The hook definition is present even where PyYAML is missing."""
         with open(self.HOOKS_FILE) as fh:
             text = fh.read()
-        for needle in ("id: loophole", "name: Loophole security scan",
-                       "entry: loophole scan",
+        for needle in ("id: loophalt", "name: Loophalt security scan",
+                       "entry: loophalt scan",
                        "language: python", "types_or:"):
             self.assertIn(needle, text)
 
@@ -3630,10 +3630,10 @@ class TestCache(unittest.TestCase):
             self.assertTrue(os.path.isfile(cache),
                             "first --cache run should write the cache")
             sys.path.insert(0, ROOT)
-            import loophole
+            import loophalt
             with open(cache) as fh:
                 stored = json.load(fh)
-            self.assertEqual(stored["version"], loophole.VERSION,
+            self.assertEqual(stored["version"], loophalt.VERSION,
                              "cache must record the ruleset version")
             code2, data2 = scan_json(d, "--cache", cache)
             self.assertEqual(data2["summary"]["cached"], 2,
@@ -3678,7 +3678,7 @@ class TestCache(unittest.TestCase):
         so this exercises the cross-process determinism directly."""
         with tempfile.TemporaryDirectory() as d:
             self._tree(d)
-            with open(os.path.join(d, ".loophole.json"), "w") as fh:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                 json.dump({"disable": ["SEC001", "SEC002", "SEC003",
                                        "CRY001"]}, fh)
             cache = os.path.join(d, "cache.json")
@@ -3720,7 +3720,7 @@ class TestCache(unittest.TestCase):
             cache = os.path.join(d, "cache.json")
             with open(cache, "w") as fh:
                 json.dump(
-                    {"tool": "loophole", "version": "0.0.0",
+                    {"tool": "loophalt", "version": "0.0.0",
                      "config": "bogus",
                      "entries": {"vuln.py": {
                          "key": {"size": 0, "mtime_ns": 0, "sha256": "x"},
@@ -3776,13 +3776,13 @@ class TestCache(unittest.TestCase):
         when findings gained taint_trace, to 6 for Ruby TLS/JWT002, and
         to 7 for PHP EXC001; the version-3 rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
-        import loophole
-        self.assertEqual(loophole.CACHE_VERSION, 7,
+        import loophalt
+        self.assertEqual(loophalt.CACHE_VERSION, 7,
                          "CACHE_VERSION must be 7 after PHP EXC001 support")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
-        self.assertRegex(loophole.VERSION, r"^\d+\.\d+\.\d+$",
+        self.assertRegex(loophalt.VERSION, r"^\d+\.\d+\.\d+$",
                          "VERSION must be a release version string")
         with tempfile.TemporaryDirectory() as d:
             self._tree(d)
@@ -3829,11 +3829,11 @@ class TestCache(unittest.TestCase):
             # it: same config fingerprint (the config object), but
             # entries carry no per-entry config tag.
             sys.path.insert(0, ROOT)
-            import loophole
+            import loophalt
             with open(cache) as fh:
                 stored = json.load(fh)
             self.assertEqual(stored["config"],
-                             loophole._config_fingerprint({}),
+                             loophalt._config_fingerprint({}),
                              "a single-root cache must fingerprint the "
                              "config object, as before")
             for entry in stored["entries"].values():
@@ -4031,7 +4031,7 @@ class TestMultipleScanPaths(unittest.TestCase):
             self.assertEqual(code, 1)
 
     def test_per_root_config_and_ignore(self):
-        """Each root uses its own .loophole.json / .loopholeignore;
+        """Each root uses its own .loophalt.json / .loophaltignore;
         ignored tallies sum across roots."""
         vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
         with tempfile.TemporaryDirectory() as base:
@@ -4039,14 +4039,14 @@ class TestMultipleScanPaths(unittest.TestCase):
             # root a: disable SEC001 and ignore one vuln copy.
             with open(os.path.join(a, "skip.py"), "w") as fh:
                 fh.write(vuln)
-            with open(os.path.join(a, ".loophole.json"), "w") as fh:
+            with open(os.path.join(a, ".loophalt.json"), "w") as fh:
                 json.dump({"disable": ["SEC001"]}, fh)
-            with open(os.path.join(a, ".loopholeignore"), "w") as fh:
+            with open(os.path.join(a, ".loophaltignore"), "w") as fh:
                 fh.write("skip.py\n")
             # root b: ignore vuln.py only; nothing disabled.
             with open(os.path.join(b, "other.py"), "w") as fh:
                 fh.write(vuln)
-            with open(os.path.join(b, ".loopholeignore"), "w") as fh:
+            with open(os.path.join(b, ".loophaltignore"), "w") as fh:
                 fh.write("vuln.py\n")
             code, data = scan_many([a, b])
             self.assertEqual(
@@ -4076,9 +4076,9 @@ class TestMultipleScanPaths(unittest.TestCase):
             os.makedirs(sub)
             with open(os.path.join(sub, "vuln.py"), "w") as fh:
                 fh.write(self.VULN_A)
-            with open(os.path.join(a, ".loophole.json"), "w") as fh:
+            with open(os.path.join(a, ".loophalt.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "medium"}}, fh)
-            with open(os.path.join(sub, ".loophole.json"), "w") as fh:
+            with open(os.path.join(sub, ".loophalt.json"), "w") as fh:
                 json.dump({}, fh)
             spelled = os.path.join(a, ".", "sub")
             _code, data = scan_many([a, spelled])
@@ -4098,7 +4098,7 @@ class TestMultipleScanPaths(unittest.TestCase):
             self.assertEqual(proc.returncode, 2,
                              "a missing path among several must exit 2")
             self.assertIn("no-such-dir", proc.stderr)
-            self.assertNotIn("No loopholes found", proc.stdout)
+            self.assertNotIn("No loophalts found", proc.stdout)
 
     def test_cache_spans_roots(self):
         """--cache stays warm across roots: a second multi-root run
@@ -4130,7 +4130,7 @@ class TestMultipleScanPaths(unittest.TestCase):
             # Root a disables SEC001; root b (the shared dir) has no
             # config, so it must still fire SEC001 for the shared
             # file.
-            with open(os.path.join(base, ".loophole.json"), "w") as fh:
+            with open(os.path.join(base, ".loophalt.json"), "w") as fh:
                 json.dump({"disable": ["SEC001"]}, fh)
             for roots in ([base, shared], [shared, base]):
                 code, data = scan_many(roots)
@@ -4151,9 +4151,9 @@ class TestMultipleScanPaths(unittest.TestCase):
             os.mkdir(shared)
             with open(os.path.join(shared, "app.py"), "w") as fh:
                 fh.write(self.VULN_A)
-            with open(os.path.join(base, ".loophole.json"), "w") as fh:
+            with open(os.path.join(base, ".loophalt.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "medium"}}, fh)
-            with open(os.path.join(shared, ".loophole.json"), "w") as fh:
+            with open(os.path.join(shared, ".loophalt.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "critical"}}, fh)
 
             code, report = scan_many([base, shared])
@@ -4177,9 +4177,9 @@ class TestMultipleScanPaths(unittest.TestCase):
             os.mkdir(shared)
             with open(os.path.join(shared, "app.py"), "w") as fh:
                 fh.write(self.VULN_A)
-            with open(os.path.join(base, ".loophole.json"), "w") as fh:
+            with open(os.path.join(base, ".loophalt.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "medium"}}, fh)
-            with open(os.path.join(shared, ".loophole.json"), "w") as fh:
+            with open(os.path.join(shared, ".loophalt.json"), "w") as fh:
                 json.dump({"severity": {"SEC001": "critical"}}, fh)
 
             code, report = scan_many([base, shared], "--fail-on", "high")
@@ -4238,7 +4238,7 @@ class TestMultipleScanPaths(unittest.TestCase):
             # itself has no config, so it must fire SEC001 for
             # p/a/vuln.py.
             for d in (pa, pc):
-                with open(os.path.join(d, ".loophole.json"), "w") as fh:
+                with open(os.path.join(d, ".loophalt.json"), "w") as fh:
                     json.dump({"disable": ["SEC001"]}, fh)
             cache = os.path.join(base, "cache.json")
             code1, data1 = scan_many([pa, p], "--cache", cache)
@@ -4262,19 +4262,19 @@ class TestMultipleScanPaths(unittest.TestCase):
 class TestShellCompletions(unittest.TestCase):
     """Shell completions stay in sync with the CLI (issue #52).
 
-    Every long flag in `loophole scan --help` must appear in both
+    Every long flag in `loophalt scan --help` must appear in both
     completion files, so a new flag cannot land without completion
     support. `bash -n` guards the bash script's syntax.
     """
 
-    COMPLETIONS = ("completions/loophole.bash", "completions/_loophole")
+    COMPLETIONS = ("completions/loophalt.bash", "completions/_loophalt")
 
     def _scan_help_flags(self):
         proc = subprocess.run(
             [sys.executable, SCANNER, "scan", "--help"],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0,
-                         "loophole scan --help must exit 0")
+                         "loophalt scan --help must exit 0")
         return sorted(set(re.findall(r"--[a-z][a-z-]*", proc.stdout)))
 
     def _completion_text(self, name):
@@ -4306,7 +4306,7 @@ class TestShellCompletions(unittest.TestCase):
         """The zsh completion must offer file/directory completion for
         every scan path, not just the first one: `scan` takes several
         paths (issue #47)."""
-        text = self._completion_text("completions/_loophole")
+        text = self._completion_text("completions/_loophalt")
         self.assertIn("*:scan target:_files", text,
                       "zsh completion must complete every scan path")
         self.assertNotIn("1:scan target:_files", text,
@@ -4316,17 +4316,17 @@ class TestShellCompletions(unittest.TestCase):
     def test_bash_completion_syntax(self):
         proc = subprocess.run(
             ["bash", "-n",
-             os.path.join(ROOT, "completions", "loophole.bash")],
+             os.path.join(ROOT, "completions", "loophalt.bash")],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0,
                          f"bash -n failed: {proc.stderr}")
 
     def test_bash_equals_completion_offers_fail_on_choices(self):
         completion = self._completion_text(
-            "completions/loophole.bash").replace("\r\n", "\n")
+            "completions/loophalt.bash").replace("\r\n", "\n")
         script = (
-            completion + '\nCOMP_WORDS=(loophole scan --fail-on=); '
-            'COMP_CWORD=2; _loophole; printf "%s\\n" "${COMPREPLY[@]}"'
+            completion + '\nCOMP_WORDS=(loophalt scan --fail-on=); '
+            'COMP_CWORD=2; _loophalt; printf "%s\\n" "${COMPREPLY[@]}"'
         )
         proc = subprocess.run(
             ["bash"], input=script.encode("utf-8"), capture_output=True)
@@ -4337,7 +4337,7 @@ class TestShellCompletions(unittest.TestCase):
     @unittest.skipUnless(shutil.which("zsh"), "zsh not installed")
     def test_zsh_completion_syntax(self):
         proc = subprocess.run(
-            ["zsh", "-n", os.path.join(ROOT, "completions", "_loophole")],
+            ["zsh", "-n", os.path.join(ROOT, "completions", "_loophalt")],
             capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0,
                          f"zsh -n failed: {proc.stderr}")
@@ -4348,7 +4348,7 @@ class TestVersionMetadata(unittest.TestCase):
 
     def test_version_matches_latest_changelog_release(self):
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
         with open(os.path.join(ROOT, "CHANGELOG.md"), encoding="utf-8") as fh:
             changelog = fh.read()
         releases = re.findall(r"^## (\d+\.\d+\.\d+)\b", changelog,
@@ -4358,8 +4358,8 @@ class TestVersionMetadata(unittest.TestCase):
         latest = max(releases,
                      key=lambda v: tuple(int(p) for p in v.split(".")))
         self.assertEqual(
-            loophole.VERSION, latest,
-            f"VERSION is {loophole.VERSION} but the newest CHANGELOG "
+            loophalt.VERSION, latest,
+            f"VERSION is {loophalt.VERSION} but the newest CHANGELOG "
             f"release is {latest}")
 
 
@@ -4451,7 +4451,7 @@ class TestScanTargetValidation(unittest.TestCase):
                 report, "no JSON report should be written for a missing "
                         "path")
             self.assertIn("no-such-dir", proc.stderr)
-            self.assertNotIn("No loopholes found", proc.stdout)
+            self.assertNotIn("No loophalts found", proc.stdout)
         finally:
             shutil.rmtree(base)
 
@@ -4503,7 +4503,7 @@ class TestSSRFHttpClients(unittest.TestCase):
         "@app.route('/tainted')\n"
         "def tainted():\n"
         "    url = request.args.get('url')\n"
-        "    return httpx.get(url).text\n"  # loophole: skip=SSRF001
+        "    return httpx.get(url).text\n"  # loophalt: skip=SSRF001
         "\n"
         "@app.route('/literal')\n"
         "def literal():\n"
@@ -4605,13 +4605,13 @@ class TestSSRFHttpClients(unittest.TestCase):
 
 class TestRuleExceptionDiagnostics(unittest.TestCase):
     """A crashing rule must not kill a scan, but must not be silent
-    either: with LOOPHOLE_DEBUG set it is reported on stderr (issue #103)."""
+    either: with LOOPHALT_DEBUG set it is reported on stderr (issue #103)."""
 
     def test_crashing_rule_reported_with_debug(self):
         import io
         from contextlib import redirect_stderr
         sys.path.insert(0, ROOT)
-        import loophole
+        import loophalt
 
         def rule_crash(ctx):
             raise ValueError("boom")
@@ -4620,24 +4620,24 @@ class TestRuleExceptionDiagnostics(unittest.TestCase):
                 suffix=".py", mode="w", delete=False) as tmp:
             tmp.write("x = 1\n")
             path = tmp.name
-        lang = loophole.detect_lang(path)
+        lang = loophalt.detect_lang(path)
         entry = ("CRASH999", (lang,), rule_crash)
-        errors = getattr(loophole, "_rule_errors", [])
+        errors = getattr(loophalt, "_rule_errors", [])
         saved_errors = list(errors)
-        old_env = os.environ.get("LOOPHOLE_DEBUG")
-        loophole.RULES.append(entry)
-        os.environ["LOOPHOLE_DEBUG"] = "1"
+        old_env = os.environ.get("LOOPHALT_DEBUG")
+        loophalt.RULES.append(entry)
+        os.environ["LOOPHALT_DEBUG"] = "1"
         err = io.StringIO()
         try:
             with redirect_stderr(err):
-                loophole.scan_file(path)
+                loophalt.scan_file(path)
         finally:
-            loophole.RULES.remove(entry)
+            loophalt.RULES.remove(entry)
             errors[:] = saved_errors  # drop the synthetic CRASH999 entry
             if old_env is None:
-                os.environ.pop("LOOPHOLE_DEBUG", None)
+                os.environ.pop("LOOPHALT_DEBUG", None)
             else:
-                os.environ["LOOPHOLE_DEBUG"] = old_env
+                os.environ["LOOPHALT_DEBUG"] = old_env
             os.unlink(path)
         self.assertIn("CRASH999", err.getvalue(),
                       "no debug diagnostic for crashing rule on stderr")
@@ -4657,7 +4657,7 @@ class TestCorpusNoRuleExceptions(unittest.TestCase):
     }
 
     def test_no_rule_exceptions_on_corpus_or_malformed(self):
-        import loophole
+        import loophalt
         fixtures = os.path.join(ROOT, "tests", "fixtures")
         paths = [os.path.join(fixtures, n)
                  for n in sorted(os.listdir(fixtures))
@@ -4669,12 +4669,12 @@ class TestCorpusNoRuleExceptions(unittest.TestCase):
                 with open(p, "w", encoding="utf-8", newline="") as f:
                     f.write(text)
                 paths.append(p)
-            errors = loophole._rule_errors
+            errors = loophalt._rule_errors
             saved = list(errors)
             del errors[:]
             try:
                 for p in paths:
-                    loophole.scan_file(p)
+                    loophalt.scan_file(p)
                 raised = list(errors)
             finally:
                 errors[:] = saved
@@ -4754,8 +4754,8 @@ class TestCWE(unittest.TestCase):
     @staticmethod
     def _module():
         sys.path.insert(0, ROOT)
-        import loophole
-        return loophole
+        import loophalt
+        return loophalt
 
     def test_every_rule_has_well_formed_cwe(self):
         """Registry coverage: RULE_CWE maps exactly the rules in
@@ -5140,7 +5140,7 @@ class TestCWE(unittest.TestCase):
 class TestMcpServer(unittest.TestCase):
     """The MCP server speaks JSON-RPC and relays real scan results."""
 
-    SERVER = os.path.join(ROOT, "loophole_mcp.py")
+    SERVER = os.path.join(ROOT, "loophalt_mcp.py")
 
     def _session(self, messages):
         proc = subprocess.Popen([sys.executable, self.SERVER],
@@ -5166,7 +5166,7 @@ class TestMcpServer(unittest.TestCase):
             {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
         ])
         self.assertEqual(init["result"]["serverInfo"]["name"],
-                         "loophole")
+                         "loophalt")
         names = [t["name"] for t in tools["result"]["tools"]]
         self.assertEqual(names, ["scan", "explain_rule", "list_rules"])
 
@@ -5189,8 +5189,8 @@ class TestPriority(unittest.TestCase):
     """Fix-first priority ranking (Qualys/Wiz lesson, 2026-12-01)."""
 
     def _finding(self, rule_id, severity, taint=None):
-        import loophole
-        return loophole.Finding(rule_id, severity, "t", "a.py", 1, "x",
+        import loophalt
+        return loophalt.Finding(rule_id, severity, "t", "a.py", 1, "x",
                                 "why", "fix", taint=taint)
 
     def test_score_math(self):
