@@ -98,3 +98,14 @@ http.verify_mode = OpenSSL::SSL::VERIFY_PEER
 OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_PEER }
 # http.verify_mode = OpenSSL::SSL::VERIFY_NONE is an insecure example.
 example = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'
+
+# Rendering a generic message stays clean, and logging the error
+# server-side only stays clean (ERR001).
+render json: { error: 'Something went wrong' }, status: 500
+render plain: 'An error occurred'
+Rails.logger.error(e.message)
+Rails.logger.error(e.full_message)
+# A commented-out render stays clean, and so does a quoted example.
+# render json: e.message
+example = 'render json: e.message'
+render plain: 'Error'; Rails.logger.error(e.message)

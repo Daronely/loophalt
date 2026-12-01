@@ -21,6 +21,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   territory), commented-out sinks and sinks named inside a string.
   `send_data` is not a PATH001 sink: its first argument is file
   contents, not a path. Ruby fixtures extended and covered by selftest.
+- **ERR001 ported to Ruby (fixes #284)** — `render json:` / `plain:` /
+  `status:` / `body:` and Sinatra `halt` now fire ERR001 (medium) when
+  they send exception details to the client (`e.message`,
+  `e.full_message`, `e.backtrace`, `e.to_s`, `$!.message` and friends,
+  including `rescue => error` bindings). Parenthesised calls,
+  multi-line calls and `#{...}` interpolation are covered; commented-out
+  renders, quoted examples and server-side-only logging stay silent, as
+  does a render followed by `;` and a separate log statement.
+  `CACHE_VERSION` is bumped 8 → 9 so caches written before this port
+  are rescanned.
 
 ### Bug fixes
 
