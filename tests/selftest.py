@@ -437,6 +437,43 @@ class TestFixtures(unittest.TestCase):
                 self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
                 self.assertEqual(findings[0]["line"], expected_line)
 
+    def test_ruby_jwt002_masks_complete_heredoc_bodies(self):
+        samples = (
+            ("message = <<~TXT\n"
+             "first body line\n"
+             "JWT.decode(token, nil, false)\n"
+             "TXT\n", None),
+            ("message = <<~'TXT'\n"
+             "#{JWT.decode(token, nil, false)}\n"
+             "TXT\n", None),
+            ("tokens<<token\n"
+             "JWT.decode(token, nil, false)\n", 2),
+        )
+        for code, expected_line in samples:
+            with self.subTest(expected_line=expected_line):
+                findings = self._scan_source(code, ".rb")
+                jwt_lines = [f["line"] for f in findings
+                             if f["rule_id"] == "JWT002"]
+                self.assertEqual(
+                    jwt_lines, [] if expected_line is None else [expected_line])
+
+    def test_ruby_jwt002_reports_live_heredoc_interpolation_only(self):
+        code = (
+            "message = <<~TXT\n"
+            "plain body text JWT.decode(token, nil, false)\n"
+            "#{JWT.decode(token, nil, false)}\n"
+            "TXT\n"
+            "message = <<~'SINGLE'\n"
+            "#{JWT.decode(token, nil, false)}\n"
+            "SINGLE\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        self.assertEqual(
+            [finding["line"] for finding in findings
+             if finding["rule_id"] == "JWT002"],
+            [3],
+        )
+
     def test_ruby_jwt002_matches_constant_case_and_command_modifiers(self):
         code = (
             "jwt.decode(token, nil, false)\n"

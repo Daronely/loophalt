@@ -677,41 +677,77 @@ def _rb_mask_string_contents(text):
 
 
 def _rb_mask_heredoc_bodies(text):
-    """Mask Ruby heredoc bodies without changing newlines or source offsets."""
+    """Strip comments and mask Ruby heredoc text, preserving live interpolation."""
     lines = text.splitlines(keepends=True)
-    masked = list(text)
     opener = re.compile(
-        r"<<(?P<indent>[-~]?)(?P<quote>['\"]?)(?P<marker>[A-Za-z_]\w*)(?P=quote)"
+        r"(?<![\w)\]}])<<(?P<indent>[-~]?)(?P<quote>['\"]?)(?P<marker>[A-Za-z_]\w*)(?P=quote)"
     )
+    output = []
     pending = []
-    spans = []
-    offset = 0
+    body = []
+    block_comment = False
+
+    def blank(value):
+        return "".join(ch if ch in "\r\n" else " " for ch in value)
+
+    def mask_body(value, interpolates):
+        masked = list(blank(value))
+        if interpolates:
+            for start, end in _rb_interpolation_spans(
+                    value, -1, len(value) + 1):
+                expression = value[start:end]
+                clean_lines = []
+                for expression_line in expression.splitlines(keepends=True):
+                    content = expression_line.rstrip("\r\n")
+                    newline = expression_line[len(content):]
+                    clean = _rb_code_line(content)
+                    clean_lines.append(
+                        clean + " " * (len(content) - len(clean)) + newline)
+                masked[start:end] = "".join(clean_lines)
+        return "".join(masked)
 
     for line in lines:
         content = line.rstrip("\r\n")
+        newline = line[len(content):]
         if pending:
-            marker, allow_indent = pending.pop(0)
+            marker, allow_indent, interpolates = pending[0]
             terminator = content.lstrip(" \t") if allow_indent else content
-            if terminator != marker:
-                spans.append((offset, offset + len(content)))
-            offset += len(line)
+            if terminator == marker:
+                output.append(mask_body("".join(body), interpolates))
+                output.append(blank(content) + newline)
+                body = []
+                pending.pop(0)
+            else:
+                body.append(line)
             continue
 
-        strings = _rb_string_spans(content)
-        for match in opener.finditer(content):
+        if block_comment:
+            output.append(blank(line))
+            if content == "=end" or content.startswith("=end "):
+                block_comment = False
+            continue
+        if content == "=begin" or content.startswith("=begin "):
+            output.append(blank(line))
+            block_comment = True
+            continue
+
+        code_line = _rb_code_line(content)
+        output.append(code_line + newline)
+        strings = _rb_string_spans(code_line)
+        for match in opener.finditer(code_line):
             if any(start <= match.start() < end
                    for start, end, _interpolates in strings):
                 continue
-            pending.append((match.group("marker"), bool(match.group("indent"))))
+            pending.append((
+                match.group("marker"),
+                bool(match.group("indent")),
+                match.group("quote") != "'",
+            ))
 
-        offset += len(line)
+    if pending:
+        output.append(mask_body("".join(body), pending[0][2]))
 
-    for start, end in spans:
-        for pos in range(start, end):
-            if masked[pos] not in "\r\n":
-                masked[pos] = " "
-
-    return "".join(masked)
+    return "".join(output)
 
 
 def _rb_mask_regex_literals(text):
@@ -4661,29 +4697,9 @@ def rule_JWT002(ctx):
     go_no_validation_pat = re.compile(
         r"\bWithoutClaimsValidation\s*\(")
     if ctx.lang == "rb":
-        # Parse real ruby-jwt calls from comment-stripped source. Masking
-        # literals first prevents examples embedded in strings from firing,
-        # while preserving offsets for multiline argument extraction.
-        code = "\n".join(_code_line(line, "rb") for line in ctx.lines)
-        # Ruby's =begin/=end block comments must be removed before call
-        # matching, while retaining line numbers and offsets.
-        block_comment = False
-        code_lines = []
-        for line in code.splitlines(keepends=True):
-            marker = line.rstrip("\r\n")
-            if block_comment:
-                code_lines.append("".join(
-                    ch if ch in "\r\n" else " " for ch in line))
-                if marker == "=end" or marker.startswith("=end "):
-                    block_comment = False
-            elif marker == "=begin" or marker.startswith("=begin "):
-                code_lines.append("".join(
-                    ch if ch in "\r\n" else " " for ch in line))
-                block_comment = True
-            else:
-                code_lines.append(line)
-        code = "".join(code_lines)
-        code = _rb_mask_heredoc_bodies(code)
+        # Recognize heredoc bodies before stripping comments: plain body
+        # text is inert, but interpolation in an unquoted heredoc executes.
+        code = _rb_mask_heredoc_bodies("\n".join(ctx.lines))
         code = _rb_mask_regex_literals(code)
         masked = _rb_mask_string_contents(code)
         call = re.compile(
