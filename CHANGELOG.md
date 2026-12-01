@@ -11,6 +11,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `nil` key function (fixes #75). A real key function — variable,
   func literal, or signing-method check — stays clean; multiline
   calls, comments and string literals are handled.
+- **PATH001 ported to Ruby (issue #206)** — `File.read` / `File.open` /
+  `File.write` / `File.foreach`, `IO.read` and `send_file` now fire
+  PATH001 (high) when the path argument is tainted or dynamically built
+  from user input, including parenthesised, command-style
+  (`send_file path`) and multi-line calls and `#{...}` interpolation.
+  Only the first (path) argument is checked, so tainted file *contents*
+  with a fixed path stay silent, as do fixed literals, `'..'` (PATH002's
+  territory), commented-out sinks and sinks named inside a string.
+  `send_data` is not a PATH001 sink: its first argument is file
+  contents, not a path. Ruby fixtures extended and covered by selftest.
 
 ### Bug fixes
 

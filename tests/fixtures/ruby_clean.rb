@@ -68,6 +68,20 @@ Faraday.get("https://example.com/health") # safe: fixed URL
 open("https://example.com/feed.xml") # safe: fixed URL (open-uri)
 URI.open('https://example.com/#{feed}') # safe: single quotes, no interpolation
 
+# fixed literal paths stay silent (PATH001)
+File.read("/etc/hostname")
+File.open("config/settings.yml", "r").read
+IO.read("data/seed.txt")
+send_file "public/report.pdf"
+File.foreach("data/rows.csv") { |l| puts l }
+File.write("tmp/out.txt", params[:data]) # safe: tainted content, fixed path
+File.read('uploads/#{name}') # safe: single quotes, no interpolation
+File.read("static/" + "name.txt") # safe: concat of literals
+# File.read(params[:x]) in a comment must stay silent
+example = "File.read(params[:x])" # safe: sink named inside a string
+File.readable?(params[:x]) # safe: predicate, not a file read
+File.readlines(params[:x]) # safe: different method, not in the sink list
+
 # Net::HTTP.get(params[:url]) in a comment must stay silent
 
 # encrypted equivalents of FTP/Telnet stay clean (CLEAR001)

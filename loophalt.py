@@ -2914,12 +2914,82 @@ FILE_SINKS = {
     "go": [r"(?:os|ioutil)\.(Open|OpenFile|ReadFile|WriteFile|Create)\s*\("],
     "php": [r"(?i)\b(file_get_contents|file_put_contents|fopen|readfile|"
             r"include|include_once|require|require_once)\s*\(?"],
+    # Ruby (issue #206): File.read/open/write/foreach, IO.read and
+    # send_file take the path as their first argument. No trailing
+    # r"\s*\(" here: _rb_call_args adds it for parenthesised calls and
+    # matches command-style `send_file path` without it. send_data is
+    # deliberately absent — its first argument is file *contents*,
+    # not a path.
+    "rb": [r"\bFile\.(?:read|open|write|foreach)\b",
+           r"\bIO\.read\b",
+           r"(?<![\w.])send_file\b"],
 }
+
+
+def _path001_rb(ctx, lineno, stripped):
+    """PATH001 on one Ruby line; None when the line is clean.
+
+    Only the first (path) argument is checked — `File.write`'s second
+    argument is file contents, not a path. _rb_call_args handles
+    parenthesised, command-style (`send_file path`) and multi-line
+    calls, on literal-stripped lines so a sink named inside a string
+    or a comment stays silent while live #{...} interpolation is kept.
+    """
+    for pat in FILE_SINKS["rb"]:
+        calls = list(_rb_call_args(ctx, lineno, pat, stripped))
+        raw_calls = list(_rb_call_args(ctx, lineno, pat))
+        # Stripping only removes matches, so equal counts mean the two
+        # lists are the same calls in the same order.
+        aligned = len(calls) == len(raw_calls)
+        for idx, (m, args) in enumerate(calls):
+            first = _first_arg(args).strip()
+            if not first:
+                continue
+            # A fixed literal path stays silent; a double-quoted string
+            # only counts as a literal when it has no live #{...}.
+            if is_string_literal(first) and not _rb_interp_present(first):
+                continue
+            taint_var, taint_src = ctx.flow(first, lineno)
+            dynamic = (taint_var is not None or taint_src is not None
+                       or "+" in first or _rb_interp_present(first))
+            # ".." is PATH002's territory — check the raw first
+            # argument, since stripping blanks the literal that
+            # carries the traversal sequence. When the lists do not
+            # align (a sink named inside a string literal), do not
+            # suppress: fire rather than risk missing the finding.
+            raw_first = _first_arg(raw_calls[idx][1]) if aligned else None
+            if dynamic and (raw_first is None or ".." not in raw_first):
+                return ctx.hit(
+                    "PATH001", "high",
+                    "File access with user-influenced path", lineno,
+                    "An attacker-controlled path reaches a file operation: "
+                    "read arbitrary files (/etc/passwd), overwrite code, or "
+                    "include remote/local payloads.",
+                    "Resolve against an allowlisted base directory "
+                    "(realpath + startswith check), reject '..' and absolute "
+                    "paths, map input through an allowlist.",
+                    taint=_taint_note(taint_var, taint_src,
+                                     re.sub(r"\s*\($", "",
+                                            m.group(0)).strip() + "()"))
+    return None
 
 
 def rule_PATH001(ctx):
     """File operation on user-influenced path."""
     out = []
+    if ctx.lang == "rb":
+        # String-literal contents are inert: a call mentioned only
+        # inside one ("File.read(params[:x])") must not fire, while
+        # live #{...} interpolation inside a string is code and is
+        # kept. Comment stripping comes first, so a commented-out
+        # call stays silent.
+        stripped = [_rb_strip_literals(_code_line(l, "rb"))
+                    for l in ctx.lines]
+        for i, _line in enumerate(ctx.lines, 1):
+            hit = _path001_rb(ctx, i, stripped)
+            if hit is not None:
+                out.append(hit)
+        return out
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -7215,7 +7285,7 @@ RULES = [
     ("CMD003", ("go",), rule_CMD003),
     ("CMD004", ("php",), rule_CMD004),
     ("CMD005", ("rb",), rule_CMD005),
-    ("PATH001", ("js", "py", "go", "php"), rule_PATH001),
+    ("PATH001", ("js", "py", "go", "php", "rb"), rule_PATH001),
     ("PATH002", ("js", "py", "go", "php"), rule_PATH002),
     ("PATH003", ("py",), rule_PATH003),
     ("RAND001", ("js",), rule_RAND001),

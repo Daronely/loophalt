@@ -81,6 +81,21 @@ redirect_to back, notice: "Welcome back" # REDIR001 (tainted var)
 redirect_to "/users/#{params[:id]}" # REDIR001 (interpolation)
 redirect_to root_path # safe: fixed route helper
 
+file_name = params[:file] # tainted
+file_data = File.read(file_name) # PATH001 (tainted var)
+file_content = File.open(params[:path], 'r').read # PATH001 (direct source)
+IO.read(params[:doc]) # PATH001
+send_file params[:download] # PATH001 (command-style)
+File.write(params[:out], "hello") # PATH001
+File.foreach(params[:list]) { |l| puts l } # PATH001
+File.read("uploads/#{params[:name]}") # PATH001 (interpolation)
+File.read("uploads/" + file_name) # PATH001 (concat)
+File.read( # PATH001 (multi-line call)
+  params[:path]
+)
+File.read("fixed/path.txt") # safe: fixed literal path
+File.write("fixed/out.txt", params[:data]) # safe: tainted content, fixed path
+
 require 'net/ftp'
 ftp = Net::FTP.new('ftp.example.com') # CLEAR001
 ftp.getbinaryfile('report.csv', '/tmp/report.csv')
