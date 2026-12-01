@@ -6,6 +6,13 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **Fixture coverage for issue #168** — the 18 declared (rule,
+  language) combos that never fired on any fixture now do:
+  CRY001/CRY002 (Go), CRY002 (JS), CRY003 (JS/PHP/Python), CRY004
+  (PHP/Python), PATH002 (PHP), REDIR001 (Go), SEC003/SEC004
+  (Go/JS/PHP), and EVAL001 (Go, contrived pinning line — Go has no
+  `eval()`); `EXPECTED` entries added and the `py_vuln.py`
+  annotation counts updated (55 → 57 findings).
 - **MCP server (`loophole_mcp.py`)** — a zero-dependency stdio MCP
   server exposing `scan` (full / `--diff` / `--history`),
   `explain_rule` and `list_rules` tools to MCP clients such as
