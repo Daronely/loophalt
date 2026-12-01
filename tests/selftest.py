@@ -275,7 +275,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001", "TLS001"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -290,6 +290,18 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 
 
 class TestFixtures(unittest.TestCase):
+    @staticmethod
+    def _scan_source(code, suffix):
+        with tempfile.NamedTemporaryFile(suffix=suffix, mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return findings
+
     def test_vulnerable_fixtures(self):
         for name, expected in EXPECTED.items():
             with self.subTest(fixture=name):
@@ -338,6 +350,150 @@ class TestFixtures(unittest.TestCase):
                     f"{name}: clean fixture produced findings: "
                     f"{[(f['rule_id'], f['line']) for f in findings]}")
                 self.assertEqual(code, 0, f"{name}: exit code should be 0")
+
+    def test_ruby_jwt002_each_vulnerable_call(self):
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "JWT002 (" in line
+        }
+        self.assertTrue(expected_lines.issubset(jwt_lines),
+                        f"JWT002 missing from fixture lines {sorted(expected_lines - jwt_lines)}")
+        self.assertGreaterEqual(len(jwt_lines), 5,
+                                "Ruby JWT checks should catch each risky form")
+
+    def test_ruby_jwt002_interpolation_and_command_calls(self):
+        code = (
+            'plain = "JWT.decode(token, nil, false)"\n'
+            'active = "#{JWT.decode(token, nil, false)}"\n'
+            r'escaped = "\#{JWT.decode(token, nil, false)}"' + "\n"
+            "JWT.decode token, nil, false\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        self.assertEqual(jwt_lines, {2, 4},
+                         "only executable interpolations and command calls fire")
+
+    def test_ruby_jwt002_limits_options_to_key_and_algorithm_values(self):
+        code = (
+            "JWT.decode(token, key, true, algorithm: 'HS256', aud: 'none')\n"
+            "JWT.decode(token, key, true, algorithm: 'HS256', aud: 'secret')\n"
+            "JWT.decode(token, key, true, algorithms: ['HS256', 'none'])\n"
+            "JWT.decode(token, key, true, algorithms: %w[HS256 none])\n"
+            "JWT.decode(token, 'secret', true, algorithm: 'HS256')\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        self.assertEqual(jwt_lines, {3, 4, 5},
+                         "only an insecure algorithm or key should fire")
+
+    def test_ruby_jwt002_multiline_nested_algorithm_list(self):
+        code = (
+            "JWT.decode(token, key, true, algorithms: [\n"
+            "  allowed[0],\n"
+            "  'none'\n"
+            "])\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
+
+    def test_ruby_jwt002_ignores_block_comments_and_lookup_labels(self):
+        code = (
+            "=begin\n"
+            "JWT.decode(token, nil, false)\n"
+            "JWT.decode(token, key, true, algorithms: ['none'])\n"
+            "=end\n"
+            "JWT.decode(token, keys['secret'], true, algorithm: 'HS256')\n"
+            "JWT.decode(token, 'secret', true, algorithm: 'HS256')\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        jwt_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "JWT002"}
+        self.assertEqual(jwt_lines, {6})
+
+    def test_ruby_jwt002_disabled_verify_with_nested_token_expression(self):
+        findings = self._scan_source(
+            "JWT.decode(token.strip(), nil, false)\n", ".rb")
+        self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
+
+    def test_ruby_jwt002_does_not_scan_unbalanced_heredoc_or_regex_quotes(self):
+        samples = (
+            ("message = <<~TXT\n"
+             "  don't JWT.decode(token, nil, false) in this body\n"
+            "TXT\n"
+             "JWT.decode(token, nil, false)\n", 4),
+            ("value =~ /don't JWT.decode(token, nil, false) in this pattern/\n"
+             "JWT.decode(token, nil, false)\n", 2),
+        )
+        for code, expected_line in samples:
+            with self.subTest(expected_line=expected_line):
+                findings = self._scan_source(code, ".rb")
+                self.assertEqual([f["rule_id"] for f in findings], ["JWT002"])
+                self.assertEqual(findings[0]["line"], expected_line)
+
+    def test_ruby_jwt002_masks_complete_heredoc_bodies(self):
+        samples = (
+            ("message = <<~TXT\n"
+             "first body line\n"
+             "JWT.decode(token, nil, false)\n"
+             "TXT\n", None),
+            ("message = <<~'TXT'\n"
+             "#{JWT.decode(token, nil, false)}\n"
+             "TXT\n", None),
+            ("tokens<<token\n"
+             "JWT.decode(token, nil, false)\n", 2),
+        )
+        for code, expected_line in samples:
+            with self.subTest(expected_line=expected_line):
+                findings = self._scan_source(code, ".rb")
+                jwt_lines = [f["line"] for f in findings
+                             if f["rule_id"] == "JWT002"]
+                self.assertEqual(
+                    jwt_lines, [] if expected_line is None else [expected_line])
+
+    def test_ruby_jwt002_reports_live_heredoc_interpolation_only(self):
+        code = (
+            "message = <<~TXT\n"
+            "plain body text JWT.decode(token, nil, false)\n"
+            "#{JWT.decode(token, nil, false)}\n"
+            "TXT\n"
+            "message = <<~'SINGLE'\n"
+            "#{JWT.decode(token, nil, false)}\n"
+            "SINGLE\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        self.assertEqual(
+            [finding["line"] for finding in findings
+             if finding["rule_id"] == "JWT002"],
+            [3],
+        )
+
+    def test_ruby_jwt002_matches_constant_case_and_command_modifiers(self):
+        code = (
+            "jwt.decode(token, nil, false)\n"
+            "JWT.decode token, nil, false if token\n"
+            "JWT.decode token, nil, false unless token.nil?\n"
+            "JWT.decode token, nil, false rescue nil\n"
+            "JWT.decode token, key, true,\n"
+            "  algorithm: 'none'\n"
+            "::JWT.decode(token, nil, false)\n"
+            "JWT.decode token, nil, false\n"
+            "unrelated = true\n"
+        )
+        findings = self._scan_source(code, ".rb")
+        self.assertEqual(
+            [finding["line"] for finding in findings
+             if finding["rule_id"] == "JWT002"],
+            [2, 3, 4, 5, 7, 8],
+            "match Ruby constants, strip statement modifiers, and continue "
+            "command calls after a trailing comma",
+        )
 
     def test_sarif_output(self):
         code, sarif = scan_sarif(os.path.join(FIX, "py_vuln.py"))
@@ -3548,6 +3704,20 @@ class TestCache(unittest.TestCase):
             self.assertIn("SEC001", rule_ids(data["findings"]),
                           "real findings must still be produced")
 
+    def test_rule_cache_version_bump_rejects_old_ruby_jwt_results(self):
+        with tempfile.TemporaryDirectory() as d:
+            self._tree(d)
+            cache = os.path.join(d, "cache.json")
+            scan_json(d, "--cache", cache)
+            with open(cache, encoding="utf-8") as fh:
+                stored = json.load(fh)
+            stored["cache_version"] = 2
+            with open(cache, "w", encoding="utf-8") as fh:
+                json.dump(stored, fh)
+            _code, data = scan_json(d, "--cache", cache)
+            self.assertEqual(data["summary"]["cached"], 0,
+                             "cache from the previous ruleset must be rescanned")
+
     def test_old_cache_schema_falls_back_after_rule_update(self):
         with tempfile.TemporaryDirectory() as d:
             self._tree(d)
@@ -3567,13 +3737,13 @@ class TestCache(unittest.TestCase):
         """Follow-up bot review on PR #112: CACHE_VERSION was bumped
         to 4 when EVAL003 was remapped from CWE-95 to CWE-473, so a
         cache written as version 3 must be rescanned — a stale EVAL003
-        entry must not keep reporting CWE-95. (Since bumped to 6 for
-        Ruby TLS findings; the version-3 rejection behaviour
-        asserted here is unchanged.)"""
+        entry must not keep reporting CWE-95. It was later bumped to 5
+        when findings gained taint_trace and to 6 for Ruby TLS checks and
+        JWT002; the version-3 rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophole
         self.assertEqual(loophole.CACHE_VERSION, 6,
-                         "CACHE_VERSION must be 6 after Ruby TLS checks")
+                         "CACHE_VERSION must be 6 after Ruby rule additions")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

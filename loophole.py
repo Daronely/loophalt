@@ -61,6 +61,7 @@ VERSION = "1.3.0"
 # v5: findings gained taint_trace (wave 2) — older caches lack it and
 # would serialize differently from a fresh scan, so they are rescanned.
 # v6: Ruby TLS checks require rescanning previously clean Ruby files.
+# v6: JWT002 now checks Ruby files, so previous caches need rescanning.
 CACHE_VERSION = 6
 
 # Home of the rule docs: the README rules table carries one named anchor
@@ -619,6 +620,209 @@ def _rb_string_spans(text):
             continue
         i += 1
     return spans
+
+
+def _rb_interpolation_spans(text, start, end):
+    """Return code-expression spans inside an interpolating Ruby string."""
+    spans = []
+    i = start + 1
+    while i < end - 1:
+        if text[i] == "\\":
+            i += 2
+            continue
+        if not text.startswith("#{", i):
+            i += 1
+            continue
+
+        depth = 1
+        j = i + 2
+        quote = None
+        while j < end - 1 and depth:
+            ch = text[j]
+            if ch == "\\":
+                j += 2
+                continue
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in "\"'`":
+                quote = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+            j += 1
+        if depth == 0:
+            spans.append((i + 2, j - 1))
+            i = j
+        else:
+            i += 2
+    return spans
+
+
+def _rb_mask_string_contents(text):
+    """Mask Ruby string text while leaving executable interpolation visible."""
+    masked = list(text)
+    for start, end, interpolates in _rb_string_spans(text):
+        for pos in range(start, end):
+            if masked[pos] != "\n":
+                masked[pos] = " "
+        if interpolates:
+            for expr_start, expr_end in _rb_interpolation_spans(
+                    text, start, end):
+                expr = _rb_mask_string_contents(
+                    text[expr_start:expr_end])
+                masked[expr_start:expr_end] = expr
+    return "".join(masked)
+
+
+def _rb_mask_heredoc_bodies(text):
+    """Strip comments and mask Ruby heredoc text, preserving live interpolation."""
+    lines = text.splitlines(keepends=True)
+    opener = re.compile(
+        r"(?<![\w)\]}])<<(?P<indent>[-~]?)(?P<quote>['\"]?)(?P<marker>[A-Za-z_]\w*)(?P=quote)"
+    )
+    output = []
+    pending = []
+    body = []
+    block_comment = False
+
+    def blank(value):
+        return "".join(ch if ch in "\r\n" else " " for ch in value)
+
+    def mask_body(value, interpolates):
+        masked = list(blank(value))
+        if interpolates:
+            for start, end in _rb_interpolation_spans(
+                    value, -1, len(value) + 1):
+                expression = value[start:end]
+                clean_lines = []
+                for expression_line in expression.splitlines(keepends=True):
+                    content = expression_line.rstrip("\r\n")
+                    newline = expression_line[len(content):]
+                    clean = _rb_code_line(content)
+                    clean_lines.append(
+                        clean + " " * (len(content) - len(clean)) + newline)
+                masked[start:end] = "".join(clean_lines)
+        return "".join(masked)
+
+    for line in lines:
+        content = line.rstrip("\r\n")
+        newline = line[len(content):]
+        if pending:
+            marker, allow_indent, interpolates = pending[0]
+            terminator = content.lstrip(" \t") if allow_indent else content
+            if terminator == marker:
+                output.append(mask_body("".join(body), interpolates))
+                output.append(blank(content) + newline)
+                body = []
+                pending.pop(0)
+            else:
+                body.append(line)
+            continue
+
+        if block_comment:
+            output.append(blank(line))
+            if content == "=end" or content.startswith("=end "):
+                block_comment = False
+            continue
+        if content == "=begin" or content.startswith("=begin "):
+            output.append(blank(line))
+            block_comment = True
+            continue
+
+        code_line = _rb_code_line(content)
+        output.append(code_line + newline)
+        strings = _rb_string_spans(code_line)
+        for match in opener.finditer(code_line):
+            if any(start <= match.start() < end
+                   for start, end, _interpolates in strings):
+                continue
+            pending.append((
+                match.group("marker"),
+                bool(match.group("indent")),
+                match.group("quote") != "'",
+            ))
+
+    if pending:
+        output.append(mask_body("".join(body), pending[0][2]))
+
+    return "".join(output)
+
+
+def _rb_mask_regex_literals(text):
+    """Mask slash-delimited Ruby regex text before quoted strings are scanned."""
+    string_spans = _rb_string_spans(text)
+    masked = list(text)
+
+    def in_string(pos):
+        return any(start <= pos < end for start, end, _ in string_spans)
+
+    def regex_can_start(pos):
+        prefix = text[:pos].rstrip()
+        return (
+            not prefix
+            or re.search(r"(?:=~|!~|=>|[=(:,;!&|?{\[])\s*$", prefix) is not None
+            or re.search(
+                r"\b(?:if|unless|while|until|when|return|yield|then|not|and|or)\s*$",
+                prefix,
+            ) is not None
+        )
+
+    i = 0
+    while i < len(text):
+        if text[i] != "/" or in_string(i) or not regex_can_start(i):
+            i += 1
+            continue
+
+        pos = i + 1
+        in_class = False
+        while pos < len(text):
+            char = text[pos]
+            if char == "\\":
+                pos += 2
+                continue
+            if text.startswith("#{", pos):
+                depth = 1
+                pos += 2
+                quote = None
+                while pos < len(text) and depth:
+                    char = text[pos]
+                    if char == "\\":
+                        pos += 2
+                        continue
+                    if quote:
+                        if char == quote:
+                            quote = None
+                    elif char in "\"'`":
+                        quote = char
+                    elif char == "{":
+                        depth += 1
+                    elif char == "}":
+                        depth -= 1
+                    pos += 1
+                continue
+            if char == "[" and not in_class:
+                in_class = True
+            elif char == "]" and in_class:
+                in_class = False
+            elif char == "/" and not in_class:
+                end = pos + 1
+                while end < len(text) and text[end] in "imxounes":
+                    end += 1
+                expressions = _rb_interpolation_spans(text, i, pos + 1)
+                for mask_pos in range(i, end):
+                    if any(start <= mask_pos < stop for start, stop in expressions):
+                        continue
+                    if masked[mask_pos] not in "\r\n":
+                        masked[mask_pos] = " "
+                i = end
+                break
+            pos += 1
+        else:
+            i += 1
+
+    return "".join(masked)
 
 
 def _rb_has_live_interp(span_text):
@@ -4492,6 +4696,128 @@ def rule_JWT002(ctx):
         r"(?i)WithValidMethods\s*\([^)]*['\"]none['\"]")
     go_no_validation_pat = re.compile(
         r"\bWithoutClaimsValidation\s*\(")
+    if ctx.lang == "rb":
+        # Recognize heredoc bodies before stripping comments: plain body
+        # text is inert, but interpolation in an unquoted heredoc executes.
+        code = _rb_mask_heredoc_bodies("\n".join(ctx.lines))
+        code = _rb_mask_regex_literals(code)
+        masked = _rb_mask_string_contents(code)
+        call = re.compile(
+            r"\bJWT\s*\.\s*(decode|encode)(?:\s*(\()|[ \t]+)")
+        literal_none = re.compile(r"(?i)^\s*['\"]none['\"]\s*$")
+
+        def split_args(start, parenthesized):
+            args, masked_args, arg_start = [], [], start
+            stack = []
+            pairs = {"(": ")", "[": "]", "{": "}"}
+            for pos in range(start, len(masked)):
+                ch = masked[pos]
+                if ch in pairs:
+                    stack.append(pairs[ch])
+                elif ch in ")]}":
+                    if parenthesized and ch == ")" and not stack:
+                        args.append(code[arg_start:pos].strip())
+                        masked_args.append(masked[arg_start:pos].strip())
+                        return args, masked_args, pos
+                    if stack and stack[-1] == ch:
+                        stack.pop()
+                elif ch == "," and not stack:
+                    args.append(code[arg_start:pos].strip())
+                    masked_args.append(masked[arg_start:pos].strip())
+                    arg_start = pos + 1
+                elif (not parenthesized and ch in "\n;" and not stack
+                      and not (ch == "\n"
+                               and masked[start:pos].rstrip().endswith(","))):
+                    args.append(code[arg_start:pos].strip())
+                    masked_args.append(masked[arg_start:pos].strip())
+                    return args, masked_args, pos
+            if not parenthesized:
+                args.append(code[arg_start:].strip())
+                masked_args.append(masked[arg_start:].strip())
+                return args, masked_args, len(masked)
+            return [], [], len(masked)
+
+        def algorithm_is_none(options, masked_options):
+            # Only inspect each algorithms option's value, never neighboring
+            # keyword metadata such as aud: 'none'.
+            for option, masked_option in zip(options, masked_options):
+                for m in re.finditer(
+                        r"(?i)\balgorithms?\s*(?::|=>|=)\s*", option):
+                    value = option[m.end():].lstrip()
+                    shape = masked_option[m.end():].lstrip()
+                    if value.startswith("%w") and len(value) > 2:
+                        closing = {"[": "]", "(": ")", "{": "}",
+                                   "<": ">"}.get(value[2])
+                        if closing:
+                            close = value.find(closing, 3)
+                            words = value[3:close if close >= 0 else None]
+                            if any(word.lower() == "none"
+                                   for word in words.split()):
+                                return True
+                    elif value.startswith("["):
+                        depth = 0
+                        close = -1
+                        for pos, ch in enumerate(shape):
+                            if ch == "[":
+                                depth += 1
+                            elif ch == "]":
+                                depth -= 1
+                                if depth == 0:
+                                    close = pos
+                                    break
+                        items = value[:close + 1] if close >= 0 else value
+                        if re.search(r"(?i)['\"]none['\"]", items):
+                            return True
+                    else:
+                        scalar = re.match(
+                            r"(?is)^(['\"])(.*?)\1(?:\s*[,}]|$)", value)
+                        if scalar and scalar.group(2).lower() == "none":
+                            return True
+            return False
+
+        out = []
+        weak = re.compile(
+            r"(?i)^\s*(['\"])(?:secret|changeme|password|123456|key)\1\s*$")
+        for match in call.finditer(masked):
+            parenthesized = match.group(2) == "("
+            args, masked_args, _end = split_args(match.end(), parenthesized)
+            if not args:
+                continue
+            if not parenthesized:
+                modifier = re.search(
+                    r"\s+(?:if|unless|while|until|rescue)\b", masked_args[-1]
+                )
+                if modifier:
+                    depth = []
+                    closing = {")": "(", "]": "[", "}": "{"}
+                    for char in masked_args[-1][:modifier.start()]:
+                        if char in "([{":
+                            depth.append(char)
+                        elif char in closing and depth and depth[-1] == closing[char]:
+                            depth.pop()
+                    if not depth:
+                        args[-1] = args[-1][:modifier.start()].strip()
+                        masked_args[-1] = masked_args[-1][:modifier.start()].strip()
+            kind = match.group(1).lower()
+            disabled = kind == "decode" and len(args) >= 3 and re.fullmatch(
+                r"(?i)\s*false\s*", args[2]) is not None
+            none_alg = (kind == "encode" and len(args) >= 3
+                        and literal_none.fullmatch(args[2]) is not None)
+            none_alg = none_alg or algorithm_is_none(args[3:], masked_args[3:])
+            weak_secret = len(args) > 1 and weak.fullmatch(args[1]) is not None
+            if disabled or none_alg or weak_secret:
+                line = masked.count("\n", 0, match.start()) + 1
+                out.append(ctx.hit(
+                    "JWT002", "high",
+                    "JWT 'none' algorithm or weak secret accepted", line,
+                    "Allowing the 'none' algorithm, disabling signature "
+                    "verification, or signing with a guessable secret "
+                    "('secret', 'changeme') lets anyone forge tokens for any "
+                    "user — full authentication bypass.",
+                    "Pin algorithms to ['HS256'] (or your RS256), remove "
+                    "'none', keep verification on, and use a long random "
+                    "secret from the environment / a KMS."))
+        return out
     for i, line in enumerate(ctx.lines, 1):
         if none_pat.search(line) or weak_pat.search(line) \
                 or verify_off.search(line) \
@@ -6218,7 +6544,7 @@ RULES = [
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
     ("REDOS002", ("js", "py"), rule_REDOS002),
-    ("JWT002", ("js", "py", "php", "go"), rule_JWT002),
+    ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php"), rule_LOG001),

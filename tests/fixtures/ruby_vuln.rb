@@ -90,3 +90,9 @@ tn = Net::Telnet.new('Host' => 'example.com', 'Port' => 23) # CLEAR001
 # TLS verification disabled on Net::HTTP and SSLContext clients.
 http.verify_mode = OpenSSL::SSL::VERIFY_NONE # TLS001
 OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_NONE } # TLS001
+jwt_claims = JWT.decode(token, nil, false) # JWT002 (signature verification disabled)
+jwt_none = JWT.decode(token, nil, true, algorithm: 'none') # JWT002 ('none' algorithm)
+JWT.decode(token.to_s.strip, key, false)
+JWT.decode(token, key, true,
+  algorithms: %w[HS256 none])
+JWT.encode(payload, nil, 'none')
