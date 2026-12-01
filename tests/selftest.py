@@ -1633,7 +1633,15 @@ class TestFixtures(unittest.TestCase):
             ("regex_escape", r'pattern = /\/"/; http.verify_mode = OpenSSL::SSL::VERIFY_NONE' + "\n", [1]),
             ("regex_class", 'pattern = /[/"]/; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [1]),
             ("shift", "items << value\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", [2]),
+            ("shift_with_later_label", "SHIFT = 1\nresult = 2 <<SHIFT\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\nSHIFT\n", [3]),
+            ("continued_rhs", "http.verify_mode = \\" + "\n OpenSSL::SSL::VERIFY_NONE\n", [1]),
             ("comment_quote", '# "example\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [2]),
+            ("keyword_regex", "if /http.verify_mode = OpenSSL::SSL::VERIFY_NONE/\nend\n", []),
+            ("keyword_regex_followed_by_setter", 'return /"/; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [1]),
+            ("multiline_regex", "pattern = /\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n/; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", [3]),
+            ("end_data", "__END__\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", []),
+            ("end_in_string", 'example = "\n__END__\n"; http.verify_mode = OpenSSL::SSL::VERIFY_NONE\n', [3]),
+            ("end_in_heredoc", "example = <<TEXT\n__END__\nTEXT\nhttp.verify_mode = OpenSSL::SSL::VERIFY_NONE\n", [4]),
         ]
         for label, source, expected in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as d:

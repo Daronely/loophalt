@@ -535,6 +535,10 @@ def _rb_string_spans(text):
     i = 0
     while i < n:
         ch = text[i]
+        if (i == 0 or text[i - 1] == "\n") and text.startswith("__END__", i) \
+                and text[i + 7:i + 8] in ("", "\n"):
+            spans.append((i, n, False))
+            break
         if ch == "#":
             end = text.find("\n", i)
             i = n if end < 0 else end + 1
@@ -544,7 +548,13 @@ def _rb_string_spans(text):
             end = re.search(r"(?m)^[ \t]*=end(?:[ \t].*)?$", text[i:])
             i = i + end.end() if end else n
             continue
-        if text.startswith("<<", i):
+        value_position = False
+        if ch in "</":
+            prev = i - 1
+            while prev >= 0 and text[prev] in " \t":
+                prev -= 1
+            value_position = prev < 0 or text[prev] in "=([,{;!&|<>+*%?:~^\n"
+        if text.startswith("<<", i) and value_position:
             header = re.match(
                 r"<<([-~]?)(['\"`]?)([A-Za-z_]\w*)\2[ \t]*\r?\n", text[i:])
             if header:
@@ -559,12 +569,12 @@ def _rb_string_spans(text):
                     i = stop
                     continue
         if ch == "/":
-            prev = i - 1
-            while prev >= 0 and text[prev] in " \t":
-                prev -= 1
-            if prev < 0 or text[prev] in "=([,{;!&|<>+*%?:~^\n":
+            prefix = text[text.rfind("\n", 0, i) + 1:i]
+            after_keyword = re.search(
+                r"\b(?:if|unless|while|until|when|return|yield)\s*$", prefix)
+            if value_position or after_keyword:
                 end, in_class = i + 1, False
-                while end < n and text[end] != "\n":
+                while end < n:
                     c = text[end]
                     if c == "\\":
                         end += 2
@@ -3686,7 +3696,7 @@ def rule_TLS001(ctx):
         "js": [r"rejectUnauthorized\s*:\s*false"],
         "py": [r"\bverify\s*=\s*False\b"],
         "php": [r"CURLOPT_SSL_VERIFYPEER\s*,\s*false"],
-        "rb": [r"\.\s*verify_mode\s*=\s*OpenSSL::SSL::VERIFY_NONE\b"],
+        "rb": [r"\.\s*verify_mode\s*=(?:\s|\\\r?\n)*OpenSSL::SSL::VERIFY_NONE\b"],
     }
     why = ("Disabling certificate verification opens every HTTPS call to "
            "man-in-the-middle interception and credential theft.")
