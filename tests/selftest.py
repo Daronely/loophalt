@@ -1357,7 +1357,7 @@ class TestFixtures(unittest.TestCase):
                 kw.get("path", "app.py"), kw.get("line", 3),
                 kw.get("snippet", 'API_KEY = "sk-live-" + "abcdef1234567890"'),
                 kw.get("why", "why"), kw.get("fix", "fix"),
-                kw.get("taint"))
+                kw.get("taint"), kw.get("cwe"))
         dup = mk()
         less_severe = mk(severity="medium")
         more_severe = mk(severity="critical")
@@ -1381,6 +1381,26 @@ class TestFixtures(unittest.TestCase):
                          f"dedupe collapsed the wrong findings: "
                          f"{[(f.rule_id, f.line, f.title, f.taint) for f in deduped]}")
         self.assertIs(deduped[0], dup, "first occurrence must be kept")
+        # --- same rule/line/message, different CWE: kept separate -----
+        # CRY004 reports a CBC IV as CWE-329 and a GCM nonce as
+        # CWE-323; without the CWE in the key the second finding on
+        # the same line collapses into the first.
+        cbc = mk(rule_id="CRY004", title="Hardcoded IV",
+                 snippet="createCipheriv('aes-256-cbc', k, iv)",
+                 cwe="CWE-329")
+        gcm = mk(rule_id="CRY004", title="Hardcoded IV",
+                 snippet="createCipheriv('aes-256-cbc', k, iv)",
+                 cwe="CWE-323")
+        cwe_split = loophalt._dedupe_findings([
+            cbc, gcm,
+            mk(rule_id="CRY004", title="Hardcoded IV",
+               snippet="createCipheriv('aes-256-cbc', k, iv)",
+               cwe="CWE-329"),  # exact duplicate of cbc: dropped
+        ])
+        self.assertEqual(len(cwe_split), 2,
+                         "findings with different CWEs must not collapse")
+        self.assertEqual([f.cwe for f in cwe_split],
+                         ["CWE-329", "CWE-323"])
         # --- integration: scan_path collapses a double-emit ----------
         with tempfile.TemporaryDirectory() as tmp:
             target = os.path.join(tmp, "vuln.py")
@@ -1412,6 +1432,20 @@ class TestFixtures(unittest.TestCase):
                 {loophalt._baseline_key(f) for f in doubled},
                 {loophalt._baseline_key(f) for f in baseline},
                 "baseline keys must be unchanged by dedupe")
+            # --- end to end: CBC + GCM on one line stay separate -----
+            with tempfile.TemporaryDirectory() as tmp2:
+                target2 = os.path.join(tmp2, "cry.js")
+                with open(target2, "w") as fh:
+                    fh.write(
+                        "const a = crypto.createCipheriv('aes-256-cbc', k, "
+                        "'0011223344556677'); const b = "
+                        "crypto.createCipheriv('aes-256-gcm', k, "
+                        "'0011223344556677');\n")
+                found, _ = loophalt.scan_path(tmp2, [])
+                cry = [f for f in found if f.rule_id == "CRY004"]
+                self.assertEqual(
+                    sorted(f.cwe for f in cry), ["CWE-323", "CWE-329"],
+                    "CBC and GCM findings on one line must both survive dedupe")
             # --- every output format sees the finding once -----------
             import io
             from contextlib import redirect_stdout
