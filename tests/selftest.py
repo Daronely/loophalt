@@ -4947,6 +4947,26 @@ class TestCWE(unittest.TestCase):
         lines = sorted(f["line"] for f in findings if f["rule_id"] == "EXC001")
         self.assertEqual(lines, [1, 2, 3, 6, 7, 8, 14, 15, 16])
 
+    def test_exc001_php_lines(self):
+        """EXC001 for PHP: only an empty (or comment-only) catch body is
+        flagged, on the line of the `catch`."""
+        code = (
+            "<?php\n"
+            "try { a(); } catch (Exception $e) {}\n"             # 2 flag
+            "try { a(); } catch (Exception $e) {\n"              # 3 flag
+            "  # ignored on purpose\n"
+            "}\n"
+            "try { a(); } catch (Exception $e) {\n"              # 6 clean
+            "  error_log($e->getMessage());\n"
+            "}\n"
+            "try { a(); } catch (Exception $e) { throw $e; }\n"  # 9 clean
+            "try { a(); } catch (Exception) {}\n"                # 10 flag
+            "try { a(); } catch (A | B $e) {}\n"                 # 11 flag
+        )
+        findings = self._scan_source(code, ".php")
+        lines = sorted(f["line"] for f in findings if f["rule_id"] == "EXC001")
+        self.assertEqual(lines, [2, 3, 10, 11])
+
     def test_cookie001_per_finding_cwe(self):
         """Bot review on PR #112: COOKIE001 must report CWE-614 for
         a disabled Secure flag and CWE-1004 for HttpOnly findings."""

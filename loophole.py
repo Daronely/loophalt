@@ -6182,13 +6182,20 @@ _JS_EMPTY_CATCH = re.compile(
     + r"(?:(?:async" + _JS_TRIVIA + r")?(?:\([^()]*\)|[\w$]+)" + _JS_TRIVIA + r"=>"
     + r"|(?:async" + _JS_TRIVIA + r")?function\b" + _JS_TRIVIA + r"[\w$]*" + _JS_TRIVIA
     + r"\([^()]*\))" + _JS_TRIVIA + _JS_EMPTY_BLOCK + _JS_TRIVIA + r"\)")
+# PHP: `} catch (Exception $e) {}` (PHP 8 also allows `catch (Exception) {}`).
+# PHP comments include `#`, and it has no promise-style .catch() handlers.
+_PHP_TRIVIA = r"(?:\s|//[^\n]*|#[^\n]*|/\*[\s\S]*?\*/)*"
+_PHP_EMPTY_CATCH = re.compile(
+    r"\}" + _PHP_TRIVIA + r"(?P<clause>catch)" + _PHP_TRIVIA
+    + r"\([^()]*\)" + _PHP_TRIVIA
+    + r"\{" + _PHP_TRIVIA + r"\}")
 
 
 def rule_EXC001(ctx):
     """Exception silently swallowed: Python except: pass, JS empty catch."""
     out = []
     lines = ctx.lines
-    if ctx.lang == "js":
+    if ctx.lang in ("js", "php"):
         # Only an empty body (whitespace or comments) counts, so a catch
         # that logs, rethrows or handles the error stays silent. The
         # finding goes on the line of the `catch` keyword.
@@ -6197,7 +6204,8 @@ def rule_EXC001(ctx):
         for pos, char in enumerate(text):
             if char == "\n":
                 line_starts.append(pos + 1)
-        for m in _JS_EMPTY_CATCH.finditer(text):
+        pat = _JS_EMPTY_CATCH if ctx.lang == "js" else _PHP_EMPTY_CATCH
+        for m in pat.finditer(text):
             at = m.start("clause") if m.group("clause") else m.start("method")
             out.append(ctx.hit(
                 "EXC001", "medium",
@@ -6572,7 +6580,7 @@ RULES = [
     ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
-    ("EXC001", ("py", "js"), rule_EXC001),
+    ("EXC001", ("py", "js", "php"), rule_EXC001),
     ("ASSERT001", ("py",), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),
