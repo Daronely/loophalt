@@ -4521,6 +4521,49 @@ class TestMultipleScanPaths(unittest.TestCase):
                              "both spellings of the symlinked file "
                              "must be reported")
 
+    def test_hidden_and_symlinked_directories_scanned(self):
+        """Hidden and symlinked directories are walked, symlink
+        loops terminate, and excluded directories stay excluded
+        even when reached through a symlink."""
+        with tempfile.TemporaryDirectory() as base:
+            project = os.path.join(base, "project")
+            outside = os.path.join(base, "outside")
+            os.makedirs(os.path.join(project, "real"))
+            os.makedirs(os.path.join(project, ".hidden"))
+            os.makedirs(os.path.join(project, ".git"))
+            os.makedirs(os.path.join(project, "node_modules"))
+            os.makedirs(outside)
+            for path in (
+                    os.path.join(project, "real", "vuln.py"),
+                    os.path.join(project, ".hidden", "vuln.py"),
+                    os.path.join(project, ".git", "vuln.py"),
+                    os.path.join(project, "node_modules", "vuln.py"),
+                    os.path.join(outside, "vuln.py")):
+                with open(path, "w") as fh:
+                    fh.write(self.VULN_A)
+            try:
+                os.symlink(outside, os.path.join(project, "linkdir"))
+                os.symlink(os.path.join(project, "real"),
+                           os.path.join(project, "alias"))
+                os.symlink(os.path.join(project, "node_modules"),
+                           os.path.join(project, "deps"))
+                os.symlink(project, os.path.join(project, "loop"))
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks are not supported here")
+            code, data = scan_json(project)
+            self.assertEqual(code, 1)
+            paths = [f["path"].replace(os.sep, "/")
+                     for f in data["findings"]
+                     if f["rule_id"] == "SEC001"]
+            for suffix in ("real/vuln.py", ".hidden/vuln.py",
+                           "linkdir/vuln.py", "alias/vuln.py"):
+                self.assertTrue(any(p.endswith(suffix) for p in paths),
+                                f"missing finding for {suffix}: {paths}")
+            for suffix in (".git/vuln.py", "node_modules/vuln.py",
+                           "deps/vuln.py"):
+                self.assertFalse(any(p.endswith(suffix) for p in paths),
+                                 f"excluded finding for {suffix}: {paths}")
+
     def test_cache_invalidates_when_root_ownership_changes(self):
         """Moving a file between roots must not restore findings from
         the old owner: two root plans with the same config sequence
