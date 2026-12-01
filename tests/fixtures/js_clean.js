@@ -123,3 +123,21 @@ fastify.get('/safe', async (request, reply) => {
   const name = request.query.name;
   document.getElementById('safe').textContent = name; // textContent: safe
 });
+
+function readPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem("prefs"));
+  } catch (e) {
+    console.error("could not read prefs", e); // safe: the error is logged
+    return null;
+  }
+}
+function parseOrThrow(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch (e) {
+    throw new Error("bad input: " + e.message); // safe: rethrown
+  }
+}
+fetch("/api/sync").catch((err) => console.error(err)); // safe: logged
+fetch("/api/ping").catch(reportError); // safe: handled by a function
