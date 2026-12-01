@@ -96,3 +96,11 @@ JWT.decode(token.to_s.strip, key, false)
 JWT.decode(token, key, true,
   algorithms: %w[HS256 none])
 JWT.encode(payload, nil, 'none')
+
+# Outdated TLS versions pinned on SSLContext clients.
+ctx = OpenSSL::SSL::SSLContext.new
+ctx.ssl_version = :TLSv1 # TLS002
+ctx.ssl_version = :TLSv1_1 # TLS002
+ctx.ssl_version = :SSLv3 # TLS002
+ctx.ssl_version = :SSLv23 # TLS002
+ctx.ssl_version = "TLSv1" # TLS002 (string form)
