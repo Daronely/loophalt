@@ -949,6 +949,131 @@ class TestFixtures(unittest.TestCase):
                           f"--fix-dry missing suggestion for {name}:\n"
                           + proc.stdout)
 
+    def test_fix_dry_issue_145(self):
+        """#145: --fix-dry suggestions for RAND004, TLS003, COOKIE001
+        and JWT002 — each case asserts the exact suggested line."""
+        cases = {
+            "a.php": ("$token = mt_rand(0, 999999);\n",
+                      "$token = random_int(0, 999999);"),
+            "b.php": ("$otp = rand(100000, 999999);\n",
+                      "$otp = random_int(100000, 999999);"),
+            "c.py": ("ctx.verify_mode = ssl.CERT_NONE\n",
+                     "ctx.verify_mode = ssl.CERT_REQUIRED"),
+            "d.py": ("ctx.check_hostname = False\n",
+                     "ctx.check_hostname = True"),
+            "e.py": ("ctx = ssl._create_unverified_context()\n",
+                     "ctx = ssl.create_default_context()"),
+            "f.js": ("const opts = { strictSSL: false };\n",
+                     "const opts = { strictSSL: true };"),
+            "g.js": ("process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';\n",
+                     "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';"),
+            "h.php": ("curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);\n",
+                      "curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);"),
+            "i.php": ("$opts = ['verify' => false];\n",
+                      "$opts = ['verify' => true];"),
+            "j.py": ("SESSION_COOKIE_HTTPONLY = False\n",
+                     "SESSION_COOKIE_HTTPONLY = True"),
+            "k.php": ("setcookie('session', $sid, ['httponly' => false]);\n",
+                      "setcookie('session', $sid, ['httponly' => true]);"),
+            "l.php": ("setcookie('session', $sid, ['httponly' => true, "
+                      "'secure' => false]);\n",
+                      "setcookie('session', $sid, ['httponly' => true, "
+                      "'secure' => true]);"),
+            "m.py": ('resp.set_cookie("session", "abc123")\n',
+                     'resp.set_cookie("session", "abc123", httponly=True)'),
+            "r.py": ('resp.set_cookie("session", "abc123", httponly=True, '
+                     'secure=False)\n',
+                     'resp.set_cookie("session", "abc123", httponly=True, '
+                     'secure=True)'),
+            "n.py": ('payload = jwt.decode(tok, "secret", '
+                     'algorithms=["none"])\n',
+                     'payload = jwt.decode(tok, os.environ["JWT_SECRET"], '
+                     'algorithms=["HS256"])'),
+            "o.js": ("const t = jwt.verify(token, 'secret', "
+                     "{ algorithms: ['HS256'] });\n",
+                     "const t = jwt.verify(token, process.env.JWT_SECRET, "
+                     "{ algorithms: ['HS256'] });"),
+            "p.php": ("$t = JWT::encode($payload, 'secret', 'HS256');\n",
+                      "$t = JWT::encode($payload, getenv('JWT_SECRET'), "
+                      "'HS256');"),
+            "q.py": ('data = jwt.decode(tok, key, '
+                     'options={"verify_signature": False})\n',
+                     'data = jwt.decode(tok, key, '
+                     'options={"verify_signature": True})'),
+        }
+        for name, (src, expected) in cases.items():
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target = os.path.join(tmpdir, name)
+                with open(target, "w") as fh:
+                    fh.write(src)
+                proc = subprocess.run(
+                    [sys.executable, SCANNER, "scan", target,
+                     "--fix-dry", "--no-color"],
+                    capture_output=True, text=True, cwd=ROOT)
+            self.assertIn(expected, proc.stdout,
+                          f"--fix-dry missing suggestion for {name}:\n"
+                          + proc.stdout)
+
+    def test_fix_dry_issue_145_no_arg_rand(self):
+        # random_int() with no arguments is a fatal error, so a bare
+        # rand() for a token must get no suggestion at all. (The
+        # finding's own "fix:" text mentions random_int, so assert on
+        # the dry-run summary line instead of the word itself.)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "a.php")
+            with open(target, "w") as fh:
+                fh.write("$token = rand();\n")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--fix-dry", "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+        self.assertIn("No safe mechanical fixes suggested",
+                      proc.stdout,
+                      "--fix-dry suggested a fix for bare rand():\n"
+                      + proc.stdout)
+
+    def test_fix_dry_issue_145_fixtures(self):
+        """#145: the same four rules produce correct diffs on the
+        shipped vulnerable fixtures."""
+        cases = {
+            "v2_vuln.php": [
+                "$otp = random_int(100000, 999999);",
+                "curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);",
+                "setcookie('session', $sid, ['httponly' => true]);",
+                "setcookie('session', $sid, ['httponly' => true, "
+                "'secure' => true]);",
+            ],
+            "v2_vuln.py": [
+                "ctx.verify_mode = ssl.CERT_REQUIRED",
+                "ctx.check_hostname = True",
+                'resp.set_cookie("session", "abc123", httponly=True)',
+                'resp.set_cookie("session", "abc123", httponly=True, '
+                'secure=True)',
+            ],
+            "v2_vuln.js": [
+                "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '1';",
+            ],
+            "php_vuln.php": [
+                "$token = random_int(0, 999999);",
+                "$weakToken = JWT::encode($payload, "
+                "getenv('JWT_SECRET'), 'HS256');",
+            ],
+            "py_vuln.py": [
+                'payload = jwt.decode(tok, os.environ["JWT_SECRET"], '
+                'algorithms=["HS256"])',
+            ],
+        }
+        for name, expected_lines in cases.items():
+            target = os.path.join(FIX, name)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--fix-dry", "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            for expected in expected_lines:
+                self.assertIn(expected, proc.stdout,
+                              f"--fix-dry missing suggestion in {name} "
+                              f"for: {expected}\n" + proc.stdout)
+
     def test_rules_list(self):
         proc = subprocess.run(
             [sys.executable, SCANNER, "scan", "--rules", "."],

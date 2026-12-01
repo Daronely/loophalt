@@ -9549,6 +9549,118 @@ def suggest_fix(finding, lines):
                      ("'TLSv1'", "'TLSv1.2'"), ('"TLSv1"', '"TLSv1.2"')):
             if a in raw:
                 return raw, raw.replace(a, b), None
+    if rid == "RAND004":
+        # rand()/mt_rand() -> random_int() is a drop-in: same (min, max)
+        # arguments, CSPRNG-backed since PHP 7. Only when the call takes
+        # arguments — random_int() with none is a fatal error. uniqid() /
+        # lcg_value() / array_rand() / str_shuffle() have no drop-in
+        # replacement, so they stay suggestion-less.
+        new = re.sub(r"(?<![\w.])(?:mt_)?rand\s*\(\s*(?=[^)\s])",
+                     "random_int(", raw)
+        if new != raw:
+            return raw, new, "needs: PHP 7+ (random_int)"
+    if rid == "TLS003":
+        new = raw
+        note = None
+        new = re.sub(r"ssl\.CERT_NONE\b", "ssl.CERT_REQUIRED", new)
+        new = re.sub(r"_create_unverified_context\s*\(",
+                     "create_default_context(", new)
+        new = re.sub(r"(check_hostname\s*=\s*)False", r"\1True", new)
+        new = re.sub(r"(strictSSL\s*:\s*)false", r"\1true", new)
+        new = re.sub(
+            r"(NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['\"])0(['\"])",
+            r"\g<1>1\g<2>", new)
+        new = re.sub(
+            r"(NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*)0(?![\d'\"])",
+            r"\g<1>1", new)
+        before_verifyhost = new
+        new = re.sub(r"(CURLOPT_SSL_VERIFYHOST\s*,\s*)(0|false)\b",
+                     r"\g<1>2", new)
+        if new != before_verifyhost:
+            note = ("2 = verify the host name matches the certificate "
+                    "(0 = no check at all)")
+        new = re.sub(r"(['\"]verify['\"]\s*=>\s*)false", r"\1true", new)
+        if new != raw:
+            return raw, new, note
+    if rid == "COOKIE001":
+        new = raw
+        new = re.sub(
+            r"((?:SESSION|CSRF)_COOKIE_(?:HTTPONLY|SECURE)\s*=\s*)False",
+            r"\1True", new)
+
+        def _true_for(m):
+            # Preserve the literal's capitalisation: Python True,
+            # JS/PHP true.
+            return m.group(1) + ("True" if m.group(2)[:1].isupper()
+                                  else "true")
+
+        new = re.sub(r"(?i)(httponly['\"]?\s*(?::|=>|=)\s*)(false)",
+                     _true_for, new)
+        new = re.sub(r"(?i)(secure['\"]?\s*(?::|=>|=)\s*)(false)",
+                     _true_for, new)
+        if new != raw:
+            return raw, new, None
+        # Heuristic shape: .set_cookie(...) with no HttpOnly flag at all.
+        # Python only: Flask/Django set_cookie() both accept httponly as
+        # a keyword argument, so appending it before the closing paren is
+        # safe. The JS res.cookie() shape is left out — a third positional
+        # argument may already be the options object, so appending a
+        # fourth would silently not apply.
+        if "httponly" not in raw.lower() and re.search(
+                r"\.set_cookie\s*\(.*\)\s*$", raw):
+            new = re.sub(r"\)\s*$", ", httponly=True)", raw.rstrip())
+            if new != raw:
+                return raw, new, None
+    if rid == "JWT002":
+        new = raw
+        notes = []
+        # Weak secret literal -> environment lookup (language from the
+        # finding's file extension).
+        ext = os.path.splitext(finding.path)[1].lower()
+        env_expr = {
+            ".py": 'os.environ["JWT_SECRET"]',
+            ".js": "process.env.JWT_SECRET",
+            ".ts": "process.env.JWT_SECRET",
+            ".mts": "process.env.JWT_SECRET",
+            ".cts": "process.env.JWT_SECRET",
+            ".php": "getenv('JWT_SECRET')",
+            ".rb": 'ENV["JWT_SECRET"]',
+            ".erb": 'ENV["JWT_SECRET"]',
+        }.get(ext)
+        if env_expr:
+            m = re.search(
+                r"(?i)\bjwt(?:\.|::)(?:verify|decode|sign|encode)\b"
+                r"[^\n]*?(['\"])(?:secret|changeme|password|123456|key)\1",
+                raw)
+            if m:
+                new = raw[:m.start(1)] + env_expr + raw[m.end(0):]
+                notes.append("set JWT_SECRET in the environment"
+                             + ("; needs: import os" if ext == ".py"
+                                else ""))
+        # 'none' in the accepted algorithms -> HS256 (the standard
+        # default). Only the token inside the algorithms list is
+        # touched, so a stray 'none' string elsewhere on the line is
+        # left alone.
+        for pat in (r"(?i)algorithms?\s*[:=]\s*\[[^\]]*['\"]none['\"]",
+                    r"WithValidMethods\s*\([^)]*['\"]none['\"]"):
+            m = re.search(pat, new)
+            if m:
+                span = m.group(0)
+                fixed = re.sub(
+                    r"(?i)(['\"])none\1",
+                    lambda g: g.group(1) + "HS256" + g.group(1),
+                    span, count=1)
+                new = new[:m.start()] + fixed + new[m.end():]
+                notes.append("HS256 is the standard default — only allow "
+                             "algorithms your issuer actually uses")
+                break
+        fixed_sig = re.sub(r"(['\"]verify_signature['\"]\s*:\s*)False",
+                           r"\1True", new)
+        if fixed_sig != new:
+            new = fixed_sig
+            notes.append("signature verification restored")
+        if new != raw:
+            return raw, new, "; ".join(notes) or None
     if rid == "PERM001":
         new = re.sub(r"0o777\b", "0o755", raw)
         new = re.sub(r"0o666\b", "0o644", new)
