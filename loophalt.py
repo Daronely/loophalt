@@ -8517,9 +8517,11 @@ def _dedupe_findings(findings):
 
     Two rules — or a pattern check and a taint check inside one rule —
     can flag the same construct, so the same finding may be emitted
-    twice. The key is (path, line, rule_id, title, snippet, taint):
+    twice. The key is (path, line, rule_id, title, snippet, taint, cwe):
     identical findings collapse to one, while two genuinely different
-    messages from the same rule on the same line are kept. Baseline
+    messages from the same rule on the same line are kept — including
+    one rule reporting distinct weaknesses on one line (CRY004: a CBC
+    IV is CWE-329, a GCM nonce is CWE-323). Baseline
     keys are (rule_id, path, snippet), so non-duplicate findings keep
     exactly the same keys as before.
     """
@@ -8531,7 +8533,7 @@ def _dedupe_findings(findings):
         # and the absolute path match. Symlinks are not resolved: a file
         # and a symlink to it in one root stay distinct, as before.
         key = (os.path.abspath(f.path), f.line, f.rule_id, f.title,
-               f.snippet, f.taint)
+               f.snippet, f.taint, f.cwe)
         if key in seen:
             # Issue #198: keep the threshold severity in sync with the
             # displayed severity. The copy kept is the first occurrence,
