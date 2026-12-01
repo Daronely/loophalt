@@ -1,0 +1,17 @@
+# Clean Kubernetes fixture — no IaC rule may fire.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          image: nginx:1.25.4
+          securityContext:
+            privileged: false
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+        - name: sidecar
+          image: myapp@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef

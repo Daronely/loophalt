@@ -6,6 +6,15 @@ All notable changes to Loophole are documented here.
 
 ### Added
 
+- **IaC scanning: Terraform + Kubernetes (8 rules, 91 → 99)** —
+  TF001 public S3 ACL, TF002 security-group ingress open to
+  0.0.0.0/0, TF003 RDS storage encryption disabled, TF004 IAM
+  wildcard actions; KUB001 privileged containers, KUB002
+  allowPrivilegeEscalation, KUB003 host namespaces, KUB004
+  unpinned/:latest images. New file types: `.tf` and `.yaml`/`.yml`.
+  The Snyk IaC / Checkmarx KICS lesson from the 2026-12-01 giants
+  study: misconfiguration scanning is pattern work one file can do
+  offline. Commented-out lines never fire.
 - **Finding priority scores (fix-first ranking)** — every finding now
   carries a `priority` (0–100) and `priority_band` (P1–P4) in the JSON
   report and as SARIF result properties, computed from severity,

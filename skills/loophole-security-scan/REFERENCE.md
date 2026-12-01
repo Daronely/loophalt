@@ -117,3 +117,11 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | MSG001 | CWE-707 | js |
 | PPROF001 | CWE-489 | go |
 | EXTRACT001 | CWE-22 | py,js |
+| TF001 | CWE-732 | tf |
+| TF002 | CWE-200 | tf |
+| TF003 | CWE-311 | tf |
+| TF004 | CWE-284 | tf |
+| KUB001 | CWE-250 | yaml |
+| KUB002 | CWE-250 | yaml |
+| KUB003 | CWE-200 | yaml |
+| KUB004 | CWE-829 | yaml |

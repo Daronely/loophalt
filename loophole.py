@@ -270,6 +270,8 @@ LANG_BY_EXT = {
     ".php": "php", ".phtml": "php",
     ".rb": "rb", ".erb": "rb",  # ERB templates scanned as plain Ruby text
     ".rake": "rb", ".gemspec": "rb",    # plain Ruby under another name
+    ".tf": "tf",                          # Terraform (IaC wave, 2026-12-01)
+    ".yaml": "yaml", ".yml": "yaml",    # Kubernetes manifests live here
 }
 
 # Extensionless (or oddly suffixed) files whose name alone settles the
@@ -6414,6 +6416,176 @@ def rule_DOCK005(ctx):
 
 
 # ---------------------------------------------------------------------------
+# IaC wave (giants study 2026-12-01): the Snyk IaC / Checkmarx KICS /
+# Sonar IaC lesson — misconfiguration scanning is pattern work a
+# single file can do offline. Terraform + Kubernetes checks below;
+# commented-out lines never fire (both formats comment with '#').
+# ---------------------------------------------------------------------------
+
+def _iac_lines(ctx):
+    """(lineno, line) pairs with blank and comment lines removed."""
+    for i, line in enumerate(ctx.lines, 1):
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            yield i, line
+
+
+def rule_TF001(ctx):
+    """S3 bucket with a public ACL."""
+    out = []
+    for i, line in _iac_lines(ctx):
+        if re.search(r"""\bacl\s*=\s*"(?:public-read|public-read-write)\"""",
+                     line):
+            out.append(ctx.hit(
+                "TF001", "high", "S3 bucket with a public ACL", i,
+                "A public-read or public-read-write ACL makes every "
+                "object in the bucket readable (and possibly writable) "
+                "by anyone on the internet — the classic S3 breach shape.",
+                "Remove the public ACL, keep Block Public Access on, "
+                "and grant access through bucket policies scoped to "
+                "specific principals."))
+    return out
+
+
+def rule_TF002(ctx):
+    """Security-group ingress open to the whole internet."""
+    out = []
+    lines = list(_iac_lines(ctx))
+    for pos, (i, line) in enumerate(lines):
+        if not re.search(r"\b(?:cidr_blocks|cidr_ipv4)\b", line):
+            continue
+        if "0.0.0.0/0" not in line and "::/0" not in line:
+            continue
+        # only ingress is exposure; a route table's cidr_block (no
+        # 's') never matches above, and an egress block in the lines
+        # just above cancels the ingress reading
+        window = [text for _, text in lines[max(0, pos - 8):pos]]
+        last_block = None
+        for text in window:
+            if re.search(r"\bingress\b", text):
+                last_block = "ingress"
+            elif re.search(r"\begress\b", text):
+                last_block = "egress"
+        if last_block == "ingress" or any(
+                '"ingress"' in text or "type = \"ingress\"" in text
+                for text in window):
+            out.append(ctx.hit(
+                "TF002", "high", "Security group ingress open to 0.0.0.0/0",
+                i,
+                "An ingress rule open to the whole internet exposes the "
+                "attached instances to scanning and attack from any "
+                "source address, on every port the rule covers.",
+                "Restrict cidr_blocks to the networks that legitimately "
+                "connect (office, VPN, load balancer), one rule per "
+                "port."))
+    return out
+
+
+def rule_TF003(ctx):
+    """RDS instance with storage encryption explicitly off."""
+    out = []
+    for i, line in _iac_lines(ctx):
+        if re.search(r"\bstorage_encrypted\s*=\s*false\b", line):
+            out.append(ctx.hit(
+                "TF003", "medium", "RDS storage encryption disabled", i,
+                "storage_encrypted = false leaves the database volume, "
+                "backups and snapshots unencrypted at rest — anyone "
+                "with storage-layer access reads the data directly.",
+                "Set storage_encrypted = true (the AWS default for new "
+                "instances) and recreate pre-encryption instances from "
+                "an encrypted snapshot."))
+    return out
+
+
+def rule_TF004(ctx):
+    """IAM policy granting wildcard actions."""
+    out = []
+    for i, line in _iac_lines(ctx):
+        if (re.search(r""""Action"\s*:\s*"\*"|'Action'\s*:\s*'\*'""", line)
+                or re.search(r"""\bactions\s*=\s*\[\s*"\*"\s*\]""", line)):
+            out.append(ctx.hit(
+                "TF004", "medium", "IAM policy allows all actions (*)", i,
+                "Action \"*\" grants every API operation the policy "
+                "attaches to — combined with a broad Resource it is "
+                "full administrative access, far beyond least privilege.",
+                "List the specific actions the workload calls "
+                "(e.g. \"s3:GetObject\") and scope Resource to the "
+                "exact ARNs."))
+    return out
+
+
+def rule_KUB001(ctx):
+    """Privileged container."""
+    out = []
+    for i, line in _iac_lines(ctx):
+        if re.search(r"\bprivileged:\s*true\b", line):
+            out.append(ctx.hit(
+                "KUB001", "high", "Privileged container (privileged: true)",
+                i,
+                "A privileged container gets nearly all host "
+                "capabilities and device access — a compromise of the "
+                "app is effectively a compromise of the node.",
+                "Set privileged: false and grant only the specific "
+                "capabilities the workload needs via add: [...]."))
+    return out
+
+
+def rule_KUB002(ctx):
+    """Privilege escalation explicitly allowed."""
+    out = []
+    for i, line in _iac_lines(ctx):
+        if re.search(r"\ballowPrivilegeEscalation:\s*true\b", line):
+            out.append(ctx.hit(
+                "KUB002", "medium",
+                "allowPrivilegeEscalation: true", i,
+                "With privilege escalation allowed, a process can gain "
+                "more privileges than its parent (setuid binaries, "
+                "file capabilities), weakening the container boundary.",
+                "Set allowPrivilegeEscalation: false in the "
+                "container's securityContext."))
+    return out
+
+
+def rule_KUB003(ctx):
+    """Pod sharing a host namespace."""
+    out = []
+    for i, line in _iac_lines(ctx):
+        if re.search(r"\bhost(?:Network|PID|IPC):\s*true\b", line):
+            out.append(ctx.hit(
+                "KUB003", "medium", "Pod shares a host namespace", i,
+                "hostNetwork / hostPID / hostIPC put the pod in the "
+                "node's own namespace — it can see and reach host "
+                "traffic and processes that isolation exists to hide.",
+                "Remove the host* flag; expose the workload through a "
+                "Service instead of the host network."))
+    return out
+
+
+def rule_KUB004(ctx):
+    """Container image unpinned or :latest (the DOCK002 lesson, for
+    Kubernetes manifests)."""
+    out = []
+    for i, line in _iac_lines(ctx):
+        m = re.match(r"\s*-?\s*image:\s*(\S+)", line)
+        if not m:
+            continue
+        image = m.group(1).strip("\"'")
+        if "@sha256:" in image or "${" in image or "{{" in image:
+            continue
+        last = image.rsplit("/", 1)[-1]
+        if ":" not in last or last.endswith(":latest"):
+            out.append(ctx.hit(
+                "KUB004", "medium",
+                "Container image unpinned or :latest", i,
+                "An untagged or :latest image makes deploys "
+                "non-reproducible and silently pulls whatever upstream "
+                "publishes next — including compromised images.",
+                "Pin the image to a specific version tag or, better, "
+                "a digest: image: app:1.2.3@sha256:…"))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # Wave 3 (competitor study §3 remainder): Brakeman's Rails XSS idiom,
 # Bearer-style browser-storage / postMessage checks, Gosec's pprof
 # exposure, and archive extraction without a path filter.
@@ -6519,7 +6691,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 91 rules
+# Rule registry — 99 rules
 
 # ---------------------------------------------------------------------------
 
@@ -6616,6 +6788,14 @@ RULES = [
     ("MSG001", ("js",), rule_MSG001),
     ("PPROF001", ("go",), rule_PPROF001),
     ("EXTRACT001", ("py", "js"), rule_EXTRACT001),
+    ("TF001", ("tf",), rule_TF001),
+    ("TF002", ("tf",), rule_TF002),
+    ("TF003", ("tf",), rule_TF003),
+    ("TF004", ("tf",), rule_TF004),
+    ("KUB001", ("yaml",), rule_KUB001),
+    ("KUB002", ("yaml",), rule_KUB002),
+    ("KUB003", ("yaml",), rule_KUB003),
+    ("KUB004", ("yaml",), rule_KUB004),
 
 ]
 
@@ -6652,6 +6832,13 @@ RULE_CWE = {
     # debug code in production), zip-slip extraction (CWE-22).
     "XSS007": "CWE-79", "LS001": "CWE-922", "MSG001": "CWE-707",
     "PPROF001": "CWE-489", "EXTRACT001": "CWE-22",
+    # IaC wave (2026-12-01): public ACL (CWE-732), open ingress and
+    # host namespaces (CWE-200), unencrypted storage (CWE-311),
+    # wildcard IAM (CWE-284), privileged containers (CWE-250),
+    # unpinned images (CWE-829).
+    "TF001": "CWE-732", "TF002": "CWE-200", "TF003": "CWE-311",
+    "TF004": "CWE-284", "KUB001": "CWE-250", "KUB002": "CWE-250",
+    "KUB003": "CWE-200", "KUB004": "CWE-829",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
     "SQLI004": "CWE-89", "SQLI005": "CWE-89",
@@ -6715,6 +6902,8 @@ RULE_CWE = {
 _CWE_NAMES = {
     "CWE-200": "Exposure of Sensitive Information to an "
                "Unauthorized Actor",
+    "CWE-284": "Improper Access Control",
+    "CWE-311": "Missing Encryption of Sensitive Data",
     "CWE-250": "Execution with Unnecessary Privileges",
     "CWE-319": "Cleartext Transmission of Sensitive Information",
     "CWE-400": "Uncontrolled Resource Consumption",
@@ -7048,7 +7237,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 91 rules, fired or not) stays fast. Returns {} when the file
+    all 99 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

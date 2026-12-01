@@ -1,0 +1,17 @@
+# Vulnerable Kubernetes fixture — KUB001..KUB004 must each fire.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+spec:
+  template:
+    spec:
+      hostNetwork: true
+      containers:
+        - name: web
+          image: nginx
+          securityContext:
+            privileged: true
+            allowPrivilegeEscalation: true
+        - name: sidecar
+          image: myapp:latest
