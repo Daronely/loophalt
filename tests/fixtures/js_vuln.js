@@ -228,3 +228,7 @@ app.get('/xpath', (req, res) => {
 
 // App entrypoint: the app is served here (issue #265).
 app.listen(3000);
+// Issue #262: SQLI001 must fire when the sink call wraps across lines.
+const rows = await db.query(
+  "SELECT * FROM users WHERE id = " + req.params.id
+); // SQLI001 (wrapped call)

@@ -5924,6 +5924,52 @@ class TestVariableMediatedSqliXss(unittest.TestCase):
 
 
 
+class TestSqliWrappedCall(unittest.TestCase):
+    """Issue #262: SQLI001 must fire when a sink call wraps across lines."""
+
+    def test_wrapped_call_sqli001(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def ids(lang, src):
+            ctx = loophalt.Ctx(f"t.{lang}", lang, src.splitlines())
+            return [(f.rule_id, f.line) for f in loophalt._sqli_js(ctx)]
+
+        # The issue repro: inline concatenation split across lines.
+        wrapped = ('const rows = await db.query(\n'
+                   '  "SELECT * FROM users WHERE id = " + req.params.id\n'
+                   ');\n')
+        self.assertEqual(ids("js", wrapped), [("SQLI001", 1)])
+        # Template literal split across lines.
+        wrapped_tpl = ('db.query(\n'
+                       '  `SELECT * FROM users WHERE id = ${req.params.id}`\n'
+                       ');\n')
+        self.assertEqual(ids("js", wrapped_tpl), [("SQLI001", 1)])
+        # Tainted variable passed on the continuation line.
+        wrapped_var = ('const id = req.params.id;\n'
+                       'db.query(\n'
+                       '  "SELECT * FROM users WHERE id = " + id\n'
+                       ');\n')
+        self.assertEqual(ids("js", wrapped_var), [("SQLI001", 2)])
+        # .execute wraps the same way.
+        wrapped_exec = ('db.execute(\n'
+                        '  "SELECT * FROM t WHERE id = " + req.params.id\n'
+                        ');\n')
+        self.assertEqual(ids("js", wrapped_exec), [("SQLI001", 1)])
+        # Safe: constant query wrapped across lines must not flag.
+        safe = ('db.query(\n'
+                '  "SELECT * FROM users"\n'
+                ');\n')
+        self.assertEqual(ids("js", safe), [])
+        # Safe: placeholder query with a tainted variable, wrapped.
+        safe_ph = ('const id = req.params.id;\n'
+                   'db.query(\n'
+                   '  "SELECT * FROM users WHERE id = ?", [id]\n'
+                   ');\n')
+        self.assertEqual(ids("js", safe_ph), [])
+
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

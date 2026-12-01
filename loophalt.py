@@ -2165,24 +2165,28 @@ SQLI_FIX = ("Use parameterized queries / prepared statements with bound "
 def _sqli_js(ctx):
     out = []
     for i, line in enumerate(ctx.lines, 1):
-        args = call_args(line, r"\.(query|execute)")
-        if args is None:
+        # A sink call may wrap across lines (Prettier style), so collect
+        # each call's full argument list with _iter_call_args instead of
+        # matching line-by-line (issue #262). The guard keeps lines with
+        # no sink from paying for joining the rest of the file.
+        if not re.search(r"\.(query|execute)\s*\(", line):
             continue
-        first = _first_arg(args).strip()
-        taint_var, taint_src = ctx.flow(args, i)
-        if ("${" in first
-                or re.search(r"['\"`]\s*\+\s*|\+\s*['\"`]", first)
-                or first in ctx.formatted_at(i)):
-            out.append(ctx.hit("SQLI001", "high",
-                               "SQL injection via string building (JS/TS)", i,
-                               SQLI_WHY, SQLI_FIX,
-                               taint=_taint_note(taint_var, taint_src,
-                                                 "query")))
-        elif taint_var and "?" not in first and "$1" not in first:
-            out.append(ctx.hit(
-                "SQLI001", "high", "Tainted input into SQL query (JS/TS)", i,
-                SQLI_WHY, SQLI_FIX,
-                taint=_taint_note(taint_var, taint_src, "query")))
+        for args in _iter_call_args(ctx.lines, i, r"\.(query|execute)"):
+            first = _first_arg(args).strip()
+            taint_var, taint_src = ctx.flow(args, i)
+            if ("${" in first
+                    or re.search(r"['\"`]\s*\+\s*|\+\s*['\"`]", first)
+                    or first in ctx.formatted_at(i)):
+                out.append(ctx.hit("SQLI001", "high",
+                                   "SQL injection via string building (JS/TS)", i,
+                                   SQLI_WHY, SQLI_FIX,
+                                   taint=_taint_note(taint_var, taint_src,
+                                                     "query")))
+            elif taint_var and "?" not in first and "$1" not in first:
+                out.append(ctx.hit(
+                    "SQLI001", "high", "Tainted input into SQL query (JS/TS)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, "query")))
     return out
 
 
