@@ -6255,6 +6255,48 @@ class TestIssue392Cmd002DirectSource(unittest.TestCase):
                 [])
 
 
+class TestIssue384Cmd003DirectSource(unittest.TestCase):
+    """Issue #384: a direct source to a CMD003 sink must fire with a
+    taint note, like the indirect form; literals stay silent."""
+
+    def test_direct_indirect_and_literal(self):
+        header = ('package main\nimport "os/exec"\nimport "os"\n'
+                  "func main() { ")
+        cases = [
+            ("direct_sh.go",
+             header + 'exec.Command("sh", "-c", os.Args[1]) }\n',
+             "critical", "P1"),
+            ("direct_arg.go",
+             header + 'exec.Command("ls", os.Args[1]) }\n',
+             "high", "P2"),
+            ("direct_concat.go",
+             header + 'exec.Command("sh", "-c", "ls "+os.Args[1]) }\n',
+             "critical", "P1"),
+        ]
+        for name, body, severity, band in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with open(os.path.join(tmp, name), "w") as fh:
+                        fh.write(body)
+                    _code, data = scan_json(tmp)
+                    hits = [f for f in data["findings"]
+                            if f["rule_id"] == "CMD003"]
+                    self.assertEqual(len(hits), 1, name)
+                    self.assertEqual(hits[0]["severity"], severity)
+                    self.assertEqual(hits[0].get("taint_flow"),
+                                     "os.Args -> exec.Command")
+                    self.assertEqual(hits[0].get("priority_band"), band)
+        # Literal commands stay silent.
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "clean.go"), "w") as fh:
+                fh.write(header + 'exec.Command("sh", "-c", "ls") }\n'
+                         'func other() { exec.Command("ls", "-l") }\n')
+            _code, data = scan_json(tmp)
+            self.assertEqual(
+                [f for f in data["findings"] if f["rule_id"] == "CMD003"],
+                [])
+
+
 class TestVariableMediatedSqliXss(unittest.TestCase):
     """Issue #261: variable-mediated SQLI001-004 and XSS004 payloads."""
 
