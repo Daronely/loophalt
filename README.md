@@ -16,7 +16,7 @@ This project is tested with BrowserStack.
 **Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
 crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
-and Dockerfiles, plus Terraform and Kubernetes manifests**. 107 rules, taint tracking, SARIF output — one Python file,
+and Dockerfiles, plus Terraform and Kubernetes manifests**. 108 rules, taint tracking, SARIF output — one Python file,
 no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
@@ -353,7 +353,7 @@ Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (107)
+## Rules (108)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -453,6 +453,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-bind001"></a>BIND001 | medium | Service bound to `0.0.0.0` (all network interfaces) instead of `127.0.0.1` |
 | <a name="rule-ssh001"></a>SSH001 | high | SSH host-key verification disabled — paramiko `AutoAddPolicy`, Go `InsecureIgnoreHostKey`, `StrictHostKeyChecking=no`, Rails `verify_host_key: false` |
 | <a name="rule-timeout001"></a>TIMEOUT001 | medium | Python `requests` call with no `timeout` (can hang forever) |
+| <a name="rule-dos001"></a>DOS001 | medium | Go `io.ReadAll` / `ioutil.ReadAll` on a request body with no size limit — `http.MaxBytesReader` / `io.LimitReader` stay silent |
 | <a name="rule-exc001"></a>EXC001 | medium | Exception silently swallowed: Python `except: pass`, JavaScript empty `catch` blocks and `.catch()` handlers, and PHP empty `catch` blocks |
 | <a name="rule-assert001"></a>ASSERT001 | medium | Python `assert` used as runtime validation (stripped under `-O`) |
 | <a name="rule-clear001"></a>CLEAR001 | medium | Cleartext FTP/Telnet protocol use |

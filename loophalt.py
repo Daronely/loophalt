@@ -64,7 +64,9 @@ VERSION = "1.4.0"
 # v6: JWT002 now checks Ruby files, so previous caches need rescanning.
 # v7: EXC001 now checks PHP files, so previous caches need rescanning.
 # v9: ERR001 now checks Ruby files, so previous caches need rescanning.
-CACHE_VERSION = 10
+# v10: C# support added five new rules, so previous caches need rescanning.
+# v11: DOS001 is a new rule, so previous caches need rescanning.
+CACHE_VERSION = 11
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -7628,6 +7630,60 @@ def rule_TIMEOUT001(ctx):
     return out
 
 
+# DOS001 — unbounded request-body read in Go (issue #368).
+#
+# Receiver shapes mirror the Go taint-source table above
+# (io.ReadAll(r.Body) is already a source); the guard spellings are
+# the two safe idioms the issue names. A body reassigned to a bounded
+# reader earlier in the file (r.Body = http.MaxBytesReader(...)) counts
+# as guarded for that receiver too.
+_DOS001_BODY = re.compile(
+    r"(?:(?:r|req)\.Body|(?:c|ctx)\.Request\.Body)\b")
+_DOS001_GUARD = re.compile(r"(?:MaxBytesReader|LimitReader)\s*\(")
+
+
+def rule_DOS001(ctx):
+    """Go io.ReadAll on a request body with no size limit."""
+    out = []
+    if ctx.lang != "go":
+        return out
+    why = ("io.ReadAll(r.Body) reads the entire request body into "
+           "memory with no size limit — one oversized request can "
+           "exhaust server memory (CWE-400, uncontrolled resource "
+           "consumption).")
+    fix = ("Bound the read: wrap the body in "
+           "http.MaxBytesReader(w, r.Body, n) or "
+           "io.LimitReader(r.Body, n) before reading it.")
+    # Receivers reassigned to a bounded reader earlier in the file.
+    guarded_receivers = set()
+    for line in ctx.lines:
+        m = re.search(
+            r"(?P<recv>(?:(?:r|req)\.Body|(?:c|ctx)\.Request\.Body))"
+            r"\s*=\s*(?:http\.MaxBytesReader|io\.LimitReader)\s*\(",
+            line)
+        if m:
+            guarded_receivers.add(m.group("recv"))
+    for i, line in enumerate(ctx.lines, 1):
+        if not re.search(r"(?<![A-Za-z0-9_])(?:io|ioutil)\.ReadAll\s*\(",
+                         line):
+            continue
+        args = call_args(line, r"(?:io|ioutil)\.ReadAll")
+        if not args:
+            continue  # call spans lines; a line scanner cannot judge it
+        recv = _DOS001_BODY.search(args)
+        if not recv:
+            continue  # not a request body (e.g. ReadAll of a file)
+        if _DOS001_GUARD.search(args):
+            continue  # bounded inline: MaxBytesReader/LimitReader wrap
+        if recv.group(0) in guarded_receivers:
+            continue  # body reassigned to a bounded reader above
+        out.append(ctx.hit(
+            "DOS001", "medium",
+            "unbounded request-body read (io.ReadAll on r.Body)", i,
+            why, fix))
+    return out
+
+
 # JS trivia (whitespace and comments) and an empty block made only of it.
 _JS_TRIVIA = r"(?:\s|//[^\n]*|/\*[\s\S]*?\*/)*"
 _JS_EMPTY_BLOCK = r"\{" + _JS_TRIVIA + r"\}"
@@ -8221,7 +8277,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 107 rules
+# Rule registry — 108 rules
 
 # ---------------------------------------------------------------------------
 
@@ -8311,6 +8367,7 @@ RULES = [
     ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
+    ("DOS001", ("go",), rule_DOS001),
     ("EXC001", ("py", "js", "php"), rule_EXC001),
     ("ASSERT001", ("py",), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
@@ -8359,6 +8416,8 @@ RULE_CWE = {
     # with no timeout (CWE-400); swallowed exception (CWE-703).
     "PERM001": "CWE-732", "BIND001": "CWE-200", "SSH001": "CWE-295",
     "TIMEOUT001": "CWE-400", "EXC001": "CWE-703",
+    # Unbounded request-body read (CWE-400).
+    "DOS001": "CWE-400",
     # assert as validation (CWE-617); cleartext protocols (CWE-319);
     # Dockerfile: root user (CWE-250), unpinned/remote content (CWE-829),
     # baked-in secrets (CWE-798).
@@ -8781,7 +8840,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 107 rules, fired or not) stays fast. Returns {} when the file
+    all 108 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

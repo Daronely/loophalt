@@ -261,7 +261,7 @@ EXPECTED = {
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
                    "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
-                   "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006"},
+                   "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001"},
     "go_bare_listen.go": {"HDR001", "SEC002"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -631,8 +631,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 107, "SARIF should list all 107 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 107,
+        self.assertEqual(len(rules), 108, "SARIF should list all 108 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 108,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -860,12 +860,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 107 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 108 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 107)
+        self.assertEqual(len(rules), 108)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -1147,7 +1147,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("107 rules total", proc.stdout)
+        self.assertIn("108 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -1264,8 +1264,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 107,
-                         "--rules should list 107 rule IDs")
+        self.assertEqual(len(ids), 108,
+                         "--rules should list 108 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -1432,6 +1432,63 @@ class TestFixtures(unittest.TestCase):
                 os.unlink(path)
                 if name is not None:
                     os.rmdir(os.path.dirname(path))
+
+    def test_issue368_dos001_unbounded_body_read(self):
+        """Issue #368: DOS001 — io.ReadAll / ioutil.ReadAll on a
+        request body (r.Body, req.Body, c.Request.Body) fires, while
+        the two bounded idioms (http.MaxBytesReader / io.LimitReader
+        wrapping the read, or the body reassigned to a bounded reader)
+        and ReadAll of a non-body value stay silent."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def dos_findings(src):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".go", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "DOS001"]
+            finally:
+                os.unlink(path)
+
+        header = ("package main\n\nimport (\n\t\"io\"\n"
+                  "\t\"io/ioutil\"\n\t\"net/http\"\n\t\"os\"\n)\n\n")
+        # (source fragment, expected DOS001 hit count)
+        cases = [
+            ("func h(w http.ResponseWriter, r *http.Request) {\n"
+             "\tbody, _ := io.ReadAll(r.Body)\n\t_ = body\n}\n", 1),
+            ("func h(w http.ResponseWriter, req *http.Request) {\n"
+             "\tbody, _ := io.ReadAll(req.Body)\n\t_ = body\n}\n", 1),
+            ("func h(c *ginContext) {\n"
+             "\tbody, _ := io.ReadAll(c.Request.Body)\n\t_ = body\n}\n", 1),
+            ("func h(w http.ResponseWriter, r *http.Request) {\n"
+             "\tbody, _ := ioutil.ReadAll(r.Body)\n\t_ = body\n}\n", 1),
+            # bounded inline: both safe idioms from the issue
+            ("func h(w http.ResponseWriter, r *http.Request) {\n"
+             "\tbody, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))\n"
+             "\t_ = body\n}\n", 0),
+            ("func h(w http.ResponseWriter, r *http.Request) {\n"
+             "\tbody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))\n"
+             "\t_ = body\n}\n", 0),
+            # body reassigned to a bounded reader before the read
+            ("func h(w http.ResponseWriter, r *http.Request) {\n"
+             "\tr.Body = http.MaxBytesReader(w, r.Body, 1<<20)\n"
+             "\tbody, _ := io.ReadAll(r.Body)\n\t_ = body\n}\n", 0),
+            # not a request body: reading a file stays silent
+            ("func f() {\n"
+             "\tf, _ := os.Open(\"data.txt\")\n"
+             "\tbody, _ := io.ReadAll(f)\n\t_ = body\n}\n", 0),
+        ]
+        for src, want in cases:
+            found = dos_findings(header + src)
+            self.assertEqual(
+                len(found), want,
+                f"DOS001 expected {want} hit(s), got {len(found)} for:\n{src}")
+            if want:
+                self.assertEqual(found[0].severity, "medium",
+                                 "DOS001 must be medium")
 
     def test_csrf001_go(self):
         """Issue #79: CSRF001 Go port — a served Go app that registers
@@ -4673,13 +4730,14 @@ class TestCache(unittest.TestCase):
         to 7 for PHP EXC001, to 8 when HDR001/CSRF001 stopped
         firing on non-entrypoint files (issue #265), and to 9 when
         ERR001 was ported to Ruby (issue #284), and to 10 when C#
-        support landed (issue #42); the version-3
+        support landed (issue #42), and to 11 when DOS001 was added
+        (issue #368); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 10,
-                         "CACHE_VERSION must be 10 after the issue #42 "
-                         "C# port")
+        self.assertEqual(loophalt.CACHE_VERSION, 11,
+                         "CACHE_VERSION must be 11 after the issue #368 "
+                         "DOS001 rule")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
