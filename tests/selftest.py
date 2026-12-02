@@ -6219,6 +6219,42 @@ class TestPriority(unittest.TestCase):
         self.assertEqual(d["priority_band"], "P2")
 
 
+class TestIssue392Cmd002DirectSource(unittest.TestCase):
+    """Issue #392: a direct source to a CMD002 sink must get a taint
+    note and rank P1, like the indirect form; a literal stays silent."""
+
+    def test_direct_indirect_and_literal(self):
+        cases = [
+            ("direct.py",
+             "import os, sys\nos.system(sys.argv[1])\n",
+             "sys.argv -> system"),
+            ("indirect.py",
+             "import os, sys\nuser = sys.argv[1]\nos.system(user)\n",
+             "sys.argv[1] -> system"),
+        ]
+        for name, body, expected_taint in cases:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with open(os.path.join(tmp, name), "w") as fh:
+                        fh.write(body)
+                    _code, data = scan_json(tmp)
+                    hits = [f for f in data["findings"]
+                            if f["rule_id"] == "CMD002"]
+                    self.assertEqual(len(hits), 1, name)
+                    self.assertEqual(hits[0]["severity"], "critical")
+                    self.assertEqual(hits[0].get("taint_flow"),
+                                     expected_taint)
+                    self.assertEqual(hits[0].get("priority_band"), "P1")
+        # Literal command stays silent.
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "clean.py"), "w") as fh:
+                fh.write('import os\nos.system("ls")\n')
+            _code, data = scan_json(tmp)
+            self.assertEqual(
+                [f for f in data["findings"] if f["rule_id"] == "CMD002"],
+                [])
+
+
 class TestVariableMediatedSqliXss(unittest.TestCase):
     """Issue #261: variable-mediated SQLI001-004 and XSS004 payloads."""
 

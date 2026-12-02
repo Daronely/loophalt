@@ -2701,14 +2701,24 @@ def rule_CMD002(ctx):
             asof = ctx.taint_asof(i)
             dyn, taint_var = _cmd_dynamic(args, asof)
             if dyn:
+                if taint_var:
+                    taint = (f"{ctx.tainted[taint_var] if taint_var in ctx.tainted else asof[taint_var]}"
+                             f" -> {func.split('.')[-1]}")
+                else:
+                    # Direct source, e.g. os.system(sys.argv[1]): no
+                    # tainted variable, so _cmd_dynamic gives no note
+                    # and the finding ranks P2. Consult ctx.flow(),
+                    # as CMD001/CMD003 do, to surface the source.
+                    _flow_var, flow_src = ctx.flow(args, i)
+                    taint = _taint_note(_flow_var, flow_src,
+                                        func.split('.')[-1])
                 out.append(ctx.hit(
                     "CMD002", "critical",
                     "Command injection via shell (Python)", i,
                     CMD_WHY,
                     "Use subprocess.run([...]) with an argument list and "
                     "shell=False (the default).",
-                    taint=(f"{ctx.tainted[taint_var] if taint_var in ctx.tainted else asof[taint_var]} -> {func.split('.')[-1]}"
-                           if taint_var else None)))
+                    taint=taint))
                 break
     return out
 
