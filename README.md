@@ -364,7 +364,7 @@ python3 loophalt.py scan --rules --json rules.json
 ```
 
 That writes one object per rule with `id`, `languages`, `severity`,
-`title` and `help_uri`.
+`title`, `cwe` and `help_uri`.
 
 | ID | Severity | What it catches |
 |----|----------|-----------------|
