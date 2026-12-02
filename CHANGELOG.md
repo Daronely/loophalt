@@ -92,6 +92,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   (the Go analogue of `re.escape()`). Go fixtures extended and
   covered by selftest.
 
+- **GitHub Action inputs for eight more scan flags (fixes #383)** —
+  `action.yml` now exposes `jobs`, `max-size`, `cache`, `diff`,
+  `write-baseline`, `html`, `junit` and `gitlab`, so a diff-only PR
+  scan and a parallel cached scan run through the action's inputs
+  alone. Every new input follows the existing pass-only-when-set
+  pattern (`SCAN_*` env vars, appended only when non-empty) and
+  defaults to current CLI behaviour (`--jobs 1`, `--max-size 1024`
+  when unset). README documents the new inputs with a diff-only PR
+  example and a parallel cached example, and the action-input
+  pinning test in selftest now covers all ten value inputs.
+
 ### Bug fixes
 
 - **HDR001/CSRF001 only fire on app entrypoints (fixes #265)** —
