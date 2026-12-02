@@ -2843,15 +2843,20 @@ def rule_CMD003(ctx):
         if args is None:
             continue
         taint_var, taint_src = ctx.flow(args, i)
+        # Direct sources count too: ctx.flow() returns a bare source
+        # (e.g. os.Args[1]) as taint_src with no tainted variable, and
+        # using it straight in exec.Command is just as injectable as
+        # routing it through a variable first (issue #384).
         if re.search(r'"sh"\s*,\s*"-c"', args) and (
-                taint_var or re.search(r",\s*[a-zA-Z_]\w*\s*\)?\s*$", args)):
+                taint_var or taint_src
+                or re.search(r",\s*[a-zA-Z_]\w*\s*\)?\s*$", args)):
             out.append(ctx.hit(
                 "CMD003", "critical", "Shell invocation via exec.Command (Go)",
                 i, CMD_WHY,
                 "Call the binary directly with exec.Command(name, args...) "
                 "and never route user input through sh -c.",
                 taint=_taint_note(taint_var, taint_src, "exec.Command")))
-        elif taint_var:
+        elif taint_var or taint_src:
             out.append(ctx.hit(
                 "CMD003", "high", "Tainted arg to exec.Command (Go)", i,
                 "User input reaches a process argument. Lower risk than "
