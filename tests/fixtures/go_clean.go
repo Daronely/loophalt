@@ -22,6 +22,7 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/gorilla/csrf"
 )
 
 var db *sql.DB
@@ -199,4 +200,27 @@ func parseVerified(t string, claims jwt.Claims, key []byte) {
 	}
 	_, _ = jwt.ParseWithClaims(t, claims, keyFunc) // JWT001-safe: real key func
 	_, _ = jwt.Parse(t, keyFunc) // JWT001-safe: real key func
+}
+
+// --- Issue #79: protected Go counterparts ---
+func protectedFormRoutes(r *gin.Engine) {
+	// gorilla token middleware: every mutating route gets a token
+	// check, so the POST below stays silent (the marker covers the
+	// whole file).
+	tokenMiddleware := csrf.Protect([]byte(os.Getenv("CSRF_KEY")))
+	r.Use(tokenMiddleware)
+	r.POST("/submit", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, "saved")
+	}) // Issue #79-safe: token middleware
+}
+
+func setSessionCookie(w http.ResponseWriter) {
+	// Strict same-site session cookies are a defence on their own.
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session",
+		Value:    "abc",
+		SameSite: http.SameSiteStrictMode,
+		Secure:   true,
+		HttpOnly: true,
+	}) // Issue #79-safe: strict same-site session cookie
 }
