@@ -116,6 +116,13 @@ OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_PEER
 # http.verify_mode = OpenSSL::SSL::VERIFY_NONE is an insecure example.
 example = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'
 
+# HTTP clients that keep verification on stay clean (TLS003).
+resp = HTTParty.get("https://api.example.com/v1/ping")
+http = Net::HTTP.new(uri.host, uri.port)
+http.use_ssl = true
+resp = HTTParty.get(url, verify: true)
+body = URI.open(url, ssl_verify_mode: OpenSSL::SSL::VERIFY_PEER).read
+
 # Pinning TLS 1.2+ stays clean (TLS002).
 ctx = OpenSSL::SSL::SSLContext.new
 ctx.ssl_version = :TLSv1_2

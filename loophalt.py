@@ -6323,18 +6323,46 @@ def rule_TLS003(ctx):
                r"check_hostname\s*=\s*False"],
         "php": [r"(?i)CURLOPT_SSL_VERIFYHOST\s*,\s*(0|false)\b",
                 r"['\"]verify['\"]\s*=>\s*false"],
+        # Ruby (issue #358): HTTParty/RestClient `verify: false`, Faraday
+        # `ssl: { verify: false }` / `ssl: { verify_mode: VERIFY_NONE }`
+        # and `URI.open` / OpenURI `ssl_verify_mode: VERIFY_NONE`. The
+        # `.verify_mode = VERIFY_NONE` assignment stays TLS001's finding.
+        "rb": [r"verify\s*:\s*false",
+               r"verify_mode\s*:\s*OpenSSL::SSL::VERIFY_NONE\b",
+               r"ssl_verify_mode\s*:\s*OpenSSL::SSL::VERIFY_NONE\b"],
     }
+    why = ("CERT_NONE, unverified SSL contexts, VERIFYHOST=0 and friends "
+           "switch off the check that proves you are talking to the real "
+           "server — every HTTPS call becomes interceptable (MITM), the "
+           "same hole as verify=False.")  # loophalt: skip=TLS001
+    fix = ("Validate certificates: use the default SSL context "
+           "(CERT_REQUIRED + hostname checking), keep VERIFYPEER on and "
+           "VERIFYHOST=2, and never ship NODE_TLS_REJECT_UNAUTHORIZED=0.")
+    if ctx.lang == "rb":
+        # Like TLS001's Ruby branch: match against comment-stripped code
+        # and skip matches inside string literals, so a commented-out or
+        # quoted `verify: false` stays silent.
+        findings = []
+        source = _rb_hash_code(ctx.lines)
+        spans = _rb_string_spans(source)
+        seen_lines = set()
+        for pat in pats["rb"]:
+            for match in re.finditer(pat, source):
+                if any(start <= match.start() < end
+                       for start, end, _interp in spans):
+                    continue
+                line = source.count("\n", 0, match.start()) + 1
+                if line not in seen_lines:
+                    findings.append(ctx.hit(
+                        "TLS003", "high",
+                        "TLS certificate validation disabled (CERT_NONE / unverified)",
+                        line, why, fix))
+                    seen_lines.add(line)
+        return findings
     return regex_rule(
         ctx, "TLS003", "high",
         "TLS certificate validation disabled (CERT_NONE / unverified)",
-        pats,
-        "CERT_NONE, unverified SSL contexts, VERIFYHOST=0 and friends "
-        "switch off the check that proves you are talking to the real "
-        "server — every HTTPS call becomes interceptable (MITM), the "
-        "same hole as verify=False.",  # loophalt: skip=TLS001
-        "Validate certificates: use the default SSL context "
-        "(CERT_REQUIRED + hostname checking), keep VERIFYPEER on and "
-        "VERIFYHOST=2, and never ship NODE_TLS_REJECT_UNAUTHORIZED=0.")
+        pats, why, fix)
 
 
 # ---------------------------------------------------------------------------
@@ -7988,7 +8016,7 @@ RULES = [
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
     ("RAND005", ("rb",), rule_RAND005),
-    ("TLS003", ("js", "py", "php"), rule_TLS003),
+    ("TLS003", ("js", "py", "php", "rb"), rule_TLS003),
     ("TLS004", ("go",), rule_TLS004),
     ("CORS002", ("js", "py", "go", "php"), rule_CORS002),
     ("CRLF001", ("js", "py", "php", "rb"), rule_CRLF001),
@@ -10302,6 +10330,11 @@ def suggest_fix(finding, lines):
             note = ("2 = verify the host name matches the certificate "
                     "(0 = no check at all)")
         new = re.sub(r"(['\"]verify['\"]\s*=>\s*)false", r"\1true", new)
+        # Ruby (issue #358): HTTParty `verify: false` and Faraday /
+        # OpenURI `verify_mode:` / `ssl_verify_mode: VERIFY_NONE`.
+        new = re.sub(r"(verify\s*:\s*)false", r"\1true", new)
+        new = re.sub(r"(verify_mode\s*:\s*)OpenSSL::SSL::VERIFY_NONE",
+                     r"\1OpenSSL::SSL::VERIFY_PEER", new)
         if new != raw:
             return raw, new, note
     if rid == "COOKIE001":

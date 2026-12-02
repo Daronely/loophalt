@@ -133,6 +133,12 @@ tn = Net::Telnet.new('Host' => 'example.com', 'Port' => 23) # CLEAR001
 # TLS verification disabled on Net::HTTP and SSLContext clients.
 http.verify_mode = OpenSSL::SSL::VERIFY_NONE # TLS001
 OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_NONE } # TLS001
+
+# TLS verification disabled via HTTP-client options (TLS003).
+resp = HTTParty.get(url, verify: false) # TLS003
+Faraday.get(url) { |req| req.options.ssl = { verify: false } } # TLS003
+Faraday.new(url: url, ssl: { verify_mode: OpenSSL::SSL::VERIFY_NONE }) # TLS003
+body = URI.open(url, ssl_verify_mode: OpenSSL::SSL::VERIFY_NONE).read # TLS003
 jwt_claims = JWT.decode(token, nil, false) # JWT002 (signature verification disabled)
 jwt_none = JWT.decode(token, nil, true, algorithm: 'none') # JWT002 ('none' algorithm)
 JWT.decode(token.to_s.strip, key, false)
