@@ -1162,8 +1162,9 @@ class TestFixtures(unittest.TestCase):
 
     def test_rules_json_schema(self):
         """`scan --rules --json` emits a valid JSON catalogue (issue
-        #149): one object per rule with id, languages, severity, title
-        and help_uri, in the same order as the plain --rules list."""
+        #149): one object per rule with id, languages, severity, title,
+        cwe and help_uri, in the same order as the plain --rules list,
+        with the CWE matching the plain listing (issue #378)."""
         with tempfile.TemporaryDirectory() as tmp:
             out_path = os.path.join(tmp, "rules.json")
             proc = subprocess.run(
@@ -1179,6 +1180,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(plain.returncode, 0)
         ids = re.findall(r"^([A-Z]+\d{3}) ", plain.stdout, re.MULTILINE)
+        plain_cwe = dict(re.findall(r"^([A-Z]+\d{3})\s+(CWE-\d+)\s",
+                                     plain.stdout, re.MULTILINE))
         self.assertIsInstance(catalogue, list)
         self.assertEqual(len(catalogue), len(ids),
                          "JSON catalogue does not cover every --rules rule")
@@ -1188,12 +1191,14 @@ class TestFixtures(unittest.TestCase):
             with self.subTest(rule=entry.get("id")):
                 self.assertEqual(set(entry),
                                  {"id", "languages", "severity", "title",
-                                  "help_uri"})
+                                  "cwe", "help_uri"})
                 self.assertIsInstance(entry["languages"], list)
                 self.assertTrue(entry["languages"])
                 self.assertIn(entry["severity"],
                               ("critical", "high", "medium"))
                 self.assertTrue(entry["title"])
+                self.assertEqual(entry["cwe"], plain_cwe.get(entry["id"]),
+                                 "JSON catalogue CWE differs from --rules")
                 self.assertEqual(
                     entry["help_uri"],
                     "https://github.com/rootsiemen/loophalt#rule-"
