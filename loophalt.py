@@ -78,7 +78,7 @@ VERSION = "1.4.0"
 # v9: ERR001 now checks Ruby files, so previous caches need rescanning.
 # v10: C# support added five new rules, so previous caches need rescanning.
 # v11: DOS001 is a new rule, so previous caches need rescanning.
-CACHE_VERSION = 11
+CACHE_VERSION = 12
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -291,6 +291,7 @@ LANG_BY_EXT = {
     ".rb": "rb", ".erb": "rb",  # ERB templates scanned as plain Ruby text
     ".rake": "rb", ".gemspec": "rb",    # plain Ruby under another name
     ".cs": "cs",                          # C# (issue #42)
+    ".rs": "rs",                        # Rust (issue #43)
     ".tf": "tf",                          # Terraform (IaC wave, 2026-12-01)
     ".yaml": "yaml", ".yml": "yaml",    # Kubernetes manifests live here
 }
@@ -478,6 +479,18 @@ TAINT_SOURCES = {
         r"Environment\.GetCommandLineArgs\s*\(",
         r"(?<![\w.])args\s*\[",
     ],
+    # Rust (issue #43): CLI args and stdin reads, plus web-framework
+    # extractors (axum Query/Json/Form/Path, actix-web web::Query/...).
+    # Extractors usually arrive as handler parameters, which the
+    # assignment-based taint model cannot seed without call sites —
+    # the patterns below still catch `let q = Query(...)` bindings and
+    # direct use in a sink call via ctx.flow()'s direct-source check.
+    "rs": [
+        r"(?<![A-Za-z0-9_:])(?:std::)?env::args\s*\(",
+        r"(?<![A-Za-z0-9_:])(?:std::)?io::stdin\s*\(",
+        r"(?<![A-Za-z0-9_:])(Query|Json|Form|Path)\s*\(",
+        r"(?<![A-Za-z0-9_:])web::(?:Query|Json|Form|Path)\b",
+    ],
 }
 
 # (variable-name pattern, assignment regex) per language. Group 1 = var name.
@@ -510,6 +523,12 @@ ASSIGN_PATTERNS = {
     # Same shape as Java (issue #22) and Python.
     "cs": [
         r"([A-Za-z_]\w*)\s*=\s*(.+)",
+    ],
+    "rs": [
+        # let x = ... / let mut x: Type = ... (type annotation optional)
+        r"let\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(.+)",
+        # plain re-assign: x = ...
+        r"([A-Za-z_]\w*)\s*=\s*(?![=>])(.+)",
     ],
 }
 
@@ -951,7 +970,218 @@ def _rb_interp_present(text, shell=False):
 def _source_hit(rhs, lang):
     if lang == "rb":
         rhs = _rb_strip_literals(rhs)
+    elif lang == "rs":
+        # a source pattern named inside a string literal is inert text
+        rhs = _rs_strip_strings(rhs)
     return any(re.search(p, rhs) for p in TAINT_SOURCES[lang])
+
+
+def _rs_char_literal(line, i):
+    """True if the `'` at line[i] opens a Rust char literal, not a lifetime.
+
+    A lifetime is `'` + identifier with no closing quote (e.g. `&'static`,
+    `&'a`); a char literal is `'x'`, an escape (`'\\n'`, `'\\u{...}'`), or
+    `'` + identifier + `'`.
+    """
+    if i + 1 >= len(line):
+        return False
+    if line[i + 1] == "\\":
+        return True
+    j = i + 1
+    while j < len(line) and (line[j].isalnum() or line[j] == "_"):
+        j += 1
+    return j > i + 1 and j < len(line) and line[j] == "'"
+
+
+def _rs_strip_strings(text):
+    """Rust text with string-literal contents blanked.
+
+    A tainted name that merely appears inside a literal ("echo cmd") is
+    inert text, not a variable reference — blanking it keeps flow checks
+    from matching it. `{...}` interpolations of a `format!` string are
+    live code and are kept; other literal contents (including char
+    literals) are dropped. Lifetimes (`&'static`) are not strings.
+    Raw strings (`r"..."`, `r#"..."#`) and byte strings (`b"..."`) are
+    blanked the same way.
+    """
+    out = []
+    i, n = 0, len(text)
+
+    def _blank_dq(start, is_format):
+        """(end, blanked) for a "..." string starting at start."""
+        j = start + 1
+        parts = ['"']
+        while j < n:
+            c = text[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == '"':
+                return j + 1, "".join(parts) + '"'
+            if is_format and c == "{":
+                if j + 1 < n and text[j + 1] == "{":
+                    j += 2  # escaped literal brace
+                    continue
+                k = text.find("}", j + 1)
+                if k == -1:
+                    return n, "".join(parts) + '"'
+                parts.append(text[j:k + 1])
+                j = k + 1
+                continue
+            if is_format and c == "}" and j + 1 < n and text[j + 1] == "}":
+                j += 2  # escaped literal brace
+                continue
+            j += 1
+        return n, "".join(parts) + '"'
+
+    def _blank_raw(start, hashes, is_format):
+        """(end, blanked) for a raw string starting at start."""
+        closer = '"' + '#' * hashes
+        j = start + 1
+        parts = ['"']
+        while j < n:
+            if text.startswith(closer, j):
+                return j + len(closer), "".join(parts) + closer
+            c = text[j]
+            if is_format and c == "{":
+                if j + 1 < n and text[j + 1] == "{":
+                    j += 2
+                    continue
+                k = text.find("}", j + 1)
+                if k == -1:
+                    return n, "".join(parts) + closer
+                parts.append(text[j:k + 1])
+                j = k + 1
+                continue
+            if is_format and c == "}" and j + 1 < n and text[j + 1] == "}":
+                j += 2
+                continue
+            j += 1
+        return n, "".join(parts) + closer
+
+    while i < n:
+        ch = text[i]
+        start = None
+        hashes = 0
+        raw = False
+        if ch == "r" and i + 1 < n and text[i + 1] == '"':
+            start, raw = i + 1, True
+        elif ch == "r" and i + 1 < n and text[i + 1] == "#":
+            j = i + 1
+            while j < n and text[j] == "#":
+                j += 1
+            if j < n and text[j] == '"':
+                start, hashes, raw = j, j - (i + 1), True
+        elif ch == "b" and i + 2 < n and text[i + 1] == "r" \
+                and text[i + 2] == '"':
+            start, raw = i + 2, True
+        elif ch == "b" and i + 2 < n and text[i + 1] == "r" \
+                and text[i + 2] == "#":
+            j = i + 2
+            while j < n and text[j] == "#":
+                j += 1
+            if j < n and text[j] == '"':
+                start, hashes, raw = j, j - (i + 2), True
+        elif ch == "b" and i + 1 < n and text[i + 1] == '"':
+            start = i + 1
+        if start is not None:
+            is_format = bool(re.search(r"format!\s*\($", text[:start]))
+            out.append(text[i:start])
+            if raw:
+                end, blanked = _blank_raw(start, hashes, is_format)
+            else:
+                end, blanked = _blank_dq(start, is_format)
+            out.append(blanked)
+            i = end
+            continue
+        if ch == '"':
+            is_format = bool(re.search(r"format!\s*\($", text[:i]))
+            end, blanked = _blank_dq(i, is_format)
+            out.append(blanked)
+            i = end
+            continue
+        if ch == "'":
+            if _rs_char_literal(text, i):
+                j = i + 1
+                while j < n:
+                    if text[j] == "\\":
+                        j += 2
+                        continue
+                    if text[j] == "'":
+                        break
+                    j += 1
+                out.append("''")
+                i = j + 1 if j < n else n
+                continue
+            out.append(ch)  # lifetime: not a string
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _rs_format_taint(rhs, tainted):
+    """Tainted var flowing through a Rust format!/concat build, or None.
+
+    `format!("...{}", x)` and `"a" + &x` build a new string from x, so
+    the result carries x's taint; other calls may sanitize, so only
+    these string-building shapes propagate. String contents are blanked
+    first: a tainted name that merely appears inside a literal is inert.
+    """
+    blank = _rs_strip_strings(rhs)
+    if "format!" not in blank and not (
+            "+" in blank and ('""' in blank or "+ &" in blank
+                              or "+&" in blank)):
+        return None
+    return tainted_in_call(blank, tainted)
+
+
+# RHS shapes of a dynamically-built Rust string (without the `lhs =`).
+_RS_CONCAT_RES = [
+    # "<lit>" [+ .to_string()/.to_owned()] + non-literal
+    r'"(?:[^"\\]|\\.)*"\s*(?:\.\s*(?:to_string|to_owned)\s*\(\s*\))?'
+    r'\s*\+\s*(?![\s"])',
+    # String::from("<lit>") + non-literal
+    r'String::from\s*\(\s*"(?:[^"\\]|\\.)*"\s*\)\s*\+\s*(?![\s"])',
+    # <expr> + "<lit>"
+    r"[A-Za-z_][\w.\[\]()]*\s*\+\s*\"",
+]
+
+
+def _rs_rhs_built(rhs):
+    """True if a Rust assignment RHS builds a string dynamically.
+
+    A `format!` with a literal format string and no `{}` placeholder is
+    a constant, not a build; a `format!` over a variable template stays
+    a build (its contents are unknown).
+    """
+    if "format!" in rhs:
+        m = re.search(r'format!\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"', rhs)
+        if m is not None and "{" not in m.group(1):
+            return False
+        return True
+    return any(re.search(p, rhs) for p in _RS_CONCAT_RES)
+
+
+def _rs_extractor_param(part):
+    """(extractor, param) if a Rust handler parameter carries web input.
+
+    Axum destructured `Query(params): Query<Params>` and actix/plain
+    `path: web::Path<String>` — the parameter itself is the request
+    input, with no call site to seed it from. Anything else is None.
+    """
+    m = re.match(
+        r"\s*(?:web::)?(Query|Json|Form|Path)\s*\(\s*(?:mut\s+)?"
+        r"([A-Za-z_]\w*)\s*\)", part)
+    if m:
+        return m.group(1), m.group(2)
+    m = re.match(
+        r"\s*(?:mut\s+)?([A-Za-z_]\w*)\s*:\s*&?\s*(?:web::)?"
+        r"(Query|Json|Form|Path)\b", part)
+    if m:
+        return m.group(2), m.group(1)
+    return None
 
 
 def _rb_code_line(line):
@@ -1077,7 +1307,7 @@ def _rb_code_line(line):
     return "".join(out)
 
 
-def _strip_line_comment(line, markers):
+def _strip_line_comment(line, markers, lang=None):
     """Line up to its first comment marker that lies outside a string.
 
     Splitting on the marker alone also cuts one inside a literal, which
@@ -1089,6 +1319,10 @@ def _strip_line_comment(line, markers):
     quote inside one (``/* don't */``) cannot flip the state and keep a
     real trailing comment alive, which would taint an assignment from
     the comment's own text.
+
+    For Rust, a lifetime apostrophe (`&'static`) is not a string
+    delimiter: it must not open quote state and swallow the rest of
+    the line.
     """
     in_str = None
     in_block = False
@@ -1117,6 +1351,10 @@ def _strip_line_comment(line, markers):
             i += 2
             continue
         if ch in "\"'`":
+            if ch == "'" and lang == "rs" \
+                    and not _rs_char_literal(line, i):
+                i += 1  # Rust lifetime: not a string
+                continue
             in_str = ch
             i += 1
             continue
@@ -1134,12 +1372,12 @@ def _code_line(line, lang):
     flag. Ruby `#{...}` interpolation is kept: `#` followed by `{`
     inside a string is code, not a comment.
     """
-    if lang == "go":
-        return _strip_line_comment(line, ("//",))
+    if lang in ("go", "rs"):
+        return _strip_line_comment(line, ("//",), lang)
     if lang == "cs":
         # C# uses // line comments like Go; a sink or source named only
         # in a comment must stay silent (issue #42).
-        return _strip_line_comment(line, ("//",))
+        return _strip_line_comment(line, ("//",), lang)
     if lang == "rb":
         return _rb_code_line(line)
     return line
@@ -1173,14 +1411,18 @@ def _in_string(line, pos, lang=None):
                 continue
             if ch == in_str:
                 in_str = None
-        elif lang in ("js", "go", "php", "cs") and line.startswith("//", i):
+        elif lang in ("js", "go", "php", "cs", "rs") and line.startswith("//", i):
             return True  # rest of the line is a comment
-        elif lang in ("js", "go", "php", "cs") and line.startswith("/*", i):
+        elif lang in ("js", "go", "php", "cs", "rs") and line.startswith("/*", i):
             in_block_comment = True
             i += 2
             continue
         elif ch in "\"'`":
-            in_str = ch
+            if ch == "'" and lang == "rs" \
+                    and not _rs_char_literal(line, i):
+                pass  # Rust lifetime (e.g. &'static): not a string
+            else:
+                in_str = ch
         i += 1
     return in_str is not None or in_block_comment
 
@@ -1287,6 +1529,15 @@ def find_tainted_vars(lines, lang, returners=None, seeds=None):
                         continue
                     tainted[lhs] = desc
                 break
+        if lang == "rs":
+            # stdin reads into an existing buffer (`read_line(&mut x)`)
+            # taint the buffer, not an assignment result (issue #43).
+            m = re.search(
+                r"(?:stdin\s*\(\s*\)|(?<![A-Za-z0-9_.])stdin)\s*\.\s*"
+                r"read_(?:line|to_string)\s*\(\s*&mut\s+([A-Za-z_]\w*)",
+                code)
+            if m:
+                tainted.setdefault(m.group(1), m.group(0).strip()[:60])
     changed = True
     while changed:
         changed = False
@@ -1296,6 +1547,19 @@ def find_tainted_vars(lines, lang, returners=None, seeds=None):
             if copy and copy[1] in tainted and copy[0] not in tainted:
                 tainted[copy[0]] = tainted[copy[1]]
                 changed = True
+            if lang == "rs":
+                # taint flows through format!/concat builds of a tainted
+                # value (issue #43): `let u = format!("...{}", x)`.
+                for pat in ASSIGN_PATTERNS["rs"]:
+                    m = _assign_match(code, pat, "rs")
+                    if not m:
+                        continue
+                    lhs, rhs = m.group(1), m.group(2)
+                    src_var = _rs_format_taint(rhs, tainted)
+                    if src_var and lhs not in tainted:
+                        tainted[lhs] = tainted[src_var]
+                        changed = True
+                    break
     return tainted
 
 
@@ -1305,16 +1569,23 @@ _FUNC_DECL = {
     "js": re.compile(r"^\s*(?:export\s+)?(?:async\s+)?function\s*\*?\s*"
                      r"([A-Za-z_$][\w$]*)\s*\("),
     "go": re.compile(r"^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\("),
+    "rs": re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+"
+                     r"([A-Za-z_]\w*)\s*\("),
 }
 _FUNC_HEAD = {
     "py": r"\bdef\s+",
     "js": r"\bfunction\s*\*?\s*",
     "go": r"\bfunc\s+(?:\([^)]*\)\s*)?",
+    "rs": r"\bfn\s+",
 }
 _PARAM_NAME = {
     "py": r"\s*\*{0,2}([A-Za-z_]\w*)",
     "js": r"\s*(?:\.\.\.)?([A-Za-z_$][\w$]*)",
     "go": r"\s*([A-Za-z_]\w*)",
+    # Rust: plain `name: Type`, or a destructured extractor parameter
+    # `Query(params): Query<Params>` — the inner name is the parameter.
+    "rs": r"\s*(?:(?:web::)?(?:Query|Json|Form|Path)\s*\(\s*(?:mut\s+)?"
+          r"([A-Za-z_]\w*)\s*\)|(?:mut\s+)?([A-Za-z_]\w*)\s*:)",
 }
 _STR_LIT = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|`[^`]*`')
 
@@ -1337,7 +1608,10 @@ def _function_spans(lines, lang):
         if args and args.strip():
             for part in _split_top_level_args(args):
                 pm = re.match(_PARAM_NAME[lang], part)
-                params.append(pm.group(1) if pm else None)
+                # the Rust pattern has two groups (destructured extractor
+                # vs plain `name: Type`); take whichever matched.
+                params.append(next((g for g in pm.groups() if g), None)
+                              if pm else None)
         if lang == "py":
             end = i
             for j in range(i + 1, len(lines)):
@@ -1421,6 +1695,22 @@ def _interproc_facts(lines, lang):
     if not funcs:
         return [], returners
     seeded = {}  # (function index, param index) -> source
+    if lang == "rs":
+        # Framework-registered handlers have no call sites, so their
+        # extractor parameters (axum Query/Json/Form/Path, actix-web
+        # web::Query/...) are never seeded by the call-site walk —
+        # seed them directly (issue #43).
+        for fi, (name, start, _end, params) in enumerate(funcs):
+            decl_args = call_args(lines[start], _FUNC_HEAD["rs"]
+                                  + re.escape(name))
+            if not decl_args:
+                continue
+            for k, part in enumerate(_split_top_level_args(decl_args)):
+                if k >= len(params) or not params[k]:
+                    continue
+                hit = _rs_extractor_param(part)
+                if hit:
+                    seeded[(fi, k)] = "%s extractor parameter" % hit[0]
     for _ in range(len(funcs) + 1):
         flat = {funcs[fi][3][k]: desc for (fi, k), desc in seeded.items()}
         tainted = find_tainted_vars(lines, lang, returners, flat)
@@ -1498,6 +1788,20 @@ def _taint_step(tainted, origin, line, lang, clear=True, indent=None,
         tainted[copy[0]] = tainted[copy[1]]
         origin[copy[0]] = ind
         return
+    if lang == "rs":
+        # taint flows through a format!/concat build of a tainted value
+        # (issue #43): `let u = format!("...{}", x)`.
+        for pat in ASSIGN_PATTERNS["rs"]:
+            m = _assign_match(code, pat, "rs")
+            if not m:
+                continue
+            lhs, rhs = m.group(1), m.group(2)
+            src_var = _rs_format_taint(rhs, tainted)
+            if src_var:
+                tainted[lhs] = tainted[src_var]
+                origin[lhs] = ind
+                return
+            break
     if not clear:
         return
     for pat in ASSIGN_PATTERNS[lang]:
@@ -1617,6 +1921,13 @@ def _flow_in(args, tainted, lang):
     """
     if args is None:
         return None, None
+    if lang == "rs":
+        # A tainted name that merely appears inside a string literal
+        # (a column named like the variable, `format!("... id ...")`)
+        # is inert text, not a variable reference. Blank literal
+        # contents first; `format!` `{...}` interpolations are live
+        # code and are kept by _rs_strip_strings.
+        args = _rs_strip_strings(args)
     var = tainted_in_call(args, tainted)
     if var:
         return var, tainted[var]
@@ -1772,6 +2083,15 @@ def _formatted_sites(lines, lang):
             rf"([A-Za-z_]\w*)\s*{eq}\s*(?:{dq})\s*\+\s*(?![\s\"])",
             rf"([A-Za-z_]\w*)\s*{eq}\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*\"",
         ],
+        # Rust: format!(...) and string concat with + (String + &str).
+        # Also "<lit>".to_string() / String::from("<lit>") + &var, where
+        # the owned literal hides the concat from the plain patterns.
+        "rs": [
+            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*format!\s*\(",
+            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:{dq}|`[^`]*`)\s*\+\s*(?![\s\"`])",
+            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*[\"`]",
+            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:{dq}\s*\.\s*(?:to_string|to_owned)\s*\(\s*\)|String::from\s*\(\s*{dq}\s*\))\s*\+\s*(?![\s\"`])",
+        ],
     }
     sites = []
     lang_pats = pats.get(lang)
@@ -1779,6 +2099,11 @@ def _formatted_sites(lines, lang):
         return sites
     for idx, line in enumerate(lines):
         code = _code_line(line, lang)
+        if lang == "rs" and re.search(r"(?<![=!<>])=\s*$", code) \
+                and idx + 1 < len(lines):
+            # rustfmt puts the format! on the next line (`let q =\n
+            # format!(...)`); join it so the site is still found.
+            code = code + " " + _code_line(lines[idx + 1], lang).strip()
         for pat in lang_pats:
             m = re.search(pat, code)
             if m:
@@ -1887,30 +2212,67 @@ class Ctx:
         Other languages return the file-wide set here; their SQLi
         rules use formatted_at() (function-scoped) instead.
         """
-        if self.lang != "rb":
-            return set(self.formatted)
-        # Incremental like taint_asof: replay only the lines since the
-        # last call, restarting when a caller moves backwards. Rules
-        # scan lines in order, so a sink usually adds a few lines.
-        if lineno < self._fmt_asof_line:
-            self._fmt_asof_line = 0
-            self._fmt_asof_state = set()
-        state = self._fmt_asof_state
-        while self._fmt_asof_line < lineno \
-                and self._fmt_asof_line < len(self.lines):
-            code = _code_line(self.lines[self._fmt_asof_line], "rb")
-            for stmt in _rb_statements(code):
-                m = re.search(
-                    r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=)\s*(.+)", stmt)
-                if not m:
-                    continue
-                var, op, rhs = m.group(1), m.group(2), m.group(3)
-                if _rb_interp_present(rhs) and ('"' in rhs or "`" in rhs):
-                    state.add(var)
-                elif op == "=":
-                    state.discard(var)
-            self._fmt_asof_line += 1
-        return set(state)
+        if self.lang == "rb":
+            # Incremental like taint_asof: replay only the lines since the
+            # last call, restarting when a caller moves backwards. Rules
+            # scan lines in order, so a sink usually adds a few lines.
+            if lineno < self._fmt_asof_line:
+                self._fmt_asof_line = 0
+                self._fmt_asof_state = set()
+            state = self._fmt_asof_state
+            while self._fmt_asof_line < lineno \
+                    and self._fmt_asof_line < len(self.lines):
+                code = _code_line(self.lines[self._fmt_asof_line], "rb")
+                for stmt in _rb_statements(code):
+                    m = re.search(
+                        r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=)\s*(.+)", stmt)
+                    if not m:
+                        continue
+                    var, op, rhs = m.group(1), m.group(2), m.group(3)
+                    if _rb_interp_present(rhs) and ('"' in rhs or "`" in rhs):
+                        state.add(var)
+                    elif op == "=":
+                        state.discard(var)
+                self._fmt_asof_line += 1
+            return set(state)
+        if self.lang == "rs":
+            # Same replay for Rust: a format!/concat assignment adds the
+            # name, a plain `=` reassignment to a non-built value removes
+            # it (a var reassigned to a constant before the sink is no
+            # longer a built query), and a copy of a formatted var keeps
+            # it. `+=` never matches the assignment patterns, so it
+            # leaves the state alone.
+            if lineno < self._fmt_asof_line:
+                self._fmt_asof_line = 0
+                self._fmt_asof_state = set()
+            state = self._fmt_asof_state
+            while self._fmt_asof_line < lineno \
+                    and self._fmt_asof_line < len(self.lines):
+                idx = self._fmt_asof_line
+                code = _code_line(self.lines[idx], "rs")
+                if re.search(r"(?<![=!<>])=\s*$", code) \
+                        and idx + 1 < len(self.lines):
+                    code = code + " " + _code_line(
+                        self.lines[idx + 1], "rs").strip()
+                for pat in ASSIGN_PATTERNS["rs"]:
+                    m = _assign_match(code, pat, "rs")
+                    if not m:
+                        continue
+                    var, rhs = m.group(1), m.group(2)
+                    rhs_clean = rhs.strip().rstrip(";").strip()
+                    if _rs_rhs_built(rhs):
+                        state.add(var)
+                    elif re.fullmatch(r"[A-Za-z_]\w*", rhs_clean):
+                        if rhs_clean in state:
+                            state.add(var)
+                        else:
+                            state.discard(var)
+                    else:
+                        state.discard(var)
+                    break
+                self._fmt_asof_line += 1
+            return set(state)
+        return set(self.formatted)
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None,
             cwe=None):
@@ -2069,7 +2431,7 @@ def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
 # Lines that are clearly test/example placeholders, not real secrets.
 PLACEHOLDER_RE = re.compile(
     r"(?i)(your[_-]?|test[_-]?|example[_-]?|sample[_-]?|xxx+|changeme|"
-    r"placeholder|dummy|fake|<[^>]+>|\{[^}]*\}|\$\{|\bpassword123\b|"
+    r"placeholder|dummy|fake|redacted|<[^>]+>|\{[^}]*\}|\$\{|\bpassword123\b|"
     r"\b123456\b|\bqwerty\b)")
 
 
@@ -2104,12 +2466,18 @@ def rule_SEC001(ctx):
         "cs": [r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token|"  # loophalt: skip=SEC005
                r"access[_-]?token|secret[_-]?key|client[_-]?secret)\s*[:=]\s*"
                r"\"([^\"]{12,})\""],
+        "rs": [r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token|"  # loophalt: skip=SEC005
+               r"access[_-]?token|secret[_-]?key|client[_-]?secret)\s*(?::[^=]+)?=\s*"
+               r"\"([^\"]{12,})\""],
     }
 
     def exclude(line):
         if re.search(r"(?i)(process\.env|os\.environ|getenv|getenv\s*\()", line):
             return True
-        m = re.search(r"['\"]([^'\"]+)['\"]\s*$", line)
+        # the secret value is the last quoted string on the line; a
+        # trailing `;` (Rust) must not hide it from the placeholder
+        # check.
+        m = re.search(r"['\"]([^'\"]+)['\"]\s*;?\s*$", line)
         return m is not None and not _secret_value_ok(m.group(1))
 
     return regex_rule(
@@ -2130,6 +2498,7 @@ def rule_SEC002(ctx):
         "go": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*[:=]\s*\"([^\"]{4,})\""],
         "php": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*=>?\s*['\"]([^'\"\s]{4,})['\"]"],
         "cs": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*[:=]\s*\"([^\"]{4,})\""],
+        "rs": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*(?::[^=]+)?=\s*\"([^\"]{4,})\""],
     }
 
     def exclude(line):
@@ -2150,7 +2519,7 @@ def rule_SEC002(ctx):
 def rule_SEC003(ctx):
     """Private key material committed to source."""
     pats = {lang: [r"-----BEGIN (?:RSA )?PRIVATE KEY-----"]
-            for lang in ("js", "py", "go", "php", "cs")}
+            for lang in ("js", "py", "go", "php", "cs", "rs")}
     return regex_rule(
         ctx, "SEC003", "critical", "Private key in source code", pats,
         "A committed private key is a fully compromised identity. Cloning "
@@ -2163,7 +2532,7 @@ def rule_SEC003(ctx):
 def rule_SEC004(ctx):
     """AWS access key ID."""
     pats = {lang: [r"\bAKIA[0-9A-Z]{16}\b"]
-            for lang in ("js", "py", "go", "php", "cs")}
+            for lang in ("js", "py", "go", "php", "cs", "rs")}
     return regex_rule(
         ctx, "SEC004", "high", "Hardcoded AWS access key ID", pats,
         "AWS keys in code get harvested by scanners within minutes of a "
@@ -2182,6 +2551,7 @@ def rule_SEC005(ctx):
         "go": re.compile(r"\"([^\"]{20,})\""),
         "php": re.compile(r"['\"]([^'\"\s]{20,})['\"]"),
         "cs": re.compile(r"\"([^\"]{20,})\""),
+        "rs": re.compile(r"\"([^\"]{20,})\""),
     }
     # don't double-report lines already caught by SEC001/SEC002
     findings = []
@@ -2618,6 +2988,75 @@ def _sqli_cs(ctx):
                     "SQLI006", "high", "Tainted input into SQL query (C#)", i,
                     SQLI_WHY, SQLI_FIX,
                     taint=_taint_note(taint_var, taint_src, "CommandText")))
+    return out
+
+
+def _sqli_rs(ctx):
+    """Rust SQL injection (issue #43).
+
+    Sinks are the query/execute methods (sqlx `query`/`query_as`,
+    rusqlite `Connection::execute`, `client.query`) — a SQL string
+    built with `format!` or `+` concat, a `format!`-assigned variable,
+    or a tainted variable with no `?`/`$1` placeholder fires. A
+    parameterized call (`?` / `$1` placeholders, or a plain literal)
+    stays silent. Mirrors _sqli_go, including the literal guard: a
+    bare literal cannot carry taint, so a tainted variable name that
+    merely appears inside a literal (e.g. a column named like the
+    variable) must not flag. Taint is judged on the query argument
+    alone (a tainted bound value does not implicate a fixed query),
+    and a direct source (`query(&env::args()...)`) counts without an
+    intervening variable. A `format!` with no `{}` placeholder is a
+    fixed query, and a variable reassigned to a constant before the
+    sink is no longer a built query.
+    """
+    out = []
+    # `query_as::<_, User>(...)` (turbofish) is a sink too.
+    sink = (r"(?:\.query(?:_as)?|\.execute|sqlx::query(?:_as)?)"
+            r"(?:\s*::\s*<[^>]*>)?")
+    for i, line in enumerate(ctx.lines, 1):
+        if not re.search(sink + r"\s*\(", line):
+            continue
+        for args in _iter_call_args(ctx.lines, i, sink):
+            first = _first_arg(args).strip()
+            # Taint is judged on the query argument alone: a tainted
+            # bound value (`query(q, &[id])` with a fixed q) is not SQL
+            # injection, and a direct source needs no intervening var.
+            taint_var, taint_src = ctx.flow(first, i)
+            first_bare = first.lstrip("&").strip()
+            # content-preserving views of a formatted variable: q.as_str()
+            m_view = re.match(
+                r"^([A-Za-z_]\w*)\s*\.\s*(?:as_str|as_ref)\s*\(\s*\)$",
+                first_bare)
+            if m_view:
+                first_bare = m_view.group(1)
+            # A direct format! counts only when it interpolates or takes
+            # tainted input; `format!("...")` with no `{}` is a fixed
+            # query, not a build.
+            fmt_direct = False
+            if "format!" in first:
+                m_fmt = re.search(
+                    r'format!\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"', first)
+                fmt_direct = (bool(m_fmt and "{" in m_fmt.group(1))
+                              or taint_var is not None
+                              or taint_src is not None)
+            if (fmt_direct
+                    or re.search(
+                        r'"\s*\+\s*|\+\s*"|'
+                        r'\.(?:to_string|to_owned)\s*\(\s*\)\s*\+',
+                        first) is not None
+                    or first_bare in ctx.formatted_asof(i)):
+                out.append(ctx.hit("SQLI007", "high",
+                                   "SQL injection via string building (Rust)", i,
+                                   SQLI_WHY, SQLI_FIX,
+                                   taint=_taint_note(taint_var, taint_src,
+                                                     "query")))
+            elif (taint_var or taint_src) and "?" not in first \
+                    and "$1" not in first \
+                    and not is_string_literal(first):
+                out.append(ctx.hit(
+                    "SQLI007", "high", "Tainted input into SQL query (Rust)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, "query")))
     return out
 
 
@@ -3119,6 +3558,83 @@ def rule_CMD006(ctx):
     return out
 
 
+def rule_CMD007(ctx):
+    """Rust Command::new with sh -c / tainted args (issue #43).
+
+    `Command::new("sh").arg("-c").arg(cmd)` hands the shell a string
+    the attacker controls (critical); a tainted program or argument
+    without a shell is argument injection (high). A literal program
+    with literal args — including a literal `-c` argument — stays
+    silent. Builder chains split across lines are read as a whole.
+    The `-c` flag is shell severity only for a shell program (or an
+    unknown, variable program); `cmd` with `/C` is the Windows shell
+    form. String-literal contents are inert: a tainted name that
+    merely appears inside a literal ("echo cmd") is not a reference.
+    """
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        if "Command::new" not in line:
+            continue
+        args = call_args(line, r"Command::new")
+        if args is None:
+            continue
+        # Join builder-chain continuations (.arg/.args/.output on later
+        # lines) so a chain split across lines is judged as a whole.
+        chain = _code_line(line, "rs")
+        j = i
+        while j < len(ctx.lines):
+            nxt = _code_line(ctx.lines[j], "rs").strip()
+            if nxt.startswith("."):
+                chain += " " + nxt
+                j += 1
+            else:
+                break
+        first = _first_arg(args).strip()
+        prog = first[1:-1] if is_string_literal(first) else None
+        # String contents are inert: blank them (keeping format! {…})
+        # before flow checks, so a literal word cannot pose as a
+        # tainted variable. The shell-flag checks below run on the
+        # unblanked chain: they match the literal flags themselves.
+        taint_var, taint_src = ctx.flow(_rs_strip_strings(chain), i)
+        # .arg("-c") / .args(&["-c", ...]) / .args(["-c", ...]) turns
+        # the command into a shell; the whitespace sits inside the
+        # optional group, so a long whitespace run cannot make the
+        # match quadratic.
+        has_dash_c = re.search(
+            r"\.args?\s*\(\s*(?:&?\[\s*)?\"-c\"", chain) is not None
+        has_slash_c = re.search(
+            r"\.args?\s*\(\s*(?:&?\[\s*)?\"/[Cc]\"", chain) is not None
+        if prog is None:
+            is_shell = has_dash_c or has_slash_c
+        elif prog in ("cmd", "cmd.exe"):
+            is_shell = has_slash_c
+        else:
+            is_shell = prog in ("sh", "bash", "zsh", "dash", "ash",
+                                "ksh") and has_dash_c
+        # a variable passed right after the shell flag (or inside the
+        # same .args array) counts as shell input even if the taint
+        # map does not know it.
+        flag_var = re.search(
+            r'(?:"-c"|"/[Cc]")\s*(?:\)\s*)?\.args?\s*\(\s*[A-Za-z_]\w*'
+            r'|(?:"-c"|"/[Cc]")\s*,\s*[A-Za-z_]\w*', chain) is not None
+        if is_shell and (taint_var or taint_src or flag_var):
+            out.append(ctx.hit(
+                "CMD007", "critical",
+                "Shell invocation via Command::new (Rust)", i,
+                CMD_WHY,
+                "Call the binary directly with Command::new(name).arg(...) "
+                "and never route user input through sh -c.",
+                taint=_taint_note(taint_var, taint_src, "Command::new")))
+        elif taint_var or taint_src:
+            out.append(ctx.hit(
+                "CMD007", "high", "Tainted arg to Command::new (Rust)", i,
+                "User input reaches a process argument. Lower risk than "
+                "sh -c, but argument injection is still possible.",
+                "Validate/allowlist the argument; avoid sh -c entirely.",
+                taint=_taint_note(taint_var, taint_src, "Command::new")))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # PATH — path traversal / local file inclusion
 # ---------------------------------------------------------------------------
@@ -3139,6 +3655,10 @@ FILE_SINKS = {
     "rb": [r"\bFile\.(?:read|open|write|foreach)\b",
            r"\bIO\.read\b",
            r"(?<![\w.])send_file\b"],
+    # Rust (issue #43): std::fs free functions and File methods take
+    # the path as their first argument (also matches std::fs:: / tokio::fs::).
+    "rs": [r"\bfs::(?:read|read_to_string|write)\s*\(",
+           r"\bFile::(?:open|create)\s*\("],
 }
 
 
@@ -3213,7 +3733,13 @@ def rule_PATH001(ctx):
                 continue
             func = m.group(0)
             fname = re.sub(r"\s*\($", "", func)
-            args = call_args(line, re.escape(fname))
+            if ctx.lang == "rs":
+                # a Rust call may split across lines; collect its
+                # arguments the same way _sqli_rs does (issue #43).
+                args = next(
+                    _iter_call_args(ctx.lines, i, re.escape(fname)), None)
+            else:
+                args = call_args(line, re.escape(fname))
             if args is None:
                 # PHP allows paren-less: include $file; / require "x.php";
                 rest = line[m.end():].strip().rstrip(";").strip()
@@ -3249,7 +3775,13 @@ def rule_PATH002(ctx):
                 continue
             func = m.group(0)
             fname = re.sub(r"\s*\($", "", func)
-            args = call_args(line, re.escape(fname))
+            if ctx.lang == "rs":
+                # a Rust call may split across lines; collect its
+                # arguments the same way _sqli_rs does (issue #43).
+                args = next(
+                    _iter_call_args(ctx.lines, i, re.escape(fname)), None)
+            else:
+                args = call_args(line, re.escape(fname))
             if args is None:
                 # PHP allows paren-less: include $file;
                 rest = line[m.end():].strip().rstrip(";").strip()
@@ -3440,6 +3972,8 @@ def rule_CRY001(ctx):
                r"password.{0,60}\bmd5\s*\("],
         "cs": [r"(?i)(MD5\.Create).{0,60}password|"
                r"password.{0,60}(MD5\.Create)"],
+        "rs": [r"(?i)(Md5::new|Md5::digest|md5::compute|md5::Md5).{0,60}(?:password|token)|"
+               r"(?:password|token).{0,60}(Md5::new|Md5::digest|md5::compute|md5::Md5)"],
     }
     findings = regex_rule(
         ctx, "CRY001", "high", "MD5 used for password hashing", pats,
@@ -3468,6 +4002,8 @@ def rule_CRY002(ctx):
                r"password.{0,60}\bsha1\s*\("],
         "cs": [r"(?i)(SHA1\.Create).{0,60}password|"
                r"password.{0,60}(SHA1\.Create)"],
+        "rs": [r"(?i)(Sha1::new|Sha1::digest|sha1::compute|sha1::Sha1).{0,60}(?:password|token)|"
+               r"(?:password|token).{0,60}(Sha1::new|Sha1::digest|sha1::compute|sha1::Sha1)"],
     }
     findings = regex_rule(
         ctx, "CRY002", "high", "SHA-1 used for password hashing", pats,
@@ -3496,6 +4032,8 @@ def rule_CRY006(ctx):
                 r"password.{0,60}(hash\s*\(\s*['\"](sha256|sha512)['\"])"],
         "cs": [r"(?i)(SHA256\.Create|SHA512\.Create).{0,60}password|"
                r"password.{0,60}(SHA256\.Create|SHA512\.Create)"],
+        "rs": [r"(?i)(Sha256::new|Sha256::digest|sha2::Sha256|Sha512::new|Sha512::digest|sha2::Sha512).{0,60}password|"
+               r"password.{0,60}(Sha256::new|Sha256::digest|sha2::Sha256|Sha512::new|Sha512::digest|sha2::Sha512)"],
     }
     findings = regex_rule(
         ctx, "CRY006", "high", "SHA-256/SHA-512 used for password hashing", pats,
@@ -4577,6 +5115,7 @@ def rule_TLS001(ctx):
         "py": [r"\bverify\s*=\s*False\b"],
         "php": [r"CURLOPT_SSL_VERIFYPEER\s*,\s*false"],
         "rb": [r"\.\s*verify_mode\s*=(?:\s|\\\r?\n)*OpenSSL::SSL::VERIFY_NONE\b"],
+        "rs": [r"danger_accept_invalid_certs\s*\(\s*true\s*\)"],
     }
     why = ("Disabling certificate verification opens every HTTPS call to "
            "man-in-the-middle interception and credential theft.")
@@ -5328,6 +5867,7 @@ _REDOS_CONTEXT = {
     "rb": re.compile(r"Regexp\s*\.\s*(?:new|compile)\s*\(|%r\s*[\{\(\[]|"
                      r"(?:=~|!~|===?|\bwhen\b|\breturn\b|[=(:,;{]|\.\s*"
                      r"(?:match\??|gsub!?|sub!?|scan|split)\b)\s*\(?\s*/"),
+    "rs": re.compile(r"(?:Regex|RegexBuilder)::new\s*\("),
 }
 
 
@@ -7758,7 +8298,7 @@ _PROVIDER_TOKEN_RES = [
 def rule_SEC006(ctx):
     """Provider token / credential in a known leaked format."""
     pat = r"(?:%s)" % "|".join(_PROVIDER_TOKEN_RES)
-    pats = {lang: [pat] for lang in ("js", "py", "go", "php", "rb", "cs")}
+    pats = {lang: [pat] for lang in ("js", "py", "go", "php", "rb", "cs", "rs")}
 
     def exclude(line):
         # Documentation placeholders are the top false-positive source
@@ -7793,6 +8333,7 @@ def rule_PERM001(ctx):
         "php": [r"\bchmod\s*\([^)]*0?(?:777|666)\b"],
         "rb": [r"\bFile\.chmod\s*\([^)]*0?(?:777|666)\b",
                r"\bchmod\s*\([^)]*0?(?:777|666)\b"],
+        "rs": [r"\bset_mode\s*\(\s*0o?(?:777|666)\b"],
     }
     return regex_rule(
         ctx, "PERM001", "medium",
@@ -7819,6 +8360,7 @@ def rule_BIND001(ctx):
         "php": [r"""(?i)\bstream_socket_server\s*\(\s*['"]tcp://0\.0\.0\.0"""],
         "rb": [r"""(?i)\b:Host\s*=>\s*['"]0\.0\.0\.0['"]""",
                r"""(?i)\bhost:\s*['"]0\.0\.0\.0['"]"""],
+        "rs": [r"""(?i)(?:\.|::)bind\s*\(\s*["']0\.0\.0\.0:"""],
     }
     return regex_rule(
         ctx, "BIND001", "medium",
@@ -8531,23 +9073,24 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 109 rules
+# Rule registry — 111 rules
 
 # ---------------------------------------------------------------------------
 
 RULES = [
     # id,       languages,        check function
-    ("SEC001", ("js", "py", "go", "php", "cs"), rule_SEC001),
-    ("SEC002", ("js", "py", "go", "php", "cs"), rule_SEC002),
-    ("SEC003", ("js", "py", "go", "php", "cs"), rule_SEC003),
-    ("SEC004", ("js", "py", "go", "php", "cs"), rule_SEC004),
-    ("SEC005", ("js", "py", "go", "php", "cs"), rule_SEC005),
+    ("SEC001", ("js", "py", "go", "php", "cs", "rs"), rule_SEC001),
+    ("SEC002", ("js", "py", "go", "php", "cs", "rs"), rule_SEC002),
+    ("SEC003", ("js", "py", "go", "php", "cs", "rs"), rule_SEC003),
+    ("SEC004", ("js", "py", "go", "php", "cs", "rs"), rule_SEC004),
+    ("SEC005", ("js", "py", "go", "php", "cs", "rs"), rule_SEC005),
     ("SQLI001", ("js",), _sqli_js),
     ("SQLI002", ("py",), _sqli_py),
     ("SQLI003", ("go",), _sqli_go),
     ("SQLI004", ("php",), _sqli_php),
     ("SQLI005", ("rb",), _sqli_rb),
     ("SQLI006", ("cs",), _sqli_cs),
+    ("SQLI007", ("rs",), _sqli_rs),
     ("XSS001", ("js",), rule_XSS001),
     ("XSS002", ("js",), rule_XSS002),
     ("XSS003", ("js",), rule_XSS003),
@@ -8558,15 +9101,16 @@ RULES = [
     ("CMD004", ("php",), rule_CMD004),
     ("CMD005", ("rb",), rule_CMD005),
     ("CMD006", ("cs",), rule_CMD006),
-    ("PATH001", ("js", "py", "go", "php", "rb"), rule_PATH001),
-    ("PATH002", ("js", "py", "go", "php"), rule_PATH002),
+    ("CMD007", ("rs",), rule_CMD007),
+    ("PATH001", ("js", "py", "go", "php", "rb", "rs"), rule_PATH001),
+    ("PATH002", ("js", "py", "go", "php", "rs"), rule_PATH002),
     ("PATH003", ("py",), rule_PATH003),
     ("RAND001", ("js",), rule_RAND001),
     ("RAND002", ("py",), rule_RAND002),
     ("RAND003", ("go",), rule_RAND003),
-    ("CRY001", ("js", "py", "go", "php", "rb", "cs"), rule_CRY001),
-    ("CRY002", ("js", "py", "go", "php", "rb", "cs"), rule_CRY002),
-    ("CRY006", ("js", "py", "go", "php", "rb", "cs"), rule_CRY006),
+    ("CRY001", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY001),
+    ("CRY002", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY002),
+    ("CRY006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY006),
     ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
@@ -8578,7 +9122,7 @@ RULES = [
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
-    ("TLS001", ("js", "py", "php", "rb"), rule_TLS001),
+    ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
     ("DBG001", ("js", "py", "go", "php"), rule_DBG001),
     ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
@@ -8589,7 +9133,7 @@ RULES = [
     ("ZIP001", ("js", "py", "php"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
-    ("REDOS001", ("js", "py", "go", "php", "rb"), rule_REDOS001),
+    ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
@@ -8616,9 +9160,9 @@ RULES = [
     ("DESER004", ("cs",), rule_DESER004),
     ("MASS001", ("rb",), rule_MASS001),
     ("DISP001", ("rb",), rule_DISP001),
-    ("SEC006", ("js", "py", "go", "php", "rb", "cs"), rule_SEC006),
-    ("PERM001", ("js", "py", "go", "php", "rb"), rule_PERM001),
-    ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
+    ("SEC006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_SEC006),
+    ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
+    ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
@@ -8695,14 +9239,14 @@ RULE_CWE = {
     "KUB003": "CWE-200", "KUB004": "CWE-829",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
-    "SQLI004": "CWE-89", "SQLI005": "CWE-89", "SQLI006": "CWE-89",
+    "SQLI004": "CWE-89", "SQLI005": "CWE-89", "SQLI006": "CWE-89", "SQLI007": "CWE-89",
     # Cross-site scripting (CWE-79).
     "XSS001": "CWE-79", "XSS002": "CWE-79", "XSS003": "CWE-79",
     "XSS004": "CWE-79", "XSS005": "CWE-79", "XSS006": "CWE-79",
     "XSS008": "CWE-79",
     # OS command injection (CWE-78).
     "CMD001": "CWE-78", "CMD002": "CWE-78", "CMD003": "CWE-78",
-    "CMD004": "CWE-78", "CMD005": "CWE-78", "CMD006": "CWE-78",
+    "CMD004": "CWE-78", "CMD005": "CWE-78", "CMD006": "CWE-78", "CMD007": "CWE-78",
     # Path traversal / Zip Slip (CWE-22).
     "PATH001": "CWE-22", "PATH002": "CWE-22", "ZIP001": "CWE-22",
     # Predictable temporary file (CWE-377; merged into main after the
@@ -9097,7 +9641,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 109 rules, fired or not) stays fast. Returns {} when the file
+    all 111 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

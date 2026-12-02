@@ -15,8 +15,8 @@ This project is tested with BrowserStack.
 
 **Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
-crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
-and Dockerfiles, plus Terraform and Kubernetes manifests**. 109 rules, taint tracking, SARIF output — one Python file,
+crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, Rust, C#
+and Dockerfiles, plus Terraform and Kubernetes manifests**. 111 rules, taint tracking, SARIF output — one Python file,
 no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
@@ -317,7 +317,7 @@ repos:
       - id: loophalt
 ```
 
-The hook scans every staged JavaScript, TypeScript, Python, Go, PHP and Ruby
+The hook scans every staged JavaScript, TypeScript, Python, Go, PHP, Ruby and Rust
 file and fails the commit when a file has critical or high findings
 (the scanner's default exit behaviour). Until the package is
 pip-installable (issue #21), the hook runs from a checkout of this
@@ -399,7 +399,7 @@ Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (109)
+## Rules (111)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -426,6 +426,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-sqli004"></a>SQLI004 | high | SQL string building — PHP (`.` concat) |
 | <a name="rule-sqli005"></a>SQLI005 | high | SQL string building — Ruby (`where`/`find_by_sql` with `#{…}` interpolation) |
 | <a name="rule-sqli006"></a>SQLI006 | high | SQL string building — C# (`SqlCommand` / `CommandText` with `$"…{…}"` interpolation, `+` concat, `string.Format`) |
+| <a name="rule-sqli007"></a>SQLI007 | high | SQL string building — Rust (`format!`, `+` concat, tainted query to `.query()`/`.execute()`) |
 | <a name="rule-xss001"></a>XSS001 | high | Dynamic `innerHTML` / `outerHTML` assignment |
 | <a name="rule-xss002"></a>XSS002 | medium | Dynamic `document.write()` |
 | <a name="rule-xss003"></a>XSS003 | high | React `dangerouslySetInnerHTML` with dynamic value |
@@ -436,7 +437,8 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cmd004"></a>CMD004 | critical | PHP `system/exec/shell_exec/passthru` with `$` input |
 | <a name="rule-cmd005"></a>CMD005 | critical | Ruby `system`/backticks/`exec`/`Open3` with interpolated or tainted command (critical) or dynamic command of unknown origin (high) |
 | <a name="rule-cmd006"></a>CMD006 | critical | C# `Process.Start` / `ProcessStartInfo` with user-controlled input, especially `cmd.exe /c` / `powershell` (critical for a shell, high for a tainted argument) |
-| <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path (JS/TS, Python, Go, PHP, Ruby `File.read`/`File.open`/`IO.read`/`send_file`) |
+| <a name="rule-cmd007"></a>CMD007 | critical | Rust `Command::new("sh").arg("-c", …)` with tainted input (critical) / tainted program or argument (high) |
+| <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path (JS/TS, Python, Go, PHP, Ruby `File.read`/`File.open`/`IO.read`/`send_file`, Rust `fs::read`/`File::open`) |
 | <a name="rule-path002"></a>PATH002 | medium | `..` traversal combined with user input |
 | <a name="rule-path003"></a>PATH003 | high | Predictable temp file name via `tempfile.mktemp()` (Python) |
 | <a name="rule-rand001"></a>RAND001 | medium | `Math.random()` for tokens/secrets (JS) |
@@ -457,7 +459,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth (heuristic) |
 | <a name="rule-cors001"></a>CORS001 | medium | Wildcard CORS (`Access-Control-Allow-Origin: *`) |
 | <a name="rule-jwt001"></a>JWT001 | high | JWT decoded without verification (`jwt.decode`; Go `ParseUnverified` / nil key function) |
-| <a name="rule-tls001"></a>TLS001 | high | Disabled TLS verification (JS, Python, PHP, Ruby `verify_mode = OpenSSL::SSL::VERIFY_NONE`) |
+| <a name="rule-tls001"></a>TLS001 | high | Disabled TLS verification (JS, Python, PHP, Ruby `verify_mode = OpenSSL::SSL::VERIFY_NONE`, Rust `danger_accept_invalid_certs(true)`) |
 | <a name="rule-dbg001"></a>DBG001 | medium | Debug mode enabled (`debug=True`, `DEBUG = True`, Go `net/http/pprof` / `expvar` debug endpoints) |
 | <a name="rule-err001"></a>ERR001 | medium | Stack traces / exception details sent to client |
 | <a name="rule-proto001"></a>PROTO001 | high | Prototype pollution via deep-merge of user input (JS/TS) |

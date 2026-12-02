@@ -327,6 +327,9 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
+    "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
+                   "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001"},
 }
 
 # Same rules must fire for the alternate extensions as for their .php counterpart.
@@ -337,7 +340,8 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
          "v2_clean.php", "v2_clean.go", "mktemp_clean.py",
          "go_text_template_clean.go", "ruby_clean.rb", "ruby_clean.erb",
          "ruby_redirect_clean.rb", "tf_clean.tf", "k8s_clean.yaml",
-         "cs_clean.cs"]
+         "cs_clean.cs",
+         "rs_clean.rs"]
 
 
 class TestFixtures(unittest.TestCase):
@@ -675,8 +679,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 109, "SARIF should list all 109 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 109,
+        self.assertEqual(len(rules), 111, "SARIF should list all 111 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 111,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -904,12 +908,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 109 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 111 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 109)
+        self.assertEqual(len(rules), 111)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -1237,7 +1241,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("109 rules total", proc.stdout)
+        self.assertIn("111 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -1376,8 +1380,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 109,
-                         "--rules should list 109 rule IDs")
+        self.assertEqual(len(ids), 111,
+                         "--rules should list 111 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -3157,6 +3161,222 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(same_line_assign, [],
                          "same-line timeout assignment before the "
                          "start call must stay silent")
+
+    def test_issue43_rust(self):
+        """Issue #43: Rust support — detection, taint sources, and core
+        sink rules. env::args() / stdin taint flows into Command::new
+        (CMD007), query/execute (SQLI007) and fs sinks (PATH001/002);
+        format!-built queries fire; parameterized ($1 / ?) and literal
+        queries, literal commands and literal -c args stay silent; the
+        reqwest / md5 / sha1 / sha256 / regex / bind / set_mode shapes
+        fire only on their vulnerable form. Bot-review fixes on PR
+        #406: extractor params, stdin buffers, lifetimes, format!
+        propagation, turbofish / as_str / concat SQL, cmd /C and
+        array-form shell args, token hashing, and the literal guard
+        (a tainted name inside a string is inert text)."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def rs_findings(src, rule=None):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".rs", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                out = loophalt.scan_file(path)
+                return [f for f in out if rule is None or f.rule_id == rule]
+            finally:
+                os.unlink(path)
+
+        header = ("use std::process::Command;\n\nfn main() {\n")
+        footer = "}\n"
+
+        cmd = rs_findings(
+            header +
+            '    let cmd = std::env::args().nth(1).unwrap();\n'
+            '    Command::new("sh").arg("-c").arg(cmd).output().unwrap();\n'
+            '    Command::new(cmd).output().unwrap();\n'
+            '    Command::new("ls").arg("-la").output().unwrap();\n'
+            '    Command::new("sh").arg("-c").arg("ls -la").output().unwrap();\n'
+            + footer, "CMD007")
+        self.assertEqual(len(cmd), 2,
+                         "CMD007 must fire twice (sh -c + tainted program)")
+        by_line = {f.line: f for f in cmd}
+        self.assertEqual(by_line[5].severity, "critical",
+                         "sh -c with a tainted arg must be critical")
+        self.assertEqual(by_line[6].severity, "high",
+                         "tainted program without a shell must be high")
+        self.assertIn("cmd", by_line[5].taint)
+
+        sqli = rs_findings(
+            header +
+            '    let id = std::env::args().nth(1).unwrap();\n'
+            '    let q = format!("SELECT * FROM users WHERE id = {}", id);\n'
+            '    client.query(&q);\n'
+            '    client.execute(&format!("DELETE FROM users WHERE id = {}", id));\n'
+            '    db.query(&id);\n'
+            '    client.query("SELECT * FROM users WHERE id = $1", &[id]);\n'
+            '    client.query("SELECT * FROM users WHERE id = ?", &[id]);\n'
+            '    client.query("SELECT * FROM users");\n'
+            + footer, "SQLI007")
+        self.assertEqual({f.line for f in sqli}, {6, 7, 8},
+                         "SQLI007 must fire on the formatted, format! and "
+                         "tainted-var queries only")
+
+        cry = rs_findings(
+            header +
+            '    let password = "hunter2-hunter2";\n'
+            '    let _h = md5::compute(password.as_bytes());\n'
+            '    let _s = Sha1::digest(password.as_bytes());\n'
+            '    let _c = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap();\n'
+            '    let _ok = reqwest::Client::builder().danger_accept_invalid_certs(false).build().unwrap();\n'
+            '    let _sum = md5::compute(b"logo.png");\n'
+            + footer)
+        self.assertEqual([f.line for f in cry if f.rule_id == "CRY001"], [5],
+                         "CRY001 must fire on md5(password) only")
+        self.assertEqual([f.line for f in cry if f.rule_id == "CRY002"], [6],
+                         "CRY002 must fire on Sha1(password) only")
+        self.assertEqual([f.line for f in cry if f.rule_id == "TLS001"], [7],
+                         "TLS001 must fire on danger_accept_invalid_certs(true) only")
+
+        misc = rs_findings(
+            header +
+            '    let path = std::env::args().nth(1).unwrap();\n'
+            '    let _d = std::fs::read(path).unwrap();\n'
+            '    let _t = std::fs::read(format!("data/../{}", path)).unwrap();\n'
+            '    let _o = std::fs::read("config.toml").unwrap();\n'
+            '    let _r = Regex::new("(a+)+$").unwrap();\n'
+            '    let _p = Regex::new(r"\\A\\d{3}-\\d{4}\\z").unwrap();\n'
+            '    let api_key = "sk-live-9f2h7dKQp4vX8wZ1mN6b";\n'
+            '    let _l = TcpListener::bind("0.0.0.0:8080");\n'
+            '    let _m = TcpListener::bind("127.0.0.1:8080");\n'
+            '    let mut perms = std::fs::metadata("out.txt").unwrap().permissions();\n'
+            '    perms.set_mode(0o777);\n'
+            '    perms.set_mode(0o644);\n'
+            + footer)
+        by_rule = {}
+        for f in misc:
+            by_rule.setdefault(f.rule_id, []).append(f.line)
+        self.assertEqual(by_rule.get("PATH001"), [5],
+                         "PATH001 must fire on fs::read(tainted) only")
+        self.assertEqual(by_rule.get("PATH002"), [6],
+                         "PATH002 must fire on the traversal + tainted path only")
+        self.assertEqual(by_rule.get("REDOS001"), [8],
+                         "REDOS001 must fire on Regex::new with nested quantifiers only")
+        self.assertEqual(by_rule.get("SEC001"), [10],
+                         "SEC001 must fire on the hardcoded api_key only")
+        self.assertEqual(by_rule.get("BIND001"), [11],
+                         "BIND001 must fire on the 0.0.0.0 bind only")
+        self.assertEqual(by_rule.get("PERM001"), [14],
+                         "PERM001 must fire on set_mode(0o777) only")
+
+        stdin_taint = rs_findings(
+            header +
+            '    let data = std::io::read_to_string(std::io::stdin()).unwrap();\n'
+            '    let _d = std::fs::read(data).unwrap();\n'
+            + footer, "PATH001")
+        self.assertEqual(len(stdin_taint), 1,
+                         "stdin read_to_string must taint into fs::read")
+
+        # Bot-review fixes on PR #406: token hashing (CRY001/CRY002),
+        # cmd /C and array-form shell args, tainted args to literal
+        # programs, direct-source program names, multiline chains,
+        # and the literal guard (a tainted name inside a string is
+        # inert text, not a variable reference).
+        bot = rs_findings(
+            header +
+            '    let token = std::env::var("TOKEN").unwrap();\n'
+            '    let _h = md5::compute(token.as_bytes());\n'
+            '    let _s = Sha1::digest(token.as_bytes());\n'
+            '    let cmd = std::env::args().nth(1).unwrap();\n'
+            '    Command::new("cmd").arg("/C").arg(cmd).output().unwrap();\n'
+            '    Command::new("sh").args(["-c", cmd]).output().unwrap();\n'
+            '    Command::new("curl").arg(cmd).output().unwrap();\n'
+            '    Command::new(std::env::args().nth(2).unwrap()).output().unwrap();\n'
+            '    Command::new("sh")\n'
+            '        .arg("-c")\n'
+            '        .arg(cmd)\n'
+            '        .output().unwrap();\n'
+            '    Command::new("git").arg("-c").arg(cmd).arg("status").output().unwrap();\n'
+            '    Command::new("sh").arg("-c").arg("echo cmd").output().unwrap();\n'
+            + footer)
+        by_rule = {}
+        for f in bot:
+            by_rule.setdefault(f.rule_id, []).append((f.line, f.severity))
+        self.assertEqual(by_rule.get("CRY001"), [(5, "high")],
+                         "CRY001 must fire on an MD5 token hash")
+        self.assertEqual(by_rule.get("CRY002"), [(6, "high")],
+                         "CRY002 must fire on a SHA-1 token hash")
+        self.assertEqual(sorted(by_rule.get("CMD007", [])),
+                         [(8, "critical"), (9, "critical"), (10, "high"),
+                          (11, "high"), (12, "critical"), (16, "high")],
+                         "CMD007 must fire on cmd /C, array -c, tainted "
+                         "args, direct-source programs and multiline "
+                         "chains — but git -c is high, not critical, and "
+                         "a literal 'echo cmd' stays silent")
+
+        # Bot-review fixes on PR #406 (SQLI007): turbofish query_as,
+        # as_str views, owned-string concat, multiline format!, direct
+        # sources; constant format! and reassigned vars stay silent.
+        sqli2 = rs_findings(
+            header +
+            '    let id = std::env::args().nth(1).unwrap();\n'
+            '    let name = std::env::args().nth(2).unwrap();\n'
+            '    let q = format!("SELECT * FROM users WHERE name = \'{}\'", name);\n'
+            '    sqlx::query_as::<_, User>(&q).fetch_all(&pool).await;\n'
+            '    sqlx::query(q.as_str());\n'
+            '    let q2 = "SELECT * FROM users WHERE name = \'".to_string() + &name + "\'";\n'
+            '    client.query(&q2);\n'
+            '    let q3 =\n'
+            '        format!("SELECT * FROM users WHERE name = \'{}\'", name);\n'
+            '    client.query(&q3);\n'
+            '    sqlx::query(&std::env::args().nth(3).unwrap());\n'
+            '    client.query(format!("SELECT * FROM users WHERE id = 1"));\n'
+            '    let mut q4 = format!("SELECT * FROM users WHERE name = \'{}\'", name);\n'
+            '    q4 = "SELECT * FROM users";\n'
+            '    client.query(&q4);\n'
+            '    client.query("SELECT * FROM users WHERE id = $1", &[id]);\n'
+            + footer, "SQLI007")
+        self.assertEqual(sorted(f.line for f in sqli2), [7, 8, 10, 13, 14],
+                         "SQLI007 must fire on turbofish, as_str, concat, "
+                         "multiline format! and direct sources — but a "
+                         "constant format!, a reassigned var and a $1 "
+                         "parameterized query stay silent")
+
+        # Bot-review fixes on PR #406 (taint): extractor params
+        # (actix web::Path, axum destructured Query), stdin buffers,
+        # lifetimes, format! propagation; a source-like string literal
+        # must not taint.
+        taint2 = rs_findings(
+            "use std::fs;\n\n"
+            "async fn download(path: web::Path<String>) {\n"
+            "    let _d = std::fs::read(path.into_inner()).unwrap();\n"
+            "}\n"
+            "async fn search(Query(params): Query<String>) {\n"
+            "    let _d = std::fs::read(params).unwrap();\n"
+            "}\n"
+            "fn read_stdin_path() {\n"
+            "    let mut buf = String::new();\n"
+            "    std::io::stdin().read_line(&mut buf).unwrap();\n"
+            "    let _d = std::fs::read(buf).unwrap();\n"
+            "}\n"
+            "fn with_lifetime(_: &'static str) { let p = std::env::args().nth(1).unwrap(); let _d = std::fs::read(p).unwrap(); }\n"
+            "fn main() {\n"
+            "    let id = std::env::args().nth(1).unwrap();\n"
+            "    let u = format!(\"https://example.com/{}\", id);\n"
+            "    Command::new(\"curl\").arg(u).output().unwrap();\n"
+            "    let x = \"std::env::args()\";\n"
+            "    let _d = std::fs::read(x).unwrap();\n"
+            "}\n")
+        by_rule2 = {}
+        for f in taint2:
+            by_rule2.setdefault(f.rule_id, []).append(f.line)
+        self.assertEqual(sorted(by_rule2.get("PATH001", [])), [4, 7, 12, 14],
+                         "PATH001 must fire on extractor params, the stdin "
+                         "buffer and a lifetime line — but a source-like "
+                         "string literal must not taint")
+        self.assertEqual(by_rule2.get("CMD007"), [18],
+                         "CMD007 must fire on a format!-tainted arg")
 
     def test_deser001_php_review_fixes(self):
         """DESER001 (PHP): review fixes on PR #56 — multiline calls,
@@ -5403,7 +5623,7 @@ class TestPrecommit(unittest.TestCase):
         self.assertEqual(hook["language"], "python")
         self.assertEqual(hook["entry"], "loophalt scan")
         for tag in ("javascript", "jsx", "ts", "tsx", "python", "go",
-                    "php"):
+                    "php", "rust"):
             self.assertIn(tag, hook["types_or"],
                           f"types_or is missing {tag}")
 
@@ -5641,13 +5861,14 @@ class TestCache(unittest.TestCase):
         firing on non-entrypoint files (issue #265), and to 9 when
         ERR001 was ported to Ruby (issue #284), and to 10 when C#
         support landed (issue #42), and to 11 when DOS001 was added
-        (issue #368); the version-3
+        (issue #368), and to 12 when Rust support landed (issue #43);
+        the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 11,
-                         "CACHE_VERSION must be 11 after the issue #368 "
-                         "DOS001 rule")
+        self.assertEqual(loophalt.CACHE_VERSION, 12,
+                         "CACHE_VERSION must be 12 after the issue #43 "
+                         "Rust support")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

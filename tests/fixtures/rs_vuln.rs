@@ -1,0 +1,111 @@
+// Fixture: vulnerable Rust (intentionally insecure — scanner must flag)
+use std::fs;
+use std::fs::File;
+use std::process::Command;
+
+fn main() {
+    let api_key = "sk-live-9f2h7dKQp4vX8wZ1mN6b"; // SEC001
+    let password = "hunter2-hunter2"; // SEC002
+    const PRIVATE_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvgIBADANBgkqhkiG9w0BAQEFAASC"; // SEC003
+    let aws_key = "AKIAIOSFODNN7EXAMPLE"; // SEC004
+    let auth_token = "Xk9mQ2vZ8wLp4rT7sY1nB5hJ3dF6gH8"; // SEC005 (also SEC001)
+    let gh_token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"; // SEC006 (also SEC005)
+
+    let name = std::env::args().nth(2).unwrap(); // tainted
+    let id = std::env::args().nth(3).unwrap(); // tainted
+    let cmd = std::env::args().nth(4).unwrap(); // tainted
+    let path = std::env::args().nth(5).unwrap(); // tainted
+    let user_file = std::env::args().nth(6).unwrap(); // tainted
+    let file = std::env::args().nth(7).unwrap(); // tainted
+    let url = std::env::args().nth(8).unwrap(); // tainted
+    let data = std::io::read_to_string(std::io::stdin()).unwrap(); // tainted
+
+    // SQL injection: format!-built and tainted queries.
+    let q = format!("SELECT * FROM users WHERE name = '{}'", name); // formatted
+    client.query(&q); // SQLI007 (formatted var)
+    client.execute(&format!("DELETE FROM users WHERE id = {}", id)); // SQLI007 (format!)
+    db.query(&name); // SQLI007 (tainted var)
+    sqlx::query(&format!("SELECT * FROM orders WHERE id = {}", id)); // SQLI007 (format!)
+    client.query("SELECT * FROM users WHERE id = $1", &[id]); // safe: placeholder
+    client.query("SELECT * FROM users WHERE id = ?", &[id]); // safe: placeholder
+    client.query("SELECT * FROM users"); // safe: literal
+
+    // Command injection: sh -c with tainted input, tainted program.
+    Command::new("sh").arg("-c").arg(cmd).output().unwrap(); // CMD007 critical (sh -c)
+    Command::new(cmd).output().unwrap(); // CMD007 high (tainted program)
+    Command::new("ls").arg("-la").output().unwrap(); // safe: literal program + args
+    Command::new("sh").arg("-c").arg("ls -la").output().unwrap(); // safe: literal -c arg
+
+    // TLS verification disabled (reqwest).
+    let _client = reqwest::Client::builder().danger_accept_invalid_certs(true).build().unwrap(); // TLS001
+    let _safe_client = reqwest::Client::builder().danger_accept_invalid_certs(false).build().unwrap(); // safe
+
+    // Weak hashes for passwords.
+    let _hash = md5::compute(password.as_bytes()); // CRY001 (MD5 password hash)
+    let _sha = Sha1::digest(password.as_bytes()); // CRY002 (SHA-1 password hash)
+    let _sha256 = Sha256::digest(password.as_bytes()); // CRY006 (SHA-256 password hash)
+    let _sum = md5::compute(data.as_bytes()); // safe: checksum of non-secret data
+    let _static = Sha256::digest(b"static-pepper"); // safe: static string, not a credential
+
+    // File access with user-influenced paths.
+    let _data = fs::read(path).unwrap(); // PATH001 (tainted var)
+    let _f = File::open(user_file).unwrap(); // PATH001 (tainted var)
+    let _s = fs::read_to_string(format!("uploads/{}", name)).unwrap(); // PATH001 (format!)
+    let _x = fs::read(format!("data/../{}", file)).unwrap(); // PATH002 (traversal + tainted)
+    let _ok = fs::read("config/settings.toml").unwrap(); // safe: fixed literal path
+    let _w = fs::write("tmp/out.txt", b"hello").unwrap(); // safe: tainted content, fixed path
+
+    // ReDoS-prone regex.
+    let _re = Regex::new("(a+)+$").unwrap(); // REDOS001 (nested quantifiers)
+    let _phone = Regex::new(r"\A\d{3}-\d{4}\z").unwrap(); // safe: no repeated group
+
+    // World-writable permissions.
+    let mut perms = fs::metadata("out.txt").unwrap().permissions();
+    perms.set_mode(0o777); // PERM001
+    perms.set_mode(0o644); // safe
+
+    // Bot-review follow-ups (PR #406): token hashing, cmd /C,
+    // array-form and multiline shell chains, tainted args to literal
+    // programs, direct-source flows, turbofish / as_str / to_string SQL.
+    let token = std::env::var("TOKEN").unwrap();
+    let _th = md5::compute(token.as_bytes()); // CRY001 (MD5 token hash)
+    let _ts = Sha1::digest(token.as_bytes()); // CRY002 (SHA-1 token hash)
+    Command::new("cmd").arg("/C").arg(cmd).output().unwrap(); // CMD007 critical (cmd /C)
+    Command::new("sh").args(["-c", cmd]).output().unwrap(); // CMD007 critical (array -c)
+    Command::new("curl").arg(url).output().unwrap(); // CMD007 high (tainted arg)
+    Command::new(std::env::args().nth(9).unwrap()).output().unwrap(); // CMD007 high (direct-source program)
+    Command::new("sh") // CMD007 critical (multiline chain)
+        .arg("-c")
+        .arg(cmd)
+        .output().unwrap();
+    sqlx::query_as::<_, User>(&q).fetch_all(&pool).await; // SQLI007 (turbofish)
+    sqlx::query(q.as_str()); // SQLI007 (as_str view of formatted var)
+    let q2 = "SELECT * FROM users WHERE name = '".to_string() + &name + "'"; // formatted
+    client.query(&q2); // SQLI007 (owned-string concat)
+    let q3 =
+        format!("SELECT * FROM users WHERE name = '{}'", name); // formatted (multiline)
+    client.query(&q3); // SQLI007 (multiline format!)
+    sqlx::query(&std::env::args().nth(10).unwrap()); // SQLI007 (direct source)
+    let u = format!("https://example.com/{}", name); // tainted via format!
+    Command::new("curl").arg(u).output().unwrap(); // CMD007 high (format! taint)
+
+    // Service bound to all interfaces.
+    let _listener = TcpListener::bind("0.0.0.0:8080"); // BIND001
+    let _local = TcpListener::bind("127.0.0.1:8080"); // safe
+}
+
+async fn download(path: web::Path<String>) {
+    let _d = fs::read(path.into_inner()).unwrap(); // PATH001 (extractor param)
+}
+
+async fn search(Query(params): Query<String>) {
+    let _d = fs::read(params).unwrap(); // PATH001 (axum extractor param)
+}
+
+fn read_stdin_path() {
+    let mut buf = String::new();
+    std::io::stdin().read_line(&mut buf).unwrap();
+    let _d = fs::read(buf).unwrap(); // PATH001 (stdin buffer)
+}
+
+fn with_lifetime(_: &'static str) { let p = std::env::args().nth(1).unwrap(); let _d = fs::read(p).unwrap(); } // PATH001 (lifetime)
