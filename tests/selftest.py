@@ -201,11 +201,16 @@ def validate_sarif(sarif, testcase):
         fired <= set(rule_ids),
         "a result references a rule missing from driver rules: "
         f"{sorted(fired - set(rule_ids))}")
-    # every rule that fired carries full metadata on its driver entry
+    # every rule that fired carries full metadata on its driver entry;
+    # custom rules have no README anchor, so they carry no helpUri
+    # (issue #379) — SARIF leaves it optional.
     for rid in sorted(fired):
         entry = rule_by_id[rid]
-        for key in ("shortDescription", "fullDescription",
-                    "help", "helpUri", "defaultConfiguration"):
+        keys = ("shortDescription", "fullDescription",
+                "help", "defaultConfiguration")
+        if not entry.get("properties", {}).get("custom"):
+            keys += ("helpUri",)
+        for key in keys:
             testcase.assertIn(key, entry,
                               f"firing rule {rid}: missing {key}")
             if key in ("shortDescription", "fullDescription", "help"):
@@ -925,6 +930,52 @@ class TestFixtures(unittest.TestCase):
                    if "rule-" + r["id"].lower() not in anchors]
         self.assertFalse(missing,
                          f"README has no anchor for: {missing}")
+
+    def test_sarif_custom_rule_has_no_dead_help_uri(self):
+        """Issue #379: a custom rule has no README anchor, so its
+        SARIF card must not carry a helpUri pointing at one, and its
+        JSON finding must not carry an empty-string cwe; built-in
+        rules in the same report keep their helpUri."""
+        cfg = {"custom_rules": [{
+            "id": "ACME001", "severity": "high",
+            "languages": ["py"],
+            "pattern": r"acme_(exec|eval)\s*\(",
+            "title": "Banned acme exec helper",
+            "why": "acme_exec runs its argument as code.",
+            "fix": "Use the safe acme.run() helper instead."}]}
+        with tempfile.TemporaryDirectory() as d:
+            shutil.copy(os.path.join(FIX, "custom_rule_vuln.py"),
+                        os.path.join(d, "app.py"))
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
+                json.dump(cfg, fh)
+            _code, findings = scan(d)
+            acme = [f for f in findings if f["rule_id"] == "ACME001"]
+            self.assertEqual(len(acme), 1,
+                             f"ACME001 should fire once: {findings}")
+            self.assertNotIn(
+                "cwe", acme[0],
+                "custom-rule JSON finding must not carry an empty cwe")
+            _code, sarif = scan_sarif(d)
+            rules = sarif["runs"][0]["tool"]["driver"]["rules"]
+            card = [r for r in rules if r["id"] == "ACME001"]
+            self.assertEqual(len(card), 1,
+                             "SARIF should carry one ACME001 rule card")
+            self.assertTrue(card[0]["properties"]["custom"])
+            self.assertNotIn(
+                "helpUri", card[0],
+                "custom-rule SARIF card must not link at a dead "
+                "README anchor")
+            builtin = [r for r in rules if r["id"] != "ACME001"]
+            self.assertTrue(all("helpUri" in r for r in builtin),
+                            "built-in rules must keep their helpUri")
+            with open(os.path.join(ROOT, "README.md")) as fh:
+                readme = fh.read()
+            anchors = set(re.findall(r'<a name="(rule-[a-z0-9]+)">',
+                                     readme))
+            dead = [r["id"] for r in rules
+                    if "helpUri" in r
+                    and "rule-" + r["id"].lower() not in anchors]
+            self.assertFalse(dead, f"dead helpUri anchors: {dead}")
 
     def test_readme_rule_severities_match_explain(self):
         """README rule-table severities match `--explain` for every rule
