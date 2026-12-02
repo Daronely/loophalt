@@ -278,7 +278,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "CRLF001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -352,6 +352,21 @@ class TestFixtures(unittest.TestCase):
                                 n, err001_hits,
                                 f"{name}:{n} marked ERR001 but did not fire: "
                                 f"{text.strip()}")
+                    # Each CRLF001-marked line must fire on its own line,
+                    # and literal header values must stay silent.
+                    crlf_hits = {f["line"] for f in findings
+                                 if f["rule_id"] == "CRLF001"}
+                    for n, text in enumerate(lines, 1):
+                        if "# CRLF001" in text:
+                            self.assertIn(
+                                n, crlf_hits,
+                                f"{name}:{n} marked CRLF001 but did not fire: "
+                                f"{text.strip()}")
+                        if "headers['X-Static']" in text or \
+                                "response.headers['Content-Type']" in text:
+                            self.assertNotIn(
+                                n, crlf_hits,
+                                f"{name}:{n} literal header must stay silent")
 
     def test_clean_fixtures(self):
         for name in CLEAN:
@@ -451,6 +466,40 @@ class TestFixtures(unittest.TestCase):
                      if f["rule_id"] == "JWT002"}
         self.assertEqual(jwt_lines, {2, 4},
                          "only executable interpolations and command calls fire")
+
+    def test_ruby_crlf001_bot_review_cases(self):
+        # Bot-review follow-up on PR #338: concatenation, shorthand
+        # interpolation, request-header copies, compound writes,
+        # multiline/heredoc values must fire; clean concatenations,
+        # validated picks, percent literals, literal words inside
+        # interpolation, and sinks inside strings must stay silent.
+        code = (
+            'x = "clean"\n'
+            '@path = params[:path]\n'
+            'headers[\'A\'] = "prefix" + params[:x] + "suffix"\n'
+            'headers[\'B\'] = "a" + x\n'
+            'headers[\'C\'] = "a" + "b"\n'
+            'headers[\'D\'] = "Hello #{ \'params\' }"\n'
+            'headers[\'E\'] = "Hello #@path"\n'
+            'headers[\'F\'] = %w[inline attachment].include?(params[:mode]) ? \'inline\' : \'attachment\'\n'
+            'headers[\'G\'] = %(nosniff)\n'
+            'headers[\'H\'] = request.headers[\'X-Orig\']\n'
+            'headers[\'I\'] = "safe #{name}"\n'
+            'example = "headers[\'J\'] = params[:x]"\n'
+            'headers[\'K\'] ||= params[:x]\n'
+            'headers[\'L\'] += params[:x]\n'
+            'headers[\'M\'] =\n'
+            '  params[:x]\n'
+            'headers[\'N\'] = <<~NOTE\n'
+            '  Hello #{params[:name]}\n'
+            'NOTE\n'
+            'headers[\'O\'] = "prefix" + x\n'
+        )
+        findings = self._scan_source(code, ".rb")
+        crlf_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "CRLF001"}
+        self.assertEqual(crlf_lines, {3, 7, 10, 13, 14, 15, 17},
+                         "only tainted header values should fire")
 
     def test_ruby_jwt002_limits_options_to_key_and_algorithm_values(self):
         code = (
