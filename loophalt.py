@@ -5074,6 +5074,9 @@ _REDOS_CONTEXT = {
                      r"\s*\("),
     "go": re.compile(r"regexp\.(Compile|MustCompile)\s*\("),
     "php": re.compile(r"preg_(match|replace|split|grep)\s*\("),
+    "rb": re.compile(r"Regexp\s*\.\s*(?:new|compile)\s*\(|%r\s*[\{\(\[]|"
+                     r"(?:=~|!~|===?|\bwhen\b|\breturn\b|[=(:,;{]|\.\s*"
+                     r"(?:match\??|gsub!?|sub!?|scan|split)\b)\s*\(?\s*/"),
 }
 
 
@@ -5131,17 +5134,109 @@ def _nested_quantifier(rx):
     return False
 
 
+def _rb_regex_candidates(line):
+    """Pattern text of the Ruby regex literals on a line: /.../ in a
+    position where a regex can start (mirroring the prefix test in
+    _rb_mask_regex_literals), plus the %r{...} / %r(...) / %r[...]
+    and %r<delim> forms. Regexp.new("...") arguments are already
+    covered by _string_literals."""
+    cands = []
+    pairs = {"{": "}", "(": ")", "[": "]", "<": ">"}
+    for m in re.finditer(r"%r\s*(\S)", line):
+        open_ch = m.group(1)
+        start = m.end()
+        if open_ch in pairs:
+            close_ch = pairs[open_ch]
+            depth = 1
+            j = start
+            while j < len(line) and depth:
+                if line[j] == "\\":
+                    j += 2
+                    continue
+                if line[j] == open_ch:
+                    depth += 1
+                elif line[j] == close_ch:
+                    depth -= 1
+                j += 1
+            if not depth:
+                cands.append(line[start:j - 1])
+        elif not open_ch.isalnum():
+            j = start
+            while j < len(line):
+                if line[j] == "\\":
+                    j += 2
+                    continue
+                if line[j] == open_ch:
+                    cands.append(line[start:j])
+                    break
+                j += 1
+    i = 0
+    in_str = None
+    while i < len(line):
+        ch = line[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in "\"'`":
+            in_str = ch
+            i += 1
+            continue
+        if ch != "/":
+            i += 1
+            continue
+        prefix = line[:i].rstrip()
+        can_start = (
+            not prefix
+            or re.search(r"(?:=~|!~|=>|[=(:,;!&|?{\[])\s*$", prefix)
+            or re.search(r"\b(?:if|unless|while|until|when|return|yield|"
+                         r"then|not|and|or)\s*$", prefix)
+            or re.search(r"(?:^|\s)(?:match\??|gsub!?|sub!?|scan|split)"
+                         r"\s*$", prefix))
+        if not can_start:
+            i += 1
+            continue
+        j = i + 1
+        in_class = False
+        while j < len(line):
+            c = line[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == "[":
+                in_class = True
+            elif c == "]":
+                in_class = False
+            elif c == "/" and not in_class:
+                break
+            j += 1
+        if j < len(line):
+            cands.append(line[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return cands
+
+
 def rule_REDOS001(ctx):
     """Regex with nested quantifiers (ReDoS)."""
     out = []
     pat = _REDOS_CONTEXT[ctx.lang]
     for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "rb":
+            line = _rb_code_line(line)
         if not pat.search(line):
             continue
         candidates = _string_literals(line)
         m = re.search(r"=+\s*/(.+?)/[gimsuy]*", line)
         if m:
             candidates.append(m.group(1))
+        if ctx.lang == "rb":
+            candidates.extend(_rb_regex_candidates(line))
         if any(_nested_quantifier(c) for c in candidates):
             out.append(ctx.hit(
                 "REDOS001", "medium",
@@ -7825,7 +7920,7 @@ RULES = [
     ("ZIP001", ("js", "py", "php"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
-    ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
+    ("REDOS001", ("js", "py", "go", "php", "rb"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
