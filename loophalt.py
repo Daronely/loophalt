@@ -8607,8 +8607,8 @@ def explain_rule(rule_id, custom_rules=None):
 def rule_catalogue_entry(rule_id):
     """One machine-readable catalogue entry for a rule ID (issue #149).
 
-    The five fields `scan --rules --json` emits, taken from the same
-    source `--explain` uses: id, languages, severity and title (the
+    The six fields `scan --rules --json` emits, taken from the same
+    source `--explain` uses: id, languages, severity, title and cwe (the
     first variant's, matching get_rule_info) and help_uri. Returns
     None when the ID is unknown or the rule has no metadata.
     """
@@ -8619,6 +8619,7 @@ def rule_catalogue_entry(rule_id):
             "languages": info["languages"],
             "severity": info["severity"],
             "title": info["variants"][0]["title"],
+            "cwe": rule_cwe(info["id"]),
             "help_uri": rule_help_uri(info["id"])}
 
 
