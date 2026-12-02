@@ -1,0 +1,80 @@
+// Fixture: vulnerable C# (intentionally insecure — scanner must flag)
+using System;
+using System.Data.SqlClient;
+using System.Diagnostics;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Runtime.Serialization.Formatters.Binary;
+using System.Security.Cryptography;
+using System.Text;
+using System.Web;
+
+public class Vulnerable
+{
+    public void Run(HttpRequest Request, HttpResponse Response, string[] args, SqlConnection conn)
+    {
+        var apiKey = "abcdabcdabcdabcdabcdabcd"; // SEC001
+        string password = "hunter2secret!"; // SEC002
+
+        var id = Request.Query["id"]; // tainted
+        var name = Request.Form["name"]; // tainted
+        var userInput = Request.Query["cmd"]; // tainted
+        var query = Request.Query["q"]; // tainted
+        var stream = Request.Body; // tainted
+
+        var cmd = new SqlCommand($"SELECT * FROM users WHERE id = {id}", conn); // SQLI006 (interpolation)
+        var q = "SELECT * FROM users WHERE name = '" + name + "'"; // formatted
+        var cmd2 = new SqlCommand(q, conn); // SQLI006 (formatted var)
+        var cmd3 = new SqlCommand("SELECT * FROM users WHERE id = '" + id + "'", conn); // SQLI006 (concat)
+        var cmd4 = new SqlCommand(query, conn); // SQLI006 (tainted var)
+        var q2 = string.Format("SELECT * FROM users WHERE id = '{0}'", id);
+        var cmd5 = new SqlCommand(q2, conn); // SQLI006 (String.Format)
+        var cmd6 = new SqlCommand();
+        cmd6.CommandText = $"SELECT * FROM users WHERE id = {id}"; // SQLI006 (CommandText)
+        var safeCmd = new SqlCommand("SELECT * FROM users WHERE id = @id", conn);
+        safeCmd.Parameters.AddWithValue("@id", id); // safe: parameter
+
+        Process.Start("cmd.exe", "/c " + userInput); // CMD006 (shell)
+        Process.Start("powershell", "-Command " + userInput); // CMD006 (powershell)
+        Process.Start(userInput); // CMD006 (tainted)
+        var psi = new ProcessStartInfo("cmd.exe", "/c " + userInput); // CMD006 (ProcessStartInfo)
+        Process.Start(psi);
+        var psi2 = new ProcessStartInfo();
+        psi2.Arguments = "/c " + userInput; // CMD006 (Arguments)
+        Process.Start("notepad.exe"); // safe: literal
+        Process.Start("notepad.exe", "file.txt"); // safe: literal args
+
+        Response.Write(name); // XSS008 (tainted)
+        Response.Write($"Hello {name}"); // XSS008 (interpolation)
+        Response.Write("Hello " + name); // XSS008 (concat)
+        Response.Write("Hello, world!"); // safe: literal
+        Response.Write(HttpUtility.HtmlEncode(name)); // safe: encoded
+
+        var formatter = new BinaryFormatter();
+        var obj = formatter.Deserialize(stream); // DESER004 (tainted)
+        var data = File.ReadAllBytes("data.bin");
+        var obj2 = formatter.Deserialize(new MemoryStream(data)); // DESER004 (dynamic data, medium)
+
+        var handler = new HttpClientHandler();
+        handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, errors) => true; // TLS005
+        ServicePointManager.ServerCertificateValidationCallback += (sender, certificate, chain, sslPolicyErrors) => true; // TLS005
+        handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator; // TLS005
+        handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, errors) => errors == SslPolicyErrors.None; // safe: validates
+
+        var hash = MD5.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY001
+        var hash2 = SHA1.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY002
+        var hash3 = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY006
+        var des = DES.Create(); // CRY003
+        var tripleDes = TripleDES.Create(); // CRY003
+        var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper")); // safe: SHA-256 of a static string, not a password
+    }
+
+    public static void Main(string[] args)
+    {
+        var input = Console.ReadLine(); // tainted
+        var first = args[0]; // tainted
+        Process.Start("cmd.exe", "/c " + input); // CMD006 (shell via stdin)
+        Response.Write(first); // XSS008 (tainted via args)
+    }
+}
