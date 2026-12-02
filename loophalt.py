@@ -4834,7 +4834,40 @@ def _is_app_entrypoint(ctx, start_pat):
 
 _CSRF_MARKERS = re.compile(
     r"(?i)(csurf|csrf|xsrf|flask_wtf|validate_on_submit|FlaskForm|"
-    r"csrf_exempt_check|authenticity_token)")
+    r"csrf_exempt_check|authenticity_token|SameSiteStrictMode|"
+    r"SameSite\s*=\s*Strict)")
+
+
+def _go_state_changing_registration(code):
+    """True when a comment-stripped Go line registers a handler that can
+    accept a state-changing request.
+
+    Counts gin/chi method registrations (.POST/.Post/…), chi
+    .Method("POST", …), and bare registrations with no method
+    restriction (http.HandleFunc, mux .HandleFunc/.Handle) — a bare
+    registration accepts POST as well as GET. A registration that is
+    explicitly restricted to a safe method stays silent: a Go 1.22
+    method pattern ("GET /ok") or a mux .Methods("GET") chain.
+    """
+    if re.search(r"\.(POST|PUT|PATCH|DELETE|Post|Put|Patch|Delete)\s*\(",
+                 code):
+        return True
+    m = re.search(
+        r"\.Method(?:Func)?\s*\(\s*\"(POST|PUT|PATCH|DELETE|GET|HEAD|"
+        r"OPTIONS)\"", code)
+    if m:
+        return m.group(1) in ("POST", "PUT", "PATCH", "DELETE")
+    if not re.search(r"\.(?:HandleFunc|Handle)\s*\(", code):
+        return False
+    m = re.search(r"\.Methods\s*\(([^)]*)\)", code)
+    if m:
+        return bool(re.search(r"\"(?:POST|PUT|PATCH|DELETE)\"", m.group(1)))
+    m = re.search(
+        r"\.(?:HandleFunc|Handle)\s*\(\s*\"(GET|POST|PUT|PATCH|DELETE|"
+        r"HEAD|OPTIONS)\b", code)
+    if m:
+        return m.group(1) in ("POST", "PUT", "PATCH", "DELETE")
+    return True
 
 
 def rule_CSRF001(ctx):
@@ -4896,6 +4929,31 @@ def rule_CSRF001(ctx):
                     "(Heuristic; only reported for app entrypoints.)",
                     "Enable Flask-WTF's CSRFProtect(app) or validate a "
                     "per-session CSRF token on every mutating route."))
+                break
+    elif ctx.lang == "go":
+        if not _is_app_entrypoint(
+                ctx, r"ListenAndServe(TLS)?\s*\(|ServeTLS\s*\(|"
+                r"http\.Server\s*\{"):
+            return out
+        for i, line in enumerate(ctx.lines, 1):
+            if _go_state_changing_registration(_code_line(line, "go")):
+                out.append(ctx.hit(
+                    "CSRF001", "medium",
+                    "State-changing routes, no CSRF protection (Go)",
+                    i,
+                    "This Go service registers state-changing handlers "
+                    "(POST/PUT/DELETE routes, or handlers with no "
+                    "method restriction) but no CSRF defence "
+                    "(gorilla/csrf, a CSRF token check, or "
+                    "SameSite=Strict session cookies) appears anywhere "
+                    "in the file — a malicious page can ride a "
+                    "logged-in victim's session. net/http has no "
+                    "built-in CSRF defence. (Heuristic; only reported "
+                    "for app entrypoints.)",
+                    "Add CSRF token middleware (e.g. gorilla/csrf's "
+                    "csrf.Protect) for cookie-authenticated routes, or "
+                    "use SameSite=Lax/Strict cookies plus origin "
+                    "checks."))
                 break
     return out
 
@@ -7699,7 +7757,7 @@ RULES = [
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php"), rule_ZIP001),
-    ("CSRF001", ("js", "py"), rule_CSRF001),
+    ("CSRF001", ("js", "py", "go"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go"), rule_REDOS002),
