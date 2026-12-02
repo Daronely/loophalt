@@ -229,3 +229,20 @@ func setSessionCookie(w http.ResponseWriter) {
 		HttpOnly: true,
 	}) // Issue #79-safe: strict same-site session cookie
 }
+
+// --- Issue #368: DOS001-safe bounded body reads ---
+func readBodyBounded(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20)) // DOS001-safe
+	_ = body
+}
+
+func readBodyLimited(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20)) // DOS001-safe
+	_ = body
+}
+
+func readBodyReassigned(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	body, _ := io.ReadAll(r.Body) // DOS001-safe: bounded above
+	_ = body
+}

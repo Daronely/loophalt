@@ -20,6 +20,14 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   queries, literal commands, `HtmlEncode`d output and validating TLS
   callbacks stay clean. C# fixtures added and covered by selftest;
   107 rules total, `CACHE_VERSION` 10.
+- **New rule DOS001: unbounded request-body read in Go (fixes #368)** —
+  `io.ReadAll` / `ioutil.ReadAll` on `r.Body` / `req.Body` /
+  `c.Request.Body` now fire DOS001 (medium, CWE-400): one oversized
+  request can exhaust server memory. Reads wrapped in
+  `http.MaxBytesReader` / `io.LimitReader`, a body reassigned to a
+  bounded reader, and `ReadAll` of a non-body value stay clean. Go
+  fixtures extended and covered by selftest; 108 rules total,
+  `CACHE_VERSION` 11.
 
 - **Scan standard input (fixes #143)** — `loophole scan -` reads piped
   code instead of a file, for editor and pipeline integration

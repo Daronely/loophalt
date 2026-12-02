@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/ioutil"
 	"log"
 	"math/rand"
 	"net/http"
@@ -262,4 +263,20 @@ func formVulnRoutes(r *gin.Engine, mux *mux.Router) {
 	r.POST("/submit", submitForm) // Issue #79: gin POST, no defence
 	mux.HandleFunc("/update", submitForm) // Issue #79: mux, no method restriction
 	http.HandleFunc("POST /api/delete", submitForm) // Issue #79: Go 1.22 method pattern
+}
+
+// --- Issue #368: DOS001 unbounded request-body read ---
+func readBodyUnbounded(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body) // DOS001
+	_ = body
+}
+
+func readBodyUnboundedReq(w http.ResponseWriter, req *http.Request) {
+	body, _ := io.ReadAll(req.Body) // DOS001
+	_ = body
+}
+
+func readBodyUnboundedIoutil(w http.ResponseWriter, r *http.Request) {
+	body, _ := ioutil.ReadAll(r.Body) // DOS001
+	_ = body
 }
