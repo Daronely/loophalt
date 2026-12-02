@@ -10403,7 +10403,10 @@ def _materialize_history(root, cap=2000):
     """Write every unique blob from the repo's history (all refs)
     into a temp tree as <sha12>/<path>, so the normal scanner can run
     over history unchanged. Returns (tmpdir, {tmpfile: (path, sha)},
-    total_blobs). Raises ValueError when root is not a git repo."""
+    total_blobs). A file target selects its containing repository,
+    not just that file's history. Raises ValueError outside a git repo."""
+    if os.path.isfile(root):
+        root = os.path.dirname(os.path.abspath(root))
     def git(*a):
         proc = subprocess.run(["git", "-C", root] + list(a),
                               capture_output=True, text=True)
