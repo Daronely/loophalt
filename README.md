@@ -16,7 +16,7 @@ This project is tested with BrowserStack.
 **Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
 crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, C#
-and Dockerfiles, plus Terraform and Kubernetes manifests**. 102 rules, taint tracking, SARIF output — one Python file,
+and Dockerfiles, plus Terraform and Kubernetes manifests**. 107 rules, taint tracking, SARIF output — one Python file,
 no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
@@ -353,7 +353,7 @@ Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (102)
+## Rules (107)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -379,6 +379,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-sqli003"></a>SQLI003 | high | SQL string building — Go (`fmt.Sprintf`, concat) |
 | <a name="rule-sqli004"></a>SQLI004 | high | SQL string building — PHP (`.` concat) |
 | <a name="rule-sqli005"></a>SQLI005 | high | SQL string building — Ruby (`where`/`find_by_sql` with `#{…}` interpolation) |
+| <a name="rule-sqli006"></a>SQLI006 | high | SQL string building — C# (`SqlCommand` / `CommandText` with `$"…{…}"` interpolation, `+` concat, `string.Format`) |
 | <a name="rule-xss001"></a>XSS001 | high | Dynamic `innerHTML` / `outerHTML` assignment |
 | <a name="rule-xss002"></a>XSS002 | medium | Dynamic `document.write()` |
 | <a name="rule-xss003"></a>XSS003 | high | React `dangerouslySetInnerHTML` with dynamic value |
@@ -388,6 +389,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cmd003"></a>CMD003 | critical | Go `exec.Command("sh","-c", …)` / tainted args |
 | <a name="rule-cmd004"></a>CMD004 | critical | PHP `system/exec/shell_exec/passthru` with `$` input |
 | <a name="rule-cmd005"></a>CMD005 | critical | Ruby `system`/backticks/`exec`/`Open3` with interpolated or tainted command (critical) or dynamic command of unknown origin (high) |
+| <a name="rule-cmd006"></a>CMD006 | critical | C# `Process.Start` / `ProcessStartInfo` with user-controlled input, especially `cmd.exe /c` / `powershell` (critical for a shell, high for a tainted argument) |
 | <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path (JS/TS, Python, Go, PHP, Ruby `File.read`/`File.open`/`IO.read`/`send_file`) |
 | <a name="rule-path002"></a>PATH002 | medium | `..` traversal combined with user input |
 | <a name="rule-path003"></a>PATH003 | high | Predictable temp file name via `tempfile.mktemp()` (Python) |
@@ -435,6 +437,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-rand005"></a>RAND005 | medium | `rand` for tokens/secrets (Ruby; `SecureRandom` aware) |
 | <a name="rule-tls003"></a>TLS003 | high | TLS validation off via `CERT_NONE`, unverified contexts, `VERIFYHOST=0`, `NODE_TLS_REJECT_UNAUTHORIZED=0` |
 | <a name="rule-tls004"></a>TLS004 | high | Go `tls.Config{InsecureSkipVerify: true}` |
+| <a name="rule-tls005"></a>TLS005 | high | C# TLS validation disabled (`ServerCertificateCustomValidationCallback => true`, `DangerousAcceptAnyServerCertificateValidator`) |
 | <a name="rule-cors002"></a>CORS002 | high | CORS reflects any request Origin, or credentials combined with a wildcard origin |
 | <a name="rule-crlf001"></a>CRLF001 | medium | HTTP header injection — user-influenced value written into a response header |
 | <a name="rule-cmp001"></a>CMP001 | medium | Secret/token compared with `==`/`===` instead of a constant-time compare |
@@ -443,6 +446,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-xss005"></a>XSS005 | high | `insertAdjacentHTML`, Vue `v-html`, Angular `bypassSecurityTrust*`, Go `template.HTML()` on dynamic values, Go `text/template` executed into an HTTP response |
 | <a name="rule-deser002"></a>DESER002 | high | `jsonpickle.decode` (Python) / `v8.deserialize` (JS) on dynamic data |
 | <a name="rule-deser003"></a>DESER003 | high | `Marshal.load` / `YAML.load` / `Oj.load` on dynamic data (Ruby) — dynamic data of unknown origin is medium; `mode: :strict` / `:compat` and `Oj.strict_load` stay clean |
+| <a name="rule-deser004"></a>DESER004 | high | `BinaryFormatter.Deserialize` on user-controlled input (C#) — dynamic data of unknown origin is medium |
 | <a name="rule-xss006"></a>XSS006 | high | Python `mark_safe()` / `Markup()` on dynamic values, Jinja `safe` filter on dynamic expressions, `autoescape=False` |
 | <a name="rule-mass001"></a>MASS001 | high | Rails mass assignment — `.new` / `.create` / `.update` / `.assign_attributes` / `.update_attributes` with raw `params` (Strong Parameters `.permit(...)` stays silent) |
 | <a name="rule-perm001"></a>PERM001 | medium | World-writable file permissions — `chmod` with 0777/0666 (ordinary 0644/0755 stay silent) |
@@ -458,6 +462,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-dock004"></a>DOCK004 | high | Remote script piped to shell / remote `ADD` in Dockerfile |
 | <a name="rule-dock005"></a>DOCK005 | medium | `sudo` installed in the container image |
 | <a name="rule-xss007"></a>XSS007 | high | Rails `html_safe` / `raw()` bypassing output escaping |
+| <a name="rule-xss008"></a>XSS008 | high | C# `Response.Write` / `WriteAsync` of unencoded user input (`HtmlEncode` stays clean) |
 | <a name="rule-ls001"></a>LS001 | medium | Token or secret stored in `localStorage`/`sessionStorage` |
 | <a name="rule-msg001"></a>MSG001 | medium | `postMessage` with wildcard (`*`) target origin |
 | <a name="rule-pprof001"></a>PPROF001 | medium | Go `net/http/pprof` debug endpoints exposed |
@@ -481,7 +486,8 @@ Loophalt performs lightweight intra-file taint analysis:
 1. **Sources** — assignments from `req.query` / `req.body` / `req.params`,
    `ctx.query` / `ctx.request.body` (Koa), `request.query` / `request.body`
    (Fastify), `request.args` / `request.form`, `$_GET` / `$_POST` /
-   `$_REQUEST` / `$_COOKIE`, `r.URL.Query()`, `os.Args`, Ruby `params` / `cookies` / `request.body`, and friends mark a
+   `$_REQUEST` / `$_COOKIE`, `r.URL.Query()`, `os.Args`, Ruby `params` / `cookies` / `request.body`, C# `Request.Query` / `Request.Form` /
+   `Request.Headers`, `HttpContext.Request`, `Console.ReadLine()` and `args[0]`, and friends mark a
    variable tainted. Go also covers the frameworks real services use: gin
    (`c.Query()` / `c.Param()` / `c.PostForm()` / `c.GetHeader()`), chi
    (`chi.URLParam()`), gorilla/mux (`mux.Vars()`), plus `r.Header.Get()`,
@@ -489,7 +495,7 @@ Loophalt performs lightweight intra-file taint analysis:
 2. **Direct sources** — `query($_GET['id'])` (no intermediate variable) is
    caught too.
 3. **Formatted strings** — variables holding interpolated SQL/HTML
-   (f-strings, template literals, `fmt.Sprintf`, `"…$x"`) are tracked so
+   (f-strings, template literals, `fmt.Sprintf`, `"…$x"`, C# `$"…{…}"` / `string.Format`) are tracked so
    `q = f"…{x}"; cursor.execute(q)` still flags.
 4. **Sinks** — SQL calls, `exec`/`system`, `eval`, file functions, HTTP
    clients. When tainted data reaches a sink, the finding shows the path:
