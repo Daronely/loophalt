@@ -137,3 +137,8 @@ ldap = Net::LDAP.new(host: 'ldap.example.com')
 ldap.search(base: 'dc=example,dc=com', filter: '(uid=alice)') # safe: static filter
 ldap.search(filter: Net::LDAP::Filter.eq('cn', params[:name])) # safe: library escaping
 ldap.search(filter: Net::LDAP::Filter.eq('uid', 'bob')) # safe: static library filter
+
+# Regexes without nested quantifiers stay clean (REDOS001).
+PHONE_RE = /\A\d{3}-\d{4}\z/
+WORD_RE = %r{\A\w+\z}
+input.match?(/\A[a-z]+\z/) # safe: no repeated group at all
