@@ -852,8 +852,9 @@ Produces a GitLab SAST report (schema 15.x) for the Security
 Dashboard and the merge request widget: one `vulnerability` per
 finding, with a stable `id` (a hash of rule + file + snippet, so the
 same finding keeps the same id across scans; when the same construct
-is flagged on two lines, the later findings hash in their line too,
-so every id in the report stays unique), `category: "sast"`,
+is flagged on two lines, the later findings hash in their occurrence
+rank among the identical findings, so every id in the report stays
+unique and survives line shifts), `category: "sast"`,
 `severity` mapped from Loophalt's `critical`/`high`/`medium` onto
 GitLab's `Critical`/`High`/`Medium`, the rule id in `identifiers`
 (with a link to the rule docs), and `location` (`file`,

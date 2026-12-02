@@ -4306,15 +4306,44 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(
                 sorted(v["location"]["start_line"] for v in vulns),
                 [2, 4])
-            # first occurrence keeps the plain baseline hash
+            # per-line mapping: the first occurrence (line 2) keeps
+            # the plain baseline hash, the duplicate (line 4) hashes
+            # the key plus its occurrence rank
             key = "|".join(("EVAL001", target, "eval(x)"))
-            self.assertIn(
-                hashlib.sha256(key.encode("utf-8")).hexdigest(), ids)
-            # ids are stable across scans
+            by_line = {v["location"]["start_line"]: v["id"]
+                       for v in vulns}
+            self.assertEqual(
+                by_line[2],
+                hashlib.sha256(key.encode("utf-8")).hexdigest())
+            self.assertEqual(
+                by_line[4],
+                hashlib.sha256(f"{key}|2".encode("utf-8")).hexdigest())
+            # the same line-to-id mapping on a second scan
             _, report2 = scan_gitlab(target)
             self.assertEqual(
-                {v["id"] for v in report2["vulnerabilities"]},
-                set(ids))
+                {v["location"]["start_line"]: v["id"]
+                 for v in report2["vulnerabilities"]},
+                by_line)
+
+    def test_gitlab_writer_accepts_one_shot_iterable(self):
+        """write_gitlab materializes findings once: a generator
+        input must not silently produce an empty report."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "dup.py")
+            findings = [
+                loophalt.Finding(
+                    "EVAL001", "high", "eval of user input", target,
+                    line, "eval(x)", "why", "fix")  # loophalt: skip=EVAL001
+                for line in (2, 4)]
+            out = os.path.join(d, "report.json")
+            loophalt.write_gitlab((f for f in findings), out)
+            with open(out) as fh:
+                report = json.load(fh)
+            vulns = report["vulnerabilities"]
+            self.assertEqual(len(vulns), 2)
+            self.assertEqual(len({v["id"] for v in vulns}), 2)
 
 
 class TestNosqlPhp(unittest.TestCase):
