@@ -6,6 +6,14 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **DESER003 extended to Oj.load (fixes #310)** — `Oj.load` /
+  `Oj.object_load` in `:auto` / `:object` mode on dynamic or
+  tainted input now fire DESER003 (high on user-controlled input,
+  medium on dynamic data of unknown origin), matching the existing
+  `Marshal.load` handling. `Oj.load` with `mode: :strict` /
+  `mode: :compat`, `Oj.strict_load`, and a literal JSON string stay
+  clean. Ruby fixtures extended and covered by selftest.
+
 - **TLS002 ported to Ruby** — flags `ssl_version = :TLSv1` / `:TLSv1_1` /
   `:SSLv3` / `:SSLv23` (and the `"TLSv1"` string form) on
   `OpenSSL::SSL::SSLContext` (fixes #287). Pinning TLS 1.2+ (`:TLSv1_2` /
