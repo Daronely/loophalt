@@ -416,7 +416,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-xxe001"></a>XXE001 | high | XML external entity — XML parsers without hardening |
 | <a name="rule-redir001"></a>REDIR001 | medium | Open redirect — target taken from user input (JS/TS, Python, Go, PHP, Ruby `redirect_to`) |
 | <a name="rule-zip001"></a>ZIP001 | high | Zip Slip — archive extraction without path validation |
-| <a name="rule-csrf001"></a>CSRF001 | medium | State-changing routes, no CSRF protection (app-level heuristic, entrypoint files only) |
+| <a name="rule-csrf001"></a>CSRF001 | medium | State-changing routes, no CSRF protection (Express, Flask, Go net/http; app-level heuristic, entrypoint files only) |
 | <a name="rule-upl001"></a>UPL001 | high | File upload accepted without type validation |
 | <a name="rule-redos001"></a>REDOS001 | medium | ReDoS — regex with nested quantifiers |
 | <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS, Python, Go) |
