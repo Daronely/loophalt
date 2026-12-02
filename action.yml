@@ -30,6 +30,38 @@ inputs:
     description: "Baseline file: findings recorded in it are hidden, so a scan passes on known findings but still fails on new ones (see --write-baseline)"
     required: false
     default: ""
+  jobs:
+    description: "Scan files with N parallel workers (default: 1, sequential); 0 means one worker per CPU"
+    required: false
+    default: ""
+  max-size:
+    description: "Skip files larger than KB kilobytes (default: 1024); 0 disables the size cap"
+    required: false
+    default: ""
+  cache:
+    description: "Opt-in incremental cache file: repeat scans reuse findings for unchanged files"
+    required: false
+    default: ""
+  diff:
+    description: "Only report findings on lines changed vs the given git ref (e.g. origin/main) — for PR-scoped CI scans"
+    required: false
+    default: ""
+  write-baseline:
+    description: "Scan, write all findings to this baseline file, exit 0"
+    required: false
+    default: ""
+  html:
+    description: "Also write a self-contained HTML report"
+    required: false
+    default: ""
+  junit:
+    description: "Also write a JUnit XML report (for CI dashboards)"
+    required: false
+    default: ""
+  gitlab:
+    description: "Also write a GitLab SAST report (schema 15.x)"
+    required: false
+    default: ""
   upload-sarif:
     description: "Upload the SARIF report to GitHub code scanning (the calling workflow needs the security-events: write permission)"
     required: false
@@ -69,6 +101,14 @@ runs:
         SCAN_EXCLUDE: ${{ inputs.exclude }}
         SCAN_CONFIG: ${{ inputs.config }}
         SCAN_BASELINE: ${{ inputs.baseline }}
+        SCAN_JOBS: ${{ inputs.jobs }}
+        SCAN_MAX_SIZE: ${{ inputs.max-size }}
+        SCAN_CACHE: ${{ inputs.cache }}
+        SCAN_DIFF: ${{ inputs.diff }}
+        SCAN_WRITE_BASELINE: ${{ inputs.write-baseline }}
+        SCAN_HTML: ${{ inputs.html }}
+        SCAN_JUNIT: ${{ inputs.junit }}
+        SCAN_GITLAB: ${{ inputs.gitlab }}
       run: |
         SARIF_FILE="loophalt-results.sarif"
         args=(scan "$SCAN_PATH" --sarif "$SARIF_FILE" --severity "$SCAN_SEVERITY" --fail-on "$SCAN_FAIL_ON" --no-color)
@@ -80,6 +120,30 @@ runs:
         fi
         if [ -n "$SCAN_BASELINE" ]; then
           args+=(--baseline "$SCAN_BASELINE")
+        fi
+        if [ -n "$SCAN_JOBS" ]; then
+          args+=(--jobs "$SCAN_JOBS")
+        fi
+        if [ -n "$SCAN_MAX_SIZE" ]; then
+          args+=(--max-size "$SCAN_MAX_SIZE")
+        fi
+        if [ -n "$SCAN_CACHE" ]; then
+          args+=(--cache "$SCAN_CACHE")
+        fi
+        if [ -n "$SCAN_DIFF" ]; then
+          args+=(--diff "$SCAN_DIFF")
+        fi
+        if [ -n "$SCAN_WRITE_BASELINE" ]; then
+          args+=(--write-baseline "$SCAN_WRITE_BASELINE")
+        fi
+        if [ -n "$SCAN_HTML" ]; then
+          args+=(--html "$SCAN_HTML")
+        fi
+        if [ -n "$SCAN_JUNIT" ]; then
+          args+=(--junit "$SCAN_JUNIT")
+        fi
+        if [ -n "$SCAN_GITLAB" ]; then
+          args+=(--gitlab "$SCAN_GITLAB")
         fi
         set +e
         python3 "${{ github.action_path }}/loophalt.py" "${args[@]}"

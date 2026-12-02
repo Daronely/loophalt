@@ -1243,20 +1243,23 @@ class TestFixtures(unittest.TestCase):
                     "https://github.com/rootsiemen/loophalt#rule-"
                     + entry["id"].lower())
 
-    def test_action_config_baseline_inputs(self):
-        """action.yml exposes config/baseline inputs (issue #148) and
-        passes them to the scanner only when set."""
+    def test_action_inputs(self):
+        """action.yml exposes config/baseline inputs (issue #148) plus
+        jobs/max-size/cache/diff/write-baseline/html/junit/gitlab
+        (issue #383), and passes each to the scanner only when set."""
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
             action = fh.read()
         proc = subprocess.run(
             [sys.executable, SCANNER, "scan", "--help"],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        # CLI help text per flag, with wrapped lines joined.
+        # CLI help text per flag, with wrapped lines joined. The
+        # metavar varies (FILE / N / KB / REF) and some help text
+        # starts on the following line (--write-baseline).
         help_lines = proc.stdout.splitlines()
         cli_help = {}
         for i, line in enumerate(help_lines):
-            m = re.match(r"  (--[a-z-]+) FILE\s+(.*)$", line)
+            m = re.match(r"  (--[a-z-]+) (?:FILE|N|KB|REF)\s*(.*)$", line)
             if not m:
                 continue
             parts = [m.group(2)]
@@ -1266,7 +1269,15 @@ class TestFixtures(unittest.TestCase):
                 parts.append(cont.strip())
             cli_help[m.group(1)] = " ".join(parts)
         for name, flag in (("config", "--config"),
-                           ("baseline", "--baseline")):
+                           ("baseline", "--baseline"),
+                           ("jobs", "--jobs"),
+                           ("max-size", "--max-size"),
+                           ("cache", "--cache"),
+                           ("diff", "--diff"),
+                           ("write-baseline", "--write-baseline"),
+                           ("html", "--html"),
+                           ("junit", "--junit"),
+                           ("gitlab", "--gitlab")):
             # Input declared with an empty-string default ("not passed").
             block = re.search(rf"^  {name}:\n((?:    .*\n)+)", action,
                               re.MULTILINE)
@@ -1284,21 +1295,27 @@ class TestFixtures(unittest.TestCase):
                 " ".join(cli_words[:6]).lower()),
                 f"{name} description does not match CLI help")
             # Env-var indirection, passed through only when non-empty.
-            env = f"SCAN_{name.upper()}: ${{{{ inputs.{name} }}}}"
+            env_name = "SCAN_" + name.upper().replace("-", "_")
+            env = f"{env_name}: ${{{{ inputs.{name} }}}}"
             self.assertIn(env, action,
                           f"action.yml does not wire inputs.{name} to an env var")
-            self.assertIn(f'if [ -n "$SCAN_{name.upper()}" ]; then',
+            self.assertIn(f'if [ -n "${env_name}" ]; then',
                           action,
                           f"{name} is not passed only when non-empty")
-            self.assertIn(f'args+=({flag} "$SCAN_{name.upper()}")', action,
+            self.assertIn(f'args+=({flag} "${env_name}")', action,
                           f"{name} is not appended to the scanner args")
         with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
             readme = fh.read()
-        for name in ("config", "baseline"):
+        for name in ("config", "baseline", "jobs", "max-size", "cache",
+                     "diff", "write-baseline", "html", "junit", "gitlab"):
             self.assertIn(f"`{name}`", readme,
                           f"README does not document the {name} input")
         self.assertIn("baseline: loophalt-baseline.json", readme,
                       "README has no baseline-adoption example")
+        self.assertIn("diff: origin/main", readme,
+                      "README has no diff-only PR scan example")
+        self.assertIn('jobs: "4"', readme,
+                      "README has no parallel cached scan example")
 
     def test_explain_every_rule(self):
         """--explain works for every ID from --rules: non-empty
