@@ -605,7 +605,8 @@ at any file) to tune the scan per project:
 
 - `exclude` — path names or glob patterns to skip (merged with the
   built-in excludes and any `--exclude` flags).
-- `disable` — rule ids that never run for this project.
+- `disable` — rule ids that never run for this project. Unknown ids warn
+  on stderr and are ignored, including typos; custom rule ids are accepted.
 - `severity` — per-rule severity overrides (`critical`, `high`,
   `medium`); they affect the report order and the exit code.
 - `custom_rules` — your own regex rules: each entry needs an `id`

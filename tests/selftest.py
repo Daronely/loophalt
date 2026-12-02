@@ -3125,6 +3125,38 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(code, 0,
                              "only-medium findings should exit 0")
 
+    def test_config_disable_warns_for_unknown_rules(self):
+        """A typo in disable warns without hiding other findings; built-in
+        and custom ids are accepted, including lower-case spelling."""
+        custom = {
+            "id": "ACME001", "severity": "high", "languages": ["py"],
+            "pattern": r"acme_exec\s*\(", "title": "Banned helper",
+            "why": "Runs code.", "fix": "Use acme.run()."}
+        cases = [
+            (["NOPE999"], {"SEC001", "ACME001"}, ["NOPE999"]),
+            (["sec001"], {"ACME001"}, []),
+            (["acme001"], {"SEC001"}, []),
+            (["NOPE999", "SEC001", "ACME001"], set(), ["NOPE999"]),
+        ]
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, "app.py")
+            cfg = os.path.join(d, ".loophalt.json")
+            with open(app, "w") as fh:
+                fh.write('API_KEY = "sk-live-abcdef1234567890"\n'
+                         'acme_exec("hello")\n')
+            for disabled, expected, warnings in cases:
+                with self.subTest(disable=disabled):
+                    with open(cfg, "w") as fh:
+                        json.dump({"disable": disabled,
+                                   "custom_rules": [custom]}, fh)
+                    proc, report = run_scan_full(app)
+                    self.assertIsNotNone(report)
+                    self.assertEqual(rule_ids(report["findings"]), expected)
+                    self.assertEqual(proc.returncode, 1 if expected else 0)
+                    self.assertEqual(proc.stderr.splitlines(), [
+                        f"loophalt: warning: config {cfg}: ignoring "
+                        f"unknown rule {rid} in disable" for rid in warnings])
+
     def test_custom_rules(self):
         """Issue #25: a `custom_rules` entry in .loophalt.json fires on
         its pattern, flows through JSON, SARIF and --rules, honors
