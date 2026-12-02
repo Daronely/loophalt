@@ -8660,22 +8660,28 @@ def load_config(explicit_path, root):
               file=sys.stderr)
     elif isinstance(data.get("exclude"), list):
         cfg["exclude"] = [str(x) for x in data["exclude"]]
+    # Both disable and severity can name custom rules (issue #25).
+    cfg["custom_rules"] = _load_custom_rules(data, path)
+    known = {r for r, _, _ in RULES} | \
+        {r["id"] for r in cfg["custom_rules"]}
     if "disable" in data and not isinstance(data["disable"], list):
         print(f"loophalt: warning: config {path}: ignoring invalid "
               f"disable {data['disable']!r} (expected a list)",
               file=sys.stderr)
     elif isinstance(data.get("disable"), list):
-        cfg["disable"] = {str(x).upper() for x in data["disable"]}
-    # Load custom rules before the severity block: an override may
-    # target a custom id, and it is not an "unknown rule" (issue #25).
-    cfg["custom_rules"] = _load_custom_rules(data, path)
+        for rid in data["disable"]:
+            rule = str(rid).upper()
+            if rule in known:
+                cfg["disable"].add(rule)
+            else:
+                escaped = rule.encode("unicode_escape").decode("ascii")
+                print(f"loophalt: warning: config {path}: ignoring "
+                      f"unknown rule {escaped} in disable", file=sys.stderr)
     if "severity" in data and not isinstance(data["severity"], dict):
         print(f"loophalt: warning: config {path}: ignoring invalid "
               f"severity {data['severity']!r} (expected an object)",
               file=sys.stderr)
     elif isinstance(data.get("severity"), dict):
-        known = {r for r, _, _ in RULES} | \
-            {r["id"] for r in cfg["custom_rules"]}
         for rid, level in data["severity"].items():
             rule = str(rid).upper()
             norm = str(level).strip().lower()
