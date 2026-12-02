@@ -46,6 +46,12 @@ func runIt(userCmd string) {
 	exec.Command("sh", "-c", userCmd).Run() // CMD003 critical
 }
 
+func runDirectSource() {
+	exec.Command("sh", "-c", os.Args[1])        // CMD003 critical (issue #384)
+	exec.Command("ls", os.Args[1])              // CMD003 high (issue #384)
+	exec.Command("sh", "-c", "ls "+os.Args[1]) // CMD003 critical (issue #384)
+}
+
 func weakCrypto() {
 	block, _ := des.NewCipher([]byte("12345678")) // CRY003 + CRY005
 	_ = block
