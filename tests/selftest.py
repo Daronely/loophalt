@@ -5336,6 +5336,63 @@ class TestScanTargetValidation(unittest.TestCase):
         finally:
             shutil.rmtree(base)
 
+    def test_history_scan_accepts_a_file_inside_the_repo(self):
+        """A file target audits the whole repository's committed history,
+        just as a directory target does, not the uncommitted file."""
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        with tempfile.TemporaryDirectory() as base:
+            def git(*args):
+                subprocess.run(["git", "-C", base] + list(args),
+                               capture_output=True, text=True, check=True)
+            git("init", "-q", ".")
+            git("config", "user.email", "t@t.t")
+            git("config", "user.name", "t")
+            os.mkdir(os.path.join(base, "nested"))
+            app = os.path.join(base, "nested", "app.py")
+            secret = os.path.join(base, "secret.py")
+            with open(app, "w") as fh:
+                fh.write("x = 1\n")
+            with open(secret, "w") as fh:
+                fh.write('password = "oldsecret123"\n')  # loophalt:ignore SEC002
+            git("add", "nested/app.py", "secret.py")
+            git("commit", "-qm", "add files")
+            with open(secret, "w") as fh:
+                fh.write("x = 1\n")
+            git("add", "secret.py")
+            git("commit", "-qm", "remove secret")
+            # This new secret belongs only to the working tree and must
+            # not be included in any history scan.
+            with open(app, "w") as fh:
+                fh.write('password = "uncommittedsecret123"\n')  # loophalt:ignore SEC002
+            proc, expected = run_scan_full(base, "--history")
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(len(expected["findings"]), 1)
+            finding = expected["findings"][0]
+            self.assertEqual(finding["rule_id"], "SEC002")
+            self.assertTrue(finding["path"].startswith("secret.py@"))
+            for target in (app, os.path.relpath(app, ROOT),
+                           os.path.dirname(app), secret):
+                with self.subTest(target=target):
+                    proc, report = run_scan_full(target, "--history")
+                    self.assertEqual(proc.returncode, 1, proc.stderr)
+                    self.assertIsNotNone(report)
+                    self.assertEqual(report["findings"], expected["findings"])
+
+    def test_history_file_outside_a_repo_fails_cleanly(self):
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        with tempfile.TemporaryDirectory() as base:
+            app = os.path.join(base, "app.py")
+            with open(app, "w") as fh:
+                fh.write("x = 1\n")
+            proc, report = run_scan_full(app, "--history")
+            self.assertEqual(proc.returncode, 2)
+            self.assertIsNone(report)
+            self.assertIn("--history:", proc.stderr)
+            self.assertIn("not a git repository", proc.stderr.lower())
+            self.assertNotIn("Traceback", proc.stderr)
+
     def test_missing_path_exits_2_and_names_the_path(self):
         base = tempfile.mkdtemp()
         missing = os.path.join(base, "no-such-dir")
