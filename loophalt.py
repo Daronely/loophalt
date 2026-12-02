@@ -6312,6 +6312,239 @@ def rule_HDR001(ctx):
 
 
 # ---------------------------------------------------------------------------
+# TMO — Go HTTP server started with no timeouts (Slowloris)
+# ---------------------------------------------------------------------------
+
+# A timeout field on an http.Server literal: ReadHeaderTimeout is the
+# one that stops Slowloris (slow request headers), and ReadTimeout
+# bounds the whole request read, headers included. WriteTimeout only
+# bounds the response write, so on its own it does NOT stop slow
+# request headers — a WriteTimeout-only server still fires. IdleTimeout
+# alone does not help either — it only bounds idle keep-alive
+# connections. A field set to zero (ReadTimeout: 0) means no timeout
+# at all, and a negative value (ReadHeaderTimeout: -1) falls back to
+# ReadTimeout in Go, so it only counts when ReadTimeout is set too.
+_TMO_TIMEOUT_FIELD = re.compile(r"\b(?:ReadHeaderTimeout|ReadTimeout)\s*:")
+_TMO_TIMEOUT_ZERO = re.compile(r"0+(?:\.0+)?(?![0-9.])")
+# A net/http import line (plain, aliased, or dot-imported): an
+# unqualified ListenAndServe is only http's when one is present.
+_TMO_HTTP_IMPORT = re.compile(r'(?m)^\s*(?:import\s+)?(?:[\w.]+\s+)?"net/http"')
+_TMO_LISTEN = re.compile(r"(?<![A-Za-z0-9_])ListenAndServe(TLS)?\s*\(")
+_TMO_SERVE = re.compile(r"(?<![A-Za-z0-9_])Serve(TLS)?\s*\(")
+_TMO_FUNC_DECL = re.compile(
+    r"^\s*func\s+(?:\([^)]*\)\s*)?(?:ListenAndServe|Serve)(?:TLS)?\s*\(")
+_TMO_ASSIGN_TIMEOUT = re.compile(
+    r"(\w+)\.(ReadHeaderTimeout|ReadTimeout)\s*(?<![=!<>])=(?!=)\s*(.*)$")
+_TMO_IMPORT_ALIAS = re.compile(
+    r"(?m)^\s*(?:import\s+)?(?!import\b)(\w+)\s+\"net/http\"")
+
+
+def _tmo_value_counts(value):
+    """True when a timeout value actually sets a deadline.
+
+    Zero (0, 0 * time.Second) means no timeout at all, and a
+    negative value (ReadHeaderTimeout: -1) falls back to ReadTimeout
+    in Go — so neither counts on its own. Anything else (a positive
+    duration, a variable) is treated as a timeout.
+    """
+    value = value.strip()
+    if not value or value.startswith("-"):
+        return False
+    return not _TMO_TIMEOUT_ZERO.match(value)
+
+
+def _tmo_has_timeout(body):
+    """True when the Server literal body sets a non-zero timeout field.
+
+    A field set to zero (ReadTimeout: 0, or 0 * time.Second) means no
+    timeout at all — the same exposure as no field — so it must not
+    silence the rule. A negative field falls back to ReadTimeout,
+    so it only counts when another field sets a real timeout.
+    """
+    for m in _TMO_TIMEOUT_FIELD.finditer(body):
+        if _tmo_value_counts(body[m.end():]):
+            return True
+    return False
+
+
+def _tmo_top_level(inner):
+    """Text of a struct literal with nested { ... } blocks removed.
+
+    A timeout field on a nested struct (e.g. a Handler value) is not
+    the Server's timeout — it must not silence the outer server.
+    """
+    out = []
+    depth = 0
+    for ch in inner:
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return "".join(out)
+
+
+def rule_TMO001(ctx):
+    """Go HTTP server started with no timeouts (Slowloris)."""
+    raw = "\n".join(ctx.lines)
+    # Blank multi-line /* */ comments and backtick raw strings first:
+    # the per-line // strip and string blanking below cannot see
+    # across lines, so a ListenAndServe named only inside one would
+    # otherwise false-positive.
+    blanked = _go_blank_multiline(raw)  # shared with JWT001 Go
+    code = [_strip_strings(_code_line(line, "go"))
+            for line in blanked.split("\n")]
+    text = "\n".join(code)
+    # The net/http import may be aliased (h "net/http"): the package
+    # qualifier for Server literals follows the alias.
+    alias = "http"
+    am = _TMO_IMPORT_ALIAS.search(blanked)
+    if am:
+        alias = am.group(1)
+    pkg_names = {"http", alias}
+    server_lit = re.compile(r"\b" + re.escape(alias) + r"\.Server\s*\{")
+    server_var = re.compile(
+        r"(\w+)\s*(?::=|=)\s*&?\s*" + re.escape(alias) + r"\.Server\s*\{")
+    # Per-server, not per-file: each http.Server{...} literal is judged
+    # on its own timeout fields, and each ListenAndServe call on its own
+    # server — a configured Server silences only itself, never a
+    # separate bare server in the same file. Only top-level timeout
+    # fields count: one on a nested struct is not the Server's.
+    literals = []
+    for m in server_lit.finditer(text):
+        depth = 0
+        end = None
+        for j in range(m.end() - 1, len(text)):
+            ch = text[j]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        inner = text[m.end():end] if end is not None else text[m.end():]
+        top = _tmo_top_level(inner)
+        lineno = text.count("\n", 0, m.start()) + 1
+        # The assignment for THIS literal is the one whose `{` is the
+        # literal's own brace: searching from the line start binds a
+        # second literal on the same line to the first assignment.
+        vm = None
+        for cand in server_var.finditer(text[:m.end()]):
+            if cand.end() == m.end():
+                vm = cand
+                break
+        var = vm.group(1) if vm else None
+        literals.append((lineno, var, _tmo_has_timeout(top)))
+    # A zero-value declaration (var srv http.Server) has no literal
+    # braces, so it is not in `literals` — record it as a bare
+    # server variable so Serve on it (or no start call at all)
+    # fires. Skip vars that already have a literal, and skip
+    # declarations with an initializer (var srv http.Server = ...),
+    # which the literal itself covers.
+    lit_vars = {var for _, var, _ in literals if var}
+    var_decl = re.compile(
+        r"\bvar\s+(\w+)\s+\*?\s*" + re.escape(alias)
+        + r"\.Server\b(?!\s*=)")
+    for vm in var_decl.finditer(text):
+        var = vm.group(1)
+        if var in lit_vars:
+            continue
+        literals.append(
+            (text.count("\n", 0, vm.start()) + 1, var, False))
+    literals.sort(key=lambda item: item[0])
+    # A timeout set after the literal (srv.ReadHeaderTimeout = ...)
+    # configures the server too, as long as it precedes the start call
+    # and the value is non-zero. Offsets, not line numbers: an
+    # assignment and the start call can share one line, and only the
+    # assignment's position relative to the call decides.
+    line_offsets = []
+    _pos = 0
+    for _line in code:
+        line_offsets.append(_pos)
+        _pos += len(_line) + 1
+    assign_lines = {}
+    for i, line in enumerate(code, 1):
+        am = _TMO_ASSIGN_TIMEOUT.search(line)
+        if am and _tmo_value_counts(am.group(3)):
+            assign_lines.setdefault(
+                am.group(1), line_offsets[i - 1] + am.start())
+    configured_vars = {var for _, var, ht in literals if ht and var}
+    bare_vars = {var for _, var, ht in literals if not ht and var}
+    # A bare literal with no start call still fires at the literal —
+    # unless its variable got a timeout assignment (it is configured,
+    # just not started in this file).
+    bare_literal_line = next(
+        (lineno for lineno, var, ht in literals
+         if not ht and var not in assign_lines),
+        None)
+
+    def recv_configured(recv, off):
+        if recv in configured_vars:
+            return True
+        first_assign = assign_lines.get(recv)
+        return first_assign is not None and first_assign < off
+
+    def recv_of(line, match):
+        """Receiver word before a call match (None when unqualified)."""
+        rm = re.search(r"(\w+)\.\s*$", line[:match.start()])
+        return rm.group(1) if rm else None
+
+    # An unqualified ListenAndServe is only http's when the file
+    # imports net/http without an alias (a dot-import counts); with
+    # no import — or an aliased import — it is a local helper.
+    plain_http_import = alias == "http" and bool(
+        _TMO_HTTP_IMPORT.search(blanked))
+    # One finding per file, at the server-start line: prefer a bare
+    # ListenAndServe / Serve call, fall back to the bare Server
+    # literal. A call on a configured server's variable stays silent;
+    # a bare `Serve` on an unknown receiver is too generic to blame
+    # (any type can have a Serve method), so only a known bare Server
+    # variable or the net/http package call counts there.
+    target = bare_literal_line
+    for i, line in enumerate(code, 1):
+        # Blank a ListenAndServe/Serve declaration on this line, but
+        # keep scanning the rest of it: a real call after the
+        # declaration (same line, body or semicolon) must still fire.
+        line = _TMO_FUNC_DECL.sub("", line)
+        found = False
+        for lm in _TMO_LISTEN.finditer(line):
+            recv = recv_of(line, lm)
+            if recv is None:
+                if plain_http_import:
+                    found = True
+                    break
+                continue
+            if recv in pkg_names or not recv_configured(
+                    recv, line_offsets[i - 1] + lm.start()):
+                found = True
+                break
+        if not found:
+            for sm in _TMO_SERVE.finditer(line):
+                recv = recv_of(line, sm)
+                if recv is not None and (recv in pkg_names
+                                         or recv in bare_vars):
+                    found = True
+                    break
+        if found:
+            target = i
+            break
+    if target is None:
+        return []
+    return [ctx.hit(
+        "TMO001", "medium",
+        "Go HTTP server with no timeouts (Slowloris)", target,
+        "http.ListenAndServe runs with zero read/write timeouts, so a "
+        "client that dribbles request headers holds a connection "
+        "forever (Slowloris): a handful of slow clients exhausts the "
+        "server. (Heuristic.)",
+        "Serve with an http.Server that sets ReadHeaderTimeout (or "
+        "ReadTimeout), e.g. &http.Server{Addr: addr, "
+        "Handler: h, ReadHeaderTimeout: 5 * time.Second}.")]
+
+
+# ---------------------------------------------------------------------------
 # SSTI — server-side template injection
 # ---------------------------------------------------------------------------
 
@@ -8298,7 +8531,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 108 rules
+# Rule registry — 109 rules
 
 # ---------------------------------------------------------------------------
 
@@ -8397,6 +8630,7 @@ RULES = [
     ("DOCK003", ("docker",), rule_DOCK003),
     ("DOCK004", ("docker",), rule_DOCK004),
     ("DOCK005", ("docker",), rule_DOCK005),
+    ("TMO001", ("go",), rule_TMO001),
     ("XSS007", ("rb",), rule_XSS007),
     ("XSS008", ("cs",), rule_XSS008),
     ("LS001", ("js",), rule_LS001),
@@ -8439,6 +8673,8 @@ RULE_CWE = {
     "TIMEOUT001": "CWE-400", "EXC001": "CWE-703",
     # Unbounded request-body read (CWE-400).
     "DOS001": "CWE-400",
+    # Go HTTP server with no timeouts (CWE-400).
+    "TMO001": "CWE-400",
     # assert as validation (CWE-617); cleartext protocols (CWE-319);
     # Dockerfile: root user (CWE-250), unpinned/remote content (CWE-829),
     # baked-in secrets (CWE-798).
@@ -8861,7 +9097,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 108 rules, fired or not) stays fast. Returns {} when the file
+    all 109 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/csrf"
@@ -186,7 +187,13 @@ func serveSecure() {
 	http.HandleFunc("/ok", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "ok")
 	})
-	log.Fatal(http.ListenAndServe(":8080", securityHeaders(http.DefaultServeMux)))
+	// TMO001-safe: timeouts set on the Server, so ListenAndServe is safe
+	srv := &http.Server{
+		Addr:              ":8080",
+		Handler:           securityHeaders(http.DefaultServeMux),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }
 
 // --- Issue #167: JWT002-safe Go counterparts ---
