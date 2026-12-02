@@ -122,6 +122,14 @@ function hashPasswordSha1(password) {
   return crypto2.createHash('sha1').update(password).digest('hex'); // CRY002 password hash
 }
 
+function hashPasswordSha256(password) {
+  return crypto2.createHash('sha256').update(password).digest('hex'); // CRY006 password hash
+}
+
+function hashPasswordSha512(password) {
+  return crypto2.createHash('sha512').update(password).digest('hex'); // CRY006 password hash
+}
+
 const desCipher = crypto2.createCipher('des', key); // CRY003
 
 const ldapClient = require('ldapjs').createClient({ url: 'ldap://dc' });
