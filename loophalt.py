@@ -141,9 +141,11 @@ class Finding:
         return "P4"
 
     def to_dict(self):
+        # Findings with no CWE (e.g. custom rules, which config
+        # files cannot map — issue #379) omit the key instead of
+        # emitting an empty string, so consumers never see "cwe": "".
         d = {
             "rule_id": self.rule_id,
-            "cwe": self.cwe,
             "severity": self.severity,
             "title": self.title,
             "path": self.path,
@@ -154,6 +156,8 @@ class Finding:
             "priority": self.priority_score(),
             "priority_band": self.priority_band(),
         }
+        if self.cwe:
+            d["cwe"] = self.cwe
         if self.taint:
             d["taint_flow"] = self.taint
         if self.trace:
@@ -10088,7 +10092,10 @@ def write_sarif(findings, out_path, custom_rules=None):
             }]
         rules.append(entry)
     for rule in custom_rules or []:
-        entry = {"id": rule["id"], "helpUri": rule_help_uri(rule["id"]),
+        # Custom rules have no README anchor, so a helpUri would
+        # point at a dead fragment (issue #379); SARIF allows a rule
+        # object without one, so omit it rather than link nowhere.
+        entry = {"id": rule["id"],
                  "name": rule["title"],
                  "shortDescription": {"text": rule["title"]},
                  "defaultConfiguration": {
