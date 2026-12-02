@@ -219,6 +219,14 @@ Options (all optional):
 | `exclude` | — | Comma-separated directory names to skip |
 | `config` | — | Config file (default: `.loophalt.json` in the scanned root, if present) |
 | `baseline` | — | Baseline file: findings recorded in it are hidden, so a scan passes on known findings but still fails on new ones |
+| `jobs` | `1` | Parallel workers for the scan (`--jobs`); `0` means one worker per CPU |
+| `max-size` | `1024` | Skip files larger than this many kilobytes (`--max-size`); `0` disables the size cap |
+| `cache` | — | Opt-in incremental cache file (`--cache`): repeat scans reuse findings for unchanged files |
+| `diff` | — | Only report findings on lines changed vs the given git ref (`--diff`, e.g. `origin/main`) — for PR-scoped scans |
+| `write-baseline` | — | Scan, write all findings to this baseline file and exit 0 (`--write-baseline`) |
+| `html` | — | Also write a self-contained HTML report (`--html`) |
+| `junit` | — | Also write a JUnit XML report (`--junit`, for CI dashboards) |
+| `gitlab` | — | Also write a GitLab SAST report (`--gitlab`, schema 15.x) |
 | `upload-sarif` | `true` | Upload the SARIF report to code scanning |
 | `fail-on-findings` | `true` | Fail the step when findings at or above the `fail-on` threshold exist |
 | `python-version` | `3.12` | Python version used to run the scanner |
@@ -256,6 +264,41 @@ build on day one. A `config` input works the same way for a
       - uses: rootsiemen/loophalt@v1
         with:
           config: config/loophalt.json
+```
+
+Example — diff-only scan on a pull request (findings only on changed
+lines), with a parallel cached scan:
+
+```yaml
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # --diff needs the base ref present locally
+      - uses: rootsiemen/loophalt@v1
+        with:
+          diff: origin/main
+          jobs: "4"
+          cache: .loophalt-cache.json
+```
+
+`diff` compares the working tree against the given ref, so the
+checkout must fetch enough history for that ref to exist
+(`fetch-depth: 0` above). Unset inputs are never passed to the
+scanner, so leaving `jobs`/`max-size` out keeps the CLI defaults
+(`--jobs 1`, `--max-size 1024`). Report files from `html`/`junit`/
+`gitlab` land in the workspace at the paths you give, so upload them
+with `actions/upload-artifact` if you want to keep them:
+
+```yaml
+      - uses: rootsiemen/loophalt@v1
+        with:
+          junit: loophalt-junit.xml
+          html: loophalt-report.html
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loophalt-reports
+          path: |
+            loophalt-junit.xml
+            loophalt-report.html
 ```
 
 ## Pre-commit
