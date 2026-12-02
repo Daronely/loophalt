@@ -37,6 +37,12 @@ obj3 = Marshal.load("fixed") # safe: constant
 doc = YAML.load(params[:yaml]) # DESER003 (YAML.load)
 doc2 = YAML.safe_load(params[:yaml]) # safe: safe_load
 doc3 = YAML.load(File.read('config.yml')) # DESER003 (YAML.load dynamic)
+json_body = File.read('data.json')
+obj4 = Oj.load(params[:data]) # DESER003 (tainted)
+obj5 = Oj.load(json_body, mode: :object) # DESER003 (object mode, dynamic data, medium)
+obj6 = Oj.load(json_body, mode: :strict) # safe: strict mode
+obj7 = Oj.load('{"a":1}') # safe: constant
+obj8 = Oj.strict_load(params[:data]) # safe: strict_load
 
 token = rand(1_000_000) # RAND005 (weak randomness for token)
 otp = rand(100000..999999) # RAND005 (OTP)
