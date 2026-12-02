@@ -279,7 +279,7 @@ EXPECTED = {
                     "CMP001", "RAND004"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
-                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "CRLF001", "CRY006", "REDOS001"},
+                     "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001", "CRY006", "REDOS001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
 }
 
@@ -1059,6 +1059,12 @@ class TestFixtures(unittest.TestCase):
                      'options={"verify_signature": False})\n',
                      'data = jwt.decode(tok, key, '
                      'options={"verify_signature": True})'),
+            "s.rb": ("resp = HTTParty.get(url, verify: false)\n",
+                     "resp = HTTParty.get(url, verify: true)"),
+            "t.rb": ("body = URI.open(url, ssl_verify_mode: "
+                     "OpenSSL::SSL::VERIFY_NONE).read\n",
+                     "body = URI.open(url, ssl_verify_mode: "
+                     "OpenSSL::SSL::VERIFY_PEER).read"),
         }
         for name, (src, expected) in cases.items():
             with tempfile.TemporaryDirectory() as tmpdir:
