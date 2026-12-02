@@ -110,6 +110,9 @@ python3 loophalt.py scan ./src --baseline baseline.json
 # show suggested fixes as diffs (read-only)
 python3 loophalt.py scan ./src --fix-dry
 
+# scan piped code instead of a file (editor / pre-commit / pipeline input)
+echo 'eval(x)' | python3 loophalt.py scan - --stdin-lang py
+
 # list all rules
 python3 loophalt.py scan --rules .
 
@@ -676,6 +679,28 @@ Skipped files are counted separately from `.loophaltignore` skips:
 the count appears as `skipped` in the JSON summary
 (`summary.skipped`) and on the terminal. Skipping happens before
 the cache lookup, so a skipped file is never hashed or cached.
+
+## Scanning standard input
+
+Code that is not a file on disk — an editor buffer, a pre-commit
+framework's filtered content, a shell pipeline — can be scanned with
+`-` as the scan target:
+
+```bash
+echo 'eval(x)' | python3 loophalt.py scan - --stdin-lang py
+git show HEAD:file.py | python3 loophalt.py scan - --stdin-filename file.py
+```
+
+`--stdin-lang` states the language (`cs`, `docker`, `go`, `js`, `php`, `py`,
+`rb`, `tf`, `yaml`); `--stdin-filename` guesses it from the extension
+instead and is also the path shown in reports. Without
+`--stdin-filename` the report path is `<stdin>`. The full rule set,
+inline suppressions (`loophalt:ignore`), `.loophalt.json` config from
+the filename's directory (or the working directory), `--severity`,
+`--fail-on`, and the `--json`/`--sarif`/`--html`/`--junit`/`--gitlab`
+writers all behave exactly as for a file scan, and the exit-code
+contract is the same. `-` cannot be combined with file paths, and the
+`--max-size` cap applies to the piped bytes as it does to a file.
 
 ## Baseline
 
