@@ -121,6 +121,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   when unset). README documents the new inputs with a diff-only PR
   example and a parallel cached example, and the action-input
   pinning test in selftest now covers all ten value inputs.
+- **TMO001 (Go)** — flags a Go HTTP server started with no timeouts
+  (fixes #93): bare `http.ListenAndServe` / `ListenAndServeTLS`, or an
+  `http.Server{...}` with no timeout fields, runs with zero read/write
+  timeouts, so a client that dribbles request headers holds a
+  connection forever (Slowloris). A Server with `ReadHeaderTimeout`
+  (or `ReadTimeout`) set stays clean; `WriteTimeout` or `IdleTimeout`
+  alone does not count. Review fixes: a zero-value
+  `var srv http.Server` is now flagged, negative timeout values fall
+  back to `ReadTimeout` instead of silencing the rule, and same-line
+  literals, assignments and declarations are judged by position.
 
 ### Bug fixes
 
@@ -145,7 +155,6 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   fix text (build-tag / flag-gate the debug server, or serve it on a
   separate localhost-only listener). Go fixture coverage added to
   `go_vuln.go`; clean Go fixtures stay silent.
-
 ## 1.4.0 — 2026-12-01
 
 ### Renamed

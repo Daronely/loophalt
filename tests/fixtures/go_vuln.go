@@ -165,7 +165,13 @@ func goAuthRoutes(r *gin.Engine, mux *mux.Router) {
 func main() {
 	http.HandleFunc("/user", handle)
 	http.HandleFunc("/bio", renderBio)
-	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set
+	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set; TMO001: no timeouts
+}
+
+// --- TMO001: http.Server with no timeout fields ---
+func serveNoTimeouts() {
+	srv := &http.Server{Addr: ":8080", Handler: http.DefaultServeMux} // TMO001: no timeouts
+	log.Fatal(srv.ListenAndServe())
 }
 
 // --- Issue #97: ERR001 error leak + CORS001 wildcard origin ---

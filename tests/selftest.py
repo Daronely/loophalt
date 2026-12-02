@@ -305,8 +305,8 @@ EXPECTED = {
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
                    "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
-                   "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001"},
-    "go_bare_listen.go": {"HDR001", "SEC002"},
+                   "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001"},
+    "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
@@ -675,8 +675,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 108, "SARIF should list all 108 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 108,
+        self.assertEqual(len(rules), 109, "SARIF should list all 109 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 109,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -904,12 +904,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 108 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 109 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 108)
+        self.assertEqual(len(rules), 109)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -1237,7 +1237,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("108 rules total", proc.stdout)
+        self.assertIn("109 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -1376,8 +1376,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 108,
-                         "--rules should list 108 rule IDs")
+        self.assertEqual(len(ids), 109,
+                         "--rules should list 109 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -2388,6 +2388,775 @@ class TestFixtures(unittest.TestCase):
             "}\n")
         self.assertEqual(string_only, [],
                          "string-only JWT calls must stay silent")
+
+    def test_issue93_go_server_timeouts(self):
+        """Issue #93: TMO001 pins the three server shapes — bare
+        ListenAndServe flags, a Server struct with ReadHeaderTimeout
+        stays silent, a Server struct with no timeout fields flags
+        (at the Serve call, or at the struct when there is none) —
+        plus the maintainer repros: a configured Server must not
+        silence a separate bare server in the same file, and a zero
+        timeout (ReadTimeout: 0) counts as no timeout."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def tmo_findings(src):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".go", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "TMO001"]
+            finally:
+                os.unlink(path)
+
+        bare = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tlog.Fatal(http.ListenAndServe(\":8080\", nil))\n"
+            "}\n")
+        self.assertEqual(len(bare), 1,
+                         "bare ListenAndServe must fire exactly once")
+        self.assertEqual(bare[0].line, 9,
+                         "bare ListenAndServe must report at its line")
+        self.assertEqual(bare[0].severity, "medium",
+                         "TMO001 must be medium")
+
+        tls_bare = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tlog.Fatal(http.ListenAndServeTLS(\":8443\", \"c.pem\", "
+            "\"k.pem\", nil))\n"
+            "}\n")
+        self.assertEqual(len(tls_bare), 1,
+                         "bare ListenAndServeTLS must fire exactly once")
+        self.assertEqual(tls_bare[0].line, 9)
+
+        configured = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tHandler: http.DefaultServeMux,\n"
+            "\t\tReadHeaderTimeout: 5 * time.Second,\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(configured, [],
+                         "Server with ReadHeaderTimeout must stay silent")
+
+        no_timeouts = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\", "
+            "Handler: http.DefaultServeMux}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(no_timeouts), 1,
+                         "Server with no timeout fields must fire once")
+        self.assertEqual(no_timeouts[0].line, 10,
+                         "timeout-less Server must report at its Serve "
+                         "call")
+
+        struct_only = tmo_findings(
+            "package main\n"
+            "\n"
+            "import \"net/http\"\n"
+            "\n"
+            "var srv = &http.Server{Addr: \":8080\"}\n")
+        self.assertEqual(len(struct_only), 1,
+                         "timeout-less Server with no Serve call must "
+                         "fire once")
+        self.assertEqual(struct_only[0].line, 5,
+                         "timeout-less Server must report at the struct")
+
+        idle_only = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tIdleTimeout: 30 * time.Second,\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(idle_only), 1,
+                         "IdleTimeout alone must not count as a timeout")
+
+        comment_only = tmo_findings(
+            "package main\n"
+            "\n"
+            "// We used to call http.ListenAndServe(\":8080\", nil) here;\n"
+            "// the server is managed elsewhere now.\n"
+            "func main() {}\n")
+        self.assertEqual(comment_only, [],
+                         "ListenAndServe named only in a comment must "
+                         "stay silent")
+
+        # Maintainer repro (PR #254): a configured Server must not
+        # silence a separate bare ListenAndServe in the same file.
+        mixed_listen = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tReadHeaderTimeout: 5 * time.Second,\n"
+            "\t}\n"
+            "\tgo srv.ListenAndServe()\n"
+            "\tlog.Fatal(http.ListenAndServe(\":8081\", nil))\n"
+            "}\n")
+        self.assertEqual(len(mixed_listen), 1,
+                         "configured Server + bare ListenAndServe must "
+                         "fire exactly once")
+        self.assertEqual(mixed_listen[0].line, 15,
+                         "mixed file must report at the bare "
+                         "ListenAndServe line")
+
+        # Same, but the bare server is a second Server literal.
+        mixed_literal = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tReadHeaderTimeout: 5 * time.Second,\n"
+            "\t}\n"
+            "\tgo srv.ListenAndServe()\n"
+            "\tbare := &http.Server{Addr: \":8081\"}\n"
+            "\tlog.Fatal(bare.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(mixed_literal), 1,
+                         "configured Server + bare Server literal must "
+                         "fire exactly once")
+        self.assertEqual(mixed_literal[0].line, 16,
+                         "mixed file must report at the bare Server's "
+                         "Serve call")
+
+        # Zero timeouts count as unconfigured (maintainer repro, cf.
+        # DOS001 #129): ReadTimeout: 0 is the same exposure as no
+        # field at all.
+        zero_timeout = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tReadTimeout: 0,\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(zero_timeout), 1,
+                         "ReadTimeout: 0 must fire exactly once")
+        self.assertEqual(zero_timeout[0].line, 13,
+                         "zero-timeout Server must report at its Serve "
+                         "call")
+
+        zero_expr = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tReadHeaderTimeout: 0 * time.Second,\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(zero_expr), 1,
+                         "ReadHeaderTimeout: 0 * time.Second must fire "
+                         "exactly once")
+
+    def test_tmo001_bot_review_fixes(self):
+        """TMO001 bot-review follow-ups (PR #254): WriteTimeout-only
+        still fires, func ListenAndServe declarations stay silent,
+        URLs in strings survive comment stripping, block comments and
+        multi-line raw strings do not false-positive, http.Serve /
+        ServeTLS count as server starts, post-literal timeout
+        assignments configure the server, nested timeout fields do
+        not silence the outer server, and aliased net/http imports
+        are recognised. Second round (rebased head): zero-value var
+        declarations, unqualified calls with no import, negative
+        timeouts, declarations sharing a line with a real call, two
+        literals on one line, and same-line timeout assignments."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def tmo_findings(src):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".go", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "TMO001"]
+            finally:
+                os.unlink(path)
+
+        # WriteTimeout alone does not stop slow request headers.
+        write_only = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tWriteTimeout: 5 * time.Second,\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(write_only), 1,
+                         "WriteTimeout-only must still fire")
+        self.assertEqual(write_only[0].line, 14)
+
+        # A func declaration named ListenAndServe is not a server.
+        decl_only = tmo_findings(
+            "package main\n"
+            "\n"
+            "func ListenAndServe() {}\n"
+            "\n"
+            "func main() {}\n")
+        self.assertEqual(decl_only, [],
+                         "func ListenAndServe declaration must stay "
+                         "silent")
+        decl_plus_call = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func ListenAndServe() {}\n"
+            "\n"
+            "func main() {\n"
+            "\tlog.Fatal(http.ListenAndServe(\":8080\", nil))\n"
+            "}\n")
+        self.assertEqual(len(decl_plus_call), 1,
+                         "declaration + real bare call must fire once")
+        self.assertEqual(decl_plus_call[0].line, 11)
+
+        # A // inside a URL string must not truncate the line.
+        url_line = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tlog.Print(\"https://example.com\"); "
+            "log.Fatal(http.ListenAndServe(\":8080\", nil))\n"
+            "}\n")
+        self.assertEqual(len(url_line), 1,
+                         "ListenAndServe after a URL string on the same "
+                         "line must fire")
+        self.assertEqual(url_line[0].line, 9)
+
+        # Block comments and multi-line raw strings hide their text.
+        block_comment = tmo_findings(
+            "package main\n"
+            "\n"
+            "/*\n"
+            "http.ListenAndServe(\":8080\", nil)\n"
+            "*/\n"
+            "func main() {}\n")
+        self.assertEqual(block_comment, [],
+                         "ListenAndServe inside a /* */ comment must "
+                         "stay silent")
+        after_block = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "/* old server\n"
+            "http.ListenAndServe(\":8080\", nil)\n"
+            "*/\n"
+            "func main() {\n"
+            "\tlog.Fatal(http.ListenAndServe(\":8081\", nil))\n"
+            "}\n")
+        self.assertEqual(len(after_block), 1,
+                         "real call after a block comment must fire")
+        self.assertEqual(after_block[0].line, 12)
+        raw_string = tmo_findings(
+            "package main\n"
+            "\n"
+            "var s = `first line\n"
+            "http.ListenAndServe(\":8080\", nil)\n"
+            "still in the string`\n"
+            "\n"
+            "func main() {}\n")
+        self.assertEqual(raw_string, [],
+                         "ListenAndServe on the middle line of a "
+                         "multi-line raw string must stay silent")
+
+        # http.Serve / ServeTLS start servers too.
+        serve_bare = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tl, _ := net.Listen(\"tcp\", \":8080\")\n"
+            "\tlog.Fatal(http.Serve(l, nil))\n"
+            "}\n")
+        self.assertEqual(len(serve_bare), 1,
+                         "bare http.Serve must fire exactly once")
+        self.assertEqual(serve_bare[0].line, 11)
+        serve_configured = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tReadHeaderTimeout: 5 * time.Second,\n"
+            "\t}\n"
+            "\tl, _ := net.Listen(\"tcp\", \":8080\")\n"
+            "\tlog.Fatal(srv.Serve(l))\n"
+            "}\n")
+        self.assertEqual(serve_configured, [],
+                         "Serve on a configured Server must stay silent")
+        serve_bare_var = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\"}\n"
+            "\tl, _ := net.Listen(\"tcp\", \":8080\")\n"
+            "\tlog.Fatal(srv.Serve(l))\n"
+            "}\n")
+        self.assertEqual(len(serve_bare_var), 1,
+                         "Serve on a bare Server must fire exactly once")
+        self.assertEqual(serve_bare_var[0].line, 12)
+        serve_other = tmo_findings(
+            "package main\n"
+            "\n"
+            "func main() {\n"
+            "\tgrpcServer.Serve(lis)\n"
+            "}\n")
+        self.assertEqual(serve_other, [],
+                         "Serve on an unknown (non-HTTP) receiver must "
+                         "stay silent")
+
+        # A timeout assigned after the literal still configures it.
+        post_assign = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\"}\n"
+            "\tsrv.ReadHeaderTimeout = 5 * time.Second\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(post_assign, [],
+                         "post-literal ReadHeaderTimeout assignment must "
+                         "stay silent")
+        post_assign_zero = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\"}\n"
+            "\tsrv.ReadTimeout = 0\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(post_assign_zero), 1,
+                         "post-literal zero assignment must still fire")
+        self.assertEqual(post_assign_zero[0].line, 12)
+
+        # A timeout field on a nested struct is not the Server's.
+        nested = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tHandler: &MyHandler{ReadTimeout: 5 * time.Second},\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(nested), 1,
+                         "nested timeout field must not silence the "
+                         "outer Server")
+        self.assertEqual(nested[0].line, 14)
+
+        # Aliased net/http imports are recognised.
+        aliased_ok = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\th \"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &h.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tReadHeaderTimeout: 5 * time.Second,\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(aliased_ok, [],
+                         "aliased h.Server with a timeout must stay "
+                         "silent")
+        aliased_bare = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\th \"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tlog.Fatal(h.ListenAndServe(\":8080\", nil))\n"
+            "}\n")
+        self.assertEqual(len(aliased_bare), 1,
+                         "aliased bare h.ListenAndServe must fire")
+        self.assertEqual(aliased_bare[0].line, 9)
+        aliased_single = tmo_findings(
+            "package main\n"
+            "\n"
+            "import h \"net/http\"\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &h.Server{\n"
+            "\t\tAddr: \":8080\",\n"
+            "\t\tReadHeaderTimeout: 5 * time.Second,\n"
+            "\t}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(aliased_single, [],
+                         "single-line aliased import with a configured "
+                         "Server must stay silent")
+
+        # Second-round CodeRabbit fixes (PR #254, rebased head):
+        # zero-value var declarations, unqualified calls with no
+        # import, negative timeouts, declarations sharing a line
+        # with a real call, two literals on one line, and same-line
+        # timeout assignments.
+        var_serve = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tvar srv http.Server\n"
+            "\tl, _ := net.Listen(\"tcp\", \":8080\")\n"
+            "\tlog.Fatal(srv.Serve(l))\n"
+            "}\n")
+        self.assertEqual(len(var_serve), 1,
+                         "Serve on a zero-value var Server must fire")
+        self.assertEqual(var_serve[0].line, 12)
+        var_listen = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tvar srv http.Server\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(var_listen), 1,
+                         "ListenAndServe on a zero-value var Server "
+                         "must fire")
+        self.assertEqual(var_listen[0].line, 10)
+        var_configured = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tvar srv http.Server\n"
+            "\tsrv.ReadHeaderTimeout = 5 * time.Second\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(var_configured, [],
+                         "zero-value var Server with a timeout "
+                         "assignment must stay silent")
+        var_unstarted = tmo_findings(
+            "package main\n"
+            "\n"
+            "import \"net/http\"\n"
+            "\n"
+            "var srv http.Server\n")
+        self.assertEqual(len(var_unstarted), 1,
+                         "zero-value var Server with no start call "
+                         "must fire at the declaration")
+        self.assertEqual(var_unstarted[0].line, 5)
+
+        # An unqualified ListenAndServe with no net/http import is a
+        # local helper, not http's.
+        unqualified_local = tmo_findings(
+            "package main\n"
+            "\n"
+            "func ListenAndServe() {}\n"
+            "\n"
+            "func main() {\n"
+            "\tListenAndServe(\":8080\", nil)\n"
+            "}\n")
+        self.assertEqual(unqualified_local, [],
+                         "unqualified ListenAndServe with no net/http "
+                         "import must stay silent")
+        unqualified_dot = tmo_findings(
+            "package main\n"
+            "\n"
+            "import . \"net/http\"\n"
+            "\n"
+            "func main() {\n"
+            "\tListenAndServe(\":8080\", nil)\n"
+            "}\n")
+        self.assertEqual(len(unqualified_dot), 1,
+                         "unqualified ListenAndServe with a dot-import "
+                         "must fire")
+        self.assertEqual(unqualified_dot[0].line, 6)
+
+        # A negative timeout falls back to ReadTimeout in Go, so it
+        # only counts when ReadTimeout is set too.
+        negative_rht = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\", "
+            "ReadHeaderTimeout: -1}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(negative_rht), 1,
+                         "ReadHeaderTimeout: -1 must fire exactly once")
+        self.assertEqual(negative_rht[0].line, 10)
+        negative_rht_mult = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\", "
+            "ReadHeaderTimeout: -1 * time.Second}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(negative_rht_mult), 1,
+                         "ReadHeaderTimeout: -1 * time.Second must fire")
+        self.assertEqual(negative_rht_mult[0].line, 11)
+        negative_fallback = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\", "
+            "ReadHeaderTimeout: -1, ReadTimeout: 5 * time.Second}\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(negative_fallback, [],
+                         "negative ReadHeaderTimeout with a positive "
+                         "ReadTimeout must stay silent")
+        negative_assign = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\"}\n"
+            "\tsrv.ReadHeaderTimeout = -1\n"
+            "\tlog.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(negative_assign), 1,
+                         "post-literal negative assignment must still "
+                         "fire")
+        self.assertEqual(negative_assign[0].line, 11)
+
+        # A real call after a func declaration on the same line.
+        decl_body_call = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func ListenAndServe() { "
+            "log.Fatal(http.ListenAndServe(\":8080\", nil)) }\n")
+        self.assertEqual(len(decl_body_call), 1,
+                         "call inside a same-line declaration body "
+                         "must fire")
+        self.assertEqual(decl_body_call[0].line, 8)
+        decl_semi_call = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            ")\n"
+            "\n"
+            "func ListenAndServe() {}; "
+            "log.Fatal(http.ListenAndServe(\":8080\", nil))\n")
+        self.assertEqual(len(decl_semi_call), 1,
+                         "call after a same-line declaration must fire")
+        self.assertEqual(decl_semi_call[0].line, 8)
+
+        # Two Server literals on one line: each keeps its own var.
+        two_literals = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\ta := &http.Server{Addr: \":8080\"}; "
+            "b := &http.Server{Addr: \":8081\", "
+            "ReadHeaderTimeout: 5 * time.Second}\n"
+            "\tlog.Fatal(a.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(len(two_literals), 1,
+                         "bare first literal on a shared line must "
+                         "fire exactly once")
+        self.assertEqual(two_literals[0].line, 11,
+                         "shared-line literals must report at the "
+                         "bare Server's call, not the literal line")
+
+        # A timeout assigned on the same line, before the call.
+        same_line_assign = tmo_findings(
+            "package main\n"
+            "\n"
+            "import (\n"
+            "\t\"log\"\n"
+            "\t\"net/http\"\n"
+            "\t\"time\"\n"
+            ")\n"
+            "\n"
+            "func main() {\n"
+            "\tsrv := &http.Server{Addr: \":8080\"}; "
+            "srv.ReadHeaderTimeout = 5 * time.Second; "
+            "log.Fatal(srv.ListenAndServe())\n"
+            "}\n")
+        self.assertEqual(same_line_assign, [],
+                         "same-line timeout assignment before the "
+                         "start call must stay silent")
 
     def test_deser001_php_review_fixes(self):
         """DESER001 (PHP): review fixes on PR #56 — multiline calls,

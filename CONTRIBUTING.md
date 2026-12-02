@@ -61,6 +61,7 @@ Rule IDs are grouped by family:
 | `SSRF`  | server-side request forgery                     |
 | `SSTI`  | server-side template injection                  |
 | `TLS`   | TLS verification flaws                          |
+| `TMO`   | Go HTTP server started with no timeouts         |
 | `UPL`   | insecure file upload                            |
 | `XPATH` | XPath injection                               |
 | `XSS`   | cross-site scripting                            |
