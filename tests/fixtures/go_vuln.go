@@ -97,6 +97,21 @@ func oldTLSClient() {
 
 var emailRe = regexp.MustCompile(`^(a+)+$`) // REDOS001
 
+// --- Issue #299: REDOS002 ported to Go (regexp built from user input) ---
+func searchUsers(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q") // tainted
+	rx, _ := regexp.Compile(q) // REDOS002 (tainted)
+	_ = rx
+	rx2, _ := regexp.Compile(r.URL.Query().Get("q")) // REDOS002 (direct source)
+	_ = rx2
+	rx3, _ := regexp.Compile("^" + q + "$") // REDOS002 (concatenated)
+	_ = rx3
+	rx4, _ := regexp.Compile(fmt.Sprintf("^%s$", q)) // REDOS002 (formatted)
+	_ = rx4
+	rx5, _ := regexp.MustCompile(r.FormValue("pat")) // REDOS002 (MustCompile, tainted)
+	_ = rx5
+}
+
 func logToken(token string) {
 	log.Printf("user token: %s", token) // LOG001
 }

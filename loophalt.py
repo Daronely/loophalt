@@ -5073,7 +5073,7 @@ _REDOS_PY_FUNCS = r"\bre\.(compile|match|search|fullmatch|findall|sub)"
 
 
 def rule_REDOS002(ctx):
-    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python)."""
+    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python); regexp.Compile/MustCompile (Go)."""
     out = []
     if ctx.lang == "py":
         for i, line in enumerate(ctx.lines, 1):
@@ -5124,6 +5124,48 @@ def rule_REDOS002(ctx):
                 "re.escape() before passing it to re.compile() / re.search() "
                 "and friends.",
                 taint=_taint_note(taint_var, taint_src, f"re.{m.group(1)}()")))
+        return out
+    if ctx.lang == "go":
+        # regexp.Compile / regexp.MustCompile built from user input
+        # (issue #299): mirror the Python branch — a literal pattern is
+        # clean, and regexp.QuoteMeta() is the safe idiom (the Go
+        # analogue of re.escape()).
+        for i, line in enumerate(ctx.lines, 1):
+            m = re.search(r"\bregexp\.(Compile|MustCompile)\s*\(", line)
+            if not m:
+                continue
+            args = call_args(line, r"regexp\." + m.group(1))
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            f = first.strip()
+            if not f:
+                continue
+            if is_single_string_literal(f):
+                continue
+            if re.search(r"\bregexp\.QuoteMeta\s*\(", f):
+                continue  # QuoteMeta-wrapped: the safe idiom
+            taint_var, taint_src = ctx.flow(f)
+            dynamic = (
+                taint_var is not None or taint_src is not None
+                or re.search(r"\+\s*['\"`]|['\"`]\s*\+|fmt\.Sprintf\s*\(",
+                             f) is not None
+            )
+            if not dynamic:
+                continue
+            out.append(ctx.hit(
+                "REDOS002", "high", "RegExp built from user input", i,
+                "Building a regular expression out of request data hands the "
+                "attacker control of a program that runs against server-side "
+                "strings: a crafted pattern can cause catastrophic backtracking "
+                "(ReDoS) or match far more than intended.",
+                "Validate the input against an allowlist, or escape it with "
+                "regexp.QuoteMeta() before passing it to regexp.Compile() / "
+                "regexp.MustCompile().",
+                taint=_taint_note(taint_var, taint_src,
+                                 f"regexp.{m.group(1)}()")))
         return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\bnew\s+RegExp\s*\(", line)
@@ -7447,7 +7489,7 @@ RULES = [
     ("CSRF001", ("js", "py"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php"), rule_REDOS001),
-    ("REDOS002", ("js", "py"), rule_REDOS002),
+    ("REDOS002", ("js", "py", "go"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
