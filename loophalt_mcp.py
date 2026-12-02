@@ -30,7 +30,20 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCANNER = os.path.join(HERE, "loophalt.py")
 PROTOCOL = "2024-11-05"
-SERVER = {"name": "loophalt", "version": "1.3.0"}
+
+# Derive the advertised version and rule count from the scanner itself
+# so the next release cannot drift again (issue #377). Fall back to the
+# current values if the scanner cannot be imported; the selftest pins
+# both values against the scanner, so drift is caught in CI.
+try:
+    sys.path.insert(0, HERE)
+    import loophalt as _scanner
+    SERVER = {"name": "loophalt", "version": _scanner.VERSION}
+    _RULE_COUNT = len(_scanner.RULES)
+except Exception:  # pragma: no cover - scanner ships next to this file
+    SERVER = {"name": "loophalt", "version": "1.4.0"}
+    _RULE_COUNT = 102
+
 MAX_FINDINGS_IN_REPLY = 100
 
 TOOLS = [
@@ -38,8 +51,8 @@ TOOLS = [
         "name": "scan",
         "description": (
             "Scan code for security vulnerabilities with Loophalt "
-            "(90 rules, taint tracking). Returns the findings with "
-            "rule IDs, severities, locations and fixes."),
+            f"({_RULE_COUNT} rules, taint tracking). Returns the "
+            "findings with rule IDs, severities, locations and fixes."),
         "inputSchema": {
             "type": "object",
             "properties": {

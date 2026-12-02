@@ -6176,6 +6176,24 @@ class TestMcpServer(unittest.TestCase):
         names = [t["name"] for t in tools["result"]["tools"]]
         self.assertEqual(names, ["scan", "explain_rule", "list_rules"])
 
+    def test_initialize_reports_scanner_version_and_rule_count(self):
+        """Issue #377: initialize must report the scanner's VERSION
+        and the scan tool must advertise the scanner's rule count."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        init, tools = self._session([
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+             "params": {}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        ])
+        self.assertEqual(init["result"]["serverInfo"]["version"],
+                         loophalt.VERSION)
+        scan = next(t for t in tools["result"]["tools"]
+                    if t["name"] == "scan")
+        self.assertIn(f"{len(loophalt.RULES)} rules",
+                      scan["description"])
+
     def test_scan_tool_reports_findings(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = os.path.join(tmp, "app.py")
