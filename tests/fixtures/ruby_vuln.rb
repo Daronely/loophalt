@@ -181,3 +181,12 @@ ldap.search(filter: filter_str) # LDAP001 (tainted var)
 ldap.search(filter: params[:filter]) # LDAP001 (direct source)
 ldap.search(base: 'dc=example,dc=com', filter: '(uid=alice)') # safe: static filter
 ldap.search(filter: Net::LDAP::Filter.eq('cn', params[:name])) # safe: library escaping
+
+# Regexes whose repeated group itself repeats backtrack catastrophically
+# on near-miss input (ReDoS).
+evil_re = /(a+)+$/ # REDOS001 (regex literal)
+evil_re2 = %r{(\w*)*} # REDOS001 (%r literal)
+evil_re3 = Regexp.new("(a*)*") # REDOS001 (Regexp.new)
+input.match?(/(\d+)+/) # REDOS001 (match? call)
+simple_re = /(a|b)+$/ # safe: group repeats but holds no quantifier
+bounded_re = /\A\d{1,3}\z/ # safe: bounded pattern, no repeated group
