@@ -7,6 +7,8 @@ import (
 	"crypto/des"
 	"crypto/md5"
 	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/tls"
 	"database/sql"
 	_ "expvar"
@@ -53,6 +55,10 @@ func weakCrypto() {
 	_ = hash
 	sum := sha1.Sum([]byte(password)) // CRY002
 	_ = sum
+	sum256 := sha256.Sum256([]byte(password)) // CRY006 password hash
+	_ = sum256
+	sum512 := sha512.Sum512([]byte(password)) // CRY006 password hash
+	_ = sum512
 }
 
 func encryptZeroIV(key, plaintext []byte) []byte {
