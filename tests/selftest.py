@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -5386,7 +5387,12 @@ class TestScanTargetValidation(unittest.TestCase):
             app = os.path.join(base, "app.py")
             with open(app, "w") as fh:
                 fh.write("x = 1\n")
-            proc, report = run_scan_full(app, "--history")
+            # TMPDIR may be inside a checkout. Keep Git from discovering
+            # a repository above this fixture, including through symlinks.
+            with mock.patch.dict(os.environ, {
+                    "GIT_CEILING_DIRECTORIES": os.path.dirname(
+                        os.path.realpath(base))}):
+                proc, report = run_scan_full(app, "--history")
             self.assertEqual(proc.returncode, 2)
             self.assertIsNone(report)
             self.assertIn("--history:", proc.stderr)
