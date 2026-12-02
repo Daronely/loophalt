@@ -64,7 +64,7 @@ VERSION = "1.4.0"
 # v6: JWT002 now checks Ruby files, so previous caches need rescanning.
 # v7: EXC001 now checks PHP files, so previous caches need rescanning.
 # v9: ERR001 now checks Ruby files, so previous caches need rescanning.
-CACHE_VERSION = 9
+CACHE_VERSION = 10
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -272,6 +272,7 @@ LANG_BY_EXT = {
     ".php": "php", ".phtml": "php",
     ".rb": "rb", ".erb": "rb",  # ERB templates scanned as plain Ruby text
     ".rake": "rb", ".gemspec": "rb",    # plain Ruby under another name
+    ".cs": "cs",                          # C# (issue #42)
     ".tf": "tf",                          # Terraform (IaC wave, 2026-12-01)
     ".yaml": "yaml", ".yml": "yaml",    # Kubernetes manifests live here
 }
@@ -447,6 +448,18 @@ TAINT_SOURCES = {
         r"\$stdin\.gets\b",
         r"(?<![\w.])gets\b",
     ],
+    # C# (ASP.NET / .NET): request query/form/headers, the HttpContext
+    # request, console input and Main's args. The receiver is usually
+    # `Request`, sometimes `HttpContext.Request`; `Request.QueryString`
+    # is the raw query string. `args` only counts when indexed
+    # (`args[0]`): a bare parameter named args is not user input.
+    "cs": [
+        r"(?<![\w.])Request\.(Query|Form|Headers|Params|Cookies|QueryString|Body)\b",
+        r"HttpContext\.Request\b",
+        r"Console\.ReadLine\s*\(",
+        r"Environment\.GetCommandLineArgs\s*\(",
+        r"(?<![\w.])args\s*\[",
+    ],
 }
 
 # (variable-name pattern, assignment regex) per language. Group 1 = var name.
@@ -473,6 +486,12 @@ ASSIGN_PATTERNS = {
         # conditional assignment counts as a source assignment too.
         r"([@$]{1,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
         r"([A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
+    ],
+    # C#: `string id = Request.Query["id"];` / `var x = ...` — the type
+    # prefix is skipped by the search, which lands on `id = ...`.
+    # Same shape as Java (issue #22) and Python.
+    "cs": [
+        r"([A-Za-z_]\w*)\s*=\s*(.+)",
     ],
 }
 
@@ -1090,7 +1109,7 @@ def _strip_line_comment(line, markers):
 
 
 def _code_line(line, lang):
-    """Line with comments stripped (Go //, Ruby # outside strings).
+    """Line with comments stripped (Go/C# //, Ruby # outside strings).
 
     A comment naming a source (e.g. `# params are validated`) must not
     taint an assignment, and a sink named only in a comment must not
@@ -1098,6 +1117,10 @@ def _code_line(line, lang):
     inside a string is code, not a comment.
     """
     if lang == "go":
+        return _strip_line_comment(line, ("//",))
+    if lang == "cs":
+        # C# uses // line comments like Go; a sink or source named only
+        # in a comment must stay silent (issue #42).
         return _strip_line_comment(line, ("//",))
     if lang == "rb":
         return _rb_code_line(line)
@@ -1132,9 +1155,9 @@ def _in_string(line, pos, lang=None):
                 continue
             if ch == in_str:
                 in_str = None
-        elif lang in ("js", "go", "php") and line.startswith("//", i):
+        elif lang in ("js", "go", "php", "cs") and line.startswith("//", i):
             return True  # rest of the line is a comment
-        elif lang in ("js", "go", "php") and line.startswith("/*", i):
+        elif lang in ("js", "go", "php", "cs") and line.startswith("/*", i):
             in_block_comment = True
             i += 2
             continue
@@ -1722,6 +1745,15 @@ def _formatted_sites(lines, lang):
         ],
         # Ruby: double-quoted / backtick string with #{...} interpolation.
         "rb": [r"([A-Za-z_]\w*)\s*=\s*(?:\"[^\"]*#\{|`[^`]*#\{)"],
+        # C#: $"..." interpolation, string.Format(...), and "..." + var
+        # concatenation. `var`/`string` prefixes are skipped by the
+        # search, which lands on the variable name.
+        "cs": [
+            rf"([A-Za-z_]\w*)\s*{eq}\s*\$\"[^\"]*\{{",
+            rf"([A-Za-z_]\w*)\s*{eq}\s*(?:string|String)\.Format\s*\(",
+            rf"([A-Za-z_]\w*)\s*{eq}\s*(?:{dq})\s*\+\s*(?![\s\"])",
+            rf"([A-Za-z_]\w*)\s*{eq}\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*\"",
+        ],
     }
     sites = []
     lang_pats = pats.get(lang)
@@ -2051,6 +2083,9 @@ def rule_SEC001(ctx):
         "php": [r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token|"  # loophalt: skip=SEC005
                 r"access[_-]?token|secret[_-]?key|client[_-]?secret)\s*=>?\s*"
                 r"['\"]([^'\"\s]{12,})['\"]"],
+        "cs": [r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token|"  # loophalt: skip=SEC005
+               r"access[_-]?token|secret[_-]?key|client[_-]?secret)\s*[:=]\s*"
+               r"\"([^\"]{12,})\""],
     }
 
     def exclude(line):
@@ -2076,6 +2111,7 @@ def rule_SEC002(ctx):
         "py": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*=\s*['\"]([^'\"\s]{4,})['\"]"],
         "go": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*[:=]\s*\"([^\"]{4,})\""],
         "php": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*=>?\s*['\"]([^'\"\s]{4,})['\"]"],
+        "cs": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*[:=]\s*\"([^\"]{4,})\""],
     }
 
     def exclude(line):
@@ -2096,7 +2132,7 @@ def rule_SEC002(ctx):
 def rule_SEC003(ctx):
     """Private key material committed to source."""
     pats = {lang: [r"-----BEGIN (?:RSA )?PRIVATE KEY-----"]
-            for lang in ("js", "py", "go", "php")}
+            for lang in ("js", "py", "go", "php", "cs")}
     return regex_rule(
         ctx, "SEC003", "critical", "Private key in source code", pats,
         "A committed private key is a fully compromised identity. Cloning "
@@ -2109,7 +2145,7 @@ def rule_SEC003(ctx):
 def rule_SEC004(ctx):
     """AWS access key ID."""
     pats = {lang: [r"\bAKIA[0-9A-Z]{16}\b"]
-            for lang in ("js", "py", "go", "php")}
+            for lang in ("js", "py", "go", "php", "cs")}
     return regex_rule(
         ctx, "SEC004", "high", "Hardcoded AWS access key ID", pats,
         "AWS keys in code get harvested by scanners within minutes of a "
@@ -2127,6 +2163,7 @@ def rule_SEC005(ctx):
         "py": re.compile(r"['\"]([^'\"\s]{20,})['\"]"),
         "go": re.compile(r"\"([^\"]{20,})\""),
         "php": re.compile(r"['\"]([^'\"\s]{20,})['\"]"),
+        "cs": re.compile(r"\"([^\"]{20,})\""),
     }
     # don't double-report lines already caught by SEC001/SEC002
     findings = []
@@ -2504,6 +2541,65 @@ def _sqli_rb(ctx):
                     "SQLI005", "high", "Tainted input into SQL query (Ruby)", i,
                     SQLI_WHY, SQLI_FIX,
                     taint=_taint_note(taint_var, taint_src, "where")))
+    return out
+
+
+def _cs_interp_present(text):
+    """True when text holds a live C# `$"..."` interpolation."""
+    return re.search(r'\$@?"[^"]*\{(?!\{)', text) is not None
+
+
+def _sqli_cs(ctx):
+    """C# SqlCommand / SqlDataAdapter / CommandText built from user input."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "cs")
+        for name in ("SqlCommand", "SqlDataAdapter"):
+            args = call_args(code, r"new\s+" + name)
+            if args is None:
+                continue
+            first = _first_arg(args).strip()
+            taint_var, taint_src = ctx.flow(args, i)
+            dynamic = (_cs_interp_present(first)
+                       or re.search(r'"\s*\+\s*|\+\s*"', first) is not None
+                       or "String.Format(" in first
+                       or "string.Format(" in first
+                       or first in ctx.formatted_at(i))
+            if dynamic:
+                out.append(ctx.hit(
+                    "SQLI006", "high",
+                    "SQL injection via string building (C#)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, name)))
+            elif taint_var and "@" not in first:
+                # A bare tainted variable as the query text is not a
+                # parameter: only a literal with @placeholders is safe.
+                out.append(ctx.hit(
+                    "SQLI006", "high", "Tainted input into SQL query (C#)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, name)))
+        # cmd.CommandText = <query> — the query can be set after the
+        # parameterless constructor, so the assignment is a sink too.
+        m = re.search(r"\.CommandText\s*=\s*(.+?);?\s*$", code)
+        if m:
+            first = m.group(1).strip()
+            taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (_cs_interp_present(first)
+                       or re.search(r'"\s*\+\s*|\+\s*"', first) is not None
+                       or "String.Format(" in first
+                       or "string.Format(" in first
+                       or first in ctx.formatted_at(i))
+            if dynamic:
+                out.append(ctx.hit(
+                    "SQLI006", "high",
+                    "SQL injection via string building (C#)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, "CommandText")))
+            elif taint_var and "@" not in first:
+                out.append(ctx.hit(
+                    "SQLI006", "high", "Tainted input into SQL query (C#)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, "CommandText")))
     return out
 
 
@@ -2932,6 +3028,74 @@ def rule_CMD005(ctx):
     return out
 
 
+def rule_CMD006(ctx):
+    """C# Process.Start / ProcessStartInfo with user-controlled input."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "cs")
+        for pat, sink in ((r"Process\.Start", "Process.Start"),
+                          (r"new\s+ProcessStartInfo", "ProcessStartInfo")):
+            args = call_args(code, pat)
+            if args is None:
+                continue
+            taint_var, taint_src = ctx.flow(args, i)
+            dynamic = (_cs_interp_present(args)
+                       or re.search(r'"\s*\+\s*|\+\s*"', args) is not None
+                       or _first_arg(args).strip() in ctx.formatted_at(i))
+            # cmd.exe / powershell with a /c / -Command flag routes the
+            # rest through a shell: only a dynamic argument makes it
+            # injection, like Go's sh -c (CMD003).
+            shell = (re.search(r'(?i)"(cmd(\.exe)?|powershell(\.exe)?)"',
+                               args) is not None
+                     and re.search(r'"(-c|/c|-Command)\b', args) is not None)
+            if shell and (taint_var or taint_src or dynamic
+                         or re.search(r"[A-Za-z_]\w*\s*\)?\s*$", args)):
+                out.append(ctx.hit(
+                    "CMD006", "critical",
+                    f"Shell invocation via {sink} (C#)", i,
+                    CMD_WHY,
+                    "Call the binary directly with an argument array and "
+                    "never route user input through cmd.exe /c or "
+                    "powershell -Command.",
+                    taint=_taint_note(taint_var, taint_src, sink)))
+            elif taint_var or taint_src:
+                out.append(ctx.hit(
+                    "CMD006", "high",
+                    f"Tainted arg to {sink} (C#)", i,
+                    "User input reaches a process argument. Lower risk than "
+                    "a shell, but argument injection is still possible.",
+                    "Validate/allowlist the argument; avoid cmd.exe /c and "
+                    "powershell -Command entirely.",
+                    taint=_taint_note(taint_var, taint_src, sink)))
+            elif dynamic:
+                out.append(ctx.hit(
+                    "CMD006", "high",
+                    f"Dynamic command via {sink} (C#)", i,
+                    CMD_WHY,
+                    "Call the binary directly with an argument array and "
+                    "never build the command from dynamic strings.",
+                    taint=_taint_note(taint_var, taint_src, sink)))
+        # psi.Arguments = <value> — the arguments can be set after the
+        # ProcessStartInfo constructor, so the assignment is a sink too.
+        m = re.search(r"\.Arguments\s*=\s*(.+?);?\s*$", code)
+        if m:
+            rhs = m.group(1).strip()
+            taint_var, taint_src = ctx.flow(rhs, i)
+            dynamic = (_cs_interp_present(rhs)
+                       or re.search(r'"\s*\+\s*|\+\s*"', rhs) is not None
+                       or rhs in ctx.formatted_at(i))
+            if taint_var or taint_src or dynamic:
+                out.append(ctx.hit(
+                    "CMD006", "high",
+                    "Tainted/dynamic Arguments on ProcessStartInfo (C#)", i,
+                    "User input reaches a process argument. Lower risk than "
+                    "a shell, but argument injection is still possible.",
+                    "Validate/allowlist the argument; avoid cmd.exe /c and "
+                    "powershell -Command entirely.",
+                    taint=_taint_note(taint_var, taint_src, "Arguments")))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # PATH — path traversal / local file inclusion
 # ---------------------------------------------------------------------------
@@ -3251,6 +3415,8 @@ def rule_CRY001(ctx):
                r"password.{0,60}(md5\.New|md5\.Sum)"],
         "php": [r"(?i)(md5\s*\().{0,60}password|"
                r"password.{0,60}\bmd5\s*\("],
+        "cs": [r"(?i)(MD5\.Create).{0,60}password|"
+               r"password.{0,60}(MD5\.Create)"],
     }
     findings = regex_rule(
         ctx, "CRY001", "high", "MD5 used for password hashing", pats,
@@ -3277,6 +3443,8 @@ def rule_CRY002(ctx):
                r"password.{0,60}(sha1\.New|sha1\.Sum)"],
         "php": [r"(?i)(sha1\s*\().{0,60}password|"
                r"password.{0,60}\bsha1\s*\("],
+        "cs": [r"(?i)(SHA1\.Create).{0,60}password|"
+               r"password.{0,60}(SHA1\.Create)"],
     }
     findings = regex_rule(
         ctx, "CRY002", "high", "SHA-1 used for password hashing", pats,
@@ -3303,6 +3471,8 @@ def rule_CRY006(ctx):
                r"password.{0,60}(sha256\.New|sha256\.Sum256|sha512\.New|sha512\.Sum512)"],
         "php": [r"(?i)(hash\s*\(\s*['\"](sha256|sha512)['\"]).{0,60}password|"
                 r"password.{0,60}(hash\s*\(\s*['\"](sha256|sha512)['\"])"],
+        "cs": [r"(?i)(SHA256\.Create|SHA512\.Create).{0,60}password|"
+               r"password.{0,60}(SHA256\.Create|SHA512\.Create)"],
     }
     findings = regex_rule(
         ctx, "CRY006", "high", "SHA-256/SHA-512 used for password hashing", pats,
@@ -3329,6 +3499,9 @@ def rule_CRY003(ctx):
         "go": [r"\bdes\.NewCipher\b", r"\bdes\.NewTripleDESCipher\b",
                r"\brc4\.NewCipher\b"],
         "php": [r"(?i)['\"]des(-ede3?)?['\"]", r"MCRYPT_DES\b"],  # loophalt: skip=CRY003
+        "cs": [r"\bDES\.Create\s*\(", r"\bTripleDES\.Create\s*\(",
+               r"\bDESCryptoServiceProvider\b",
+               r"\bTripleDESCryptoServiceProvider\b"],
     }
     return regex_rule(
         ctx, "CRY003", "medium", "Weak cipher (DES/3DES/RC4)", pats,
@@ -6353,6 +6526,38 @@ def rule_TLS004(ctx):
         "Remove InsecureSkipVerify and configure proper root CAs instead.")
 
 
+def rule_TLS005(ctx):
+    """C# TLS certificate validation disabled."""
+    # Comment-stripped lines, so a callback named only in a comment
+    # stays silent (issue #42).
+    pats = [
+        # handler.ServerCertificateCustomValidationCallback = (...) => true;
+        # ServicePointManager.ServerCertificateValidationCallback += (...) => true;
+        r"ServerCertificateCustomValidationCallback[^;\n]{0,200}=>\s*true\b",
+        r"ServerCertificateValidationCallback[^;\n]{0,200}=>\s*true\b",
+        # ... = delegate { return true; } — the pre-lambda spelling.
+        r"ServerCertificateCustomValidationCallback\s*=\s*delegate\s*\{[^}]{0,200}return\s+true\b",
+        # HttpClientHandler.DangerousAcceptAnyServerCertificateValidator
+        # accepts any certificate by construction.
+        r"DangerousAcceptAnyServerCertificateValidator\b",
+    ]
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "cs")
+        for pat in pats:
+            if re.search(pat, code):
+                out.append(ctx.hit(
+                    "TLS005", "high",
+                    "C# TLS certificate validation disabled", i,
+                    "Disabling certificate validation opens every HTTPS "
+                    "call to man-in-the-middle interception and credential "
+                    "theft.",
+                    "Keep verification enabled; pin or properly provision "
+                    "CA certs instead of disabling the check."))
+                break  # one finding per line per rule
+    return out
+
+
 # ---------------------------------------------------------------------------
 # CORS002 — reflected Origin / credentials combined with wildcard
 # ---------------------------------------------------------------------------
@@ -7032,6 +7237,46 @@ def rule_DESER003(ctx):
     return out
 
 
+def rule_DESER004(ctx):
+    """C# BinaryFormatter.Deserialize on dynamic data."""
+    out = []
+    # Like DESER001's Java branch: the formatter type must be in the
+    # file, then every .Deserialize() call on it is a sink — the
+    # receiver variable itself carries no type information here.
+    if not any("BinaryFormatter" in l for l in ctx.lines):
+        return out
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "cs")
+        args = call_args(code, r"\.Deserialize")
+        if args is None:
+            continue
+        first = _first_arg(args).strip()
+        if _is_constant_payload(first):
+            continue  # constant stream: inert
+        taint_var, taint_src = ctx.flow(first, i)
+        if taint_var or taint_src:
+            out.append(ctx.hit(
+                "DESER004", "high",
+                "BinaryFormatter.Deserialize on user-controlled input", i,
+                "BinaryFormatter deserialization of attacker-controlled "
+                "bytes is arbitrary code execution — a crafted payload "
+                "runs code during deserialization, before validation "
+                "can happen.",
+                "Never deserialize untrusted data with BinaryFormatter. "
+                "Use System.Text.Json or another safe format instead.",
+                taint=_taint_note(taint_var, taint_src, "Deserialize")))
+        else:
+            out.append(ctx.hit(
+                "DESER004", "medium",
+                "BinaryFormatter.Deserialize on dynamic data", i,
+                "BinaryFormatter deserialization of data of unknown "
+                "origin is arbitrary code execution if the data is ever "
+                "attacker-controlled.",
+                "Never deserialize untrusted data with BinaryFormatter. "
+                "Use System.Text.Json or another safe format instead."))
+    return out
+
+
 def _rb_var_permitted(ctx, var, lineno, _depth=0):
     """True if `var` held a .permit(...) result at the sink line.
 
@@ -7229,7 +7474,7 @@ _PROVIDER_TOKEN_RES = [
 def rule_SEC006(ctx):
     """Provider token / credential in a known leaked format."""
     pat = r"(?:%s)" % "|".join(_PROVIDER_TOKEN_RES)
-    pats = {lang: [pat] for lang in ("js", "py", "go", "php", "rb")}
+    pats = {lang: [pat] for lang in ("js", "py", "go", "php", "rb", "cs")}
 
     def exclude(line):
         # Documentation placeholders are the top false-positive source
@@ -7838,6 +8083,34 @@ def rule_XSS007(ctx):
         "sanitize() and an allowlist instead of marking it safe.")
 
 
+def rule_XSS008(ctx):
+    """C# Response.Write / WriteAsync of unencoded user input."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "cs")
+        args = call_args(code, r"Response\.Write(?:Async)?")
+        if args is None or is_string_literal(args.strip()):
+            continue
+        if re.search(r"\b(HtmlEncode|HtmlEncoder)\b", args):
+            continue  # encoded: safe (XSS004's htmlspecialchars precedent)
+        taint_var, taint_src = ctx.flow(args, i)
+        dynamic = (_cs_interp_present(args)
+                   or re.search(r'"\s*\+\s*|\+\s*"', args) is not None
+                   or _first_arg(args).strip() in ctx.formatted_at(i))
+        if taint_var or taint_src or dynamic:
+            out.append(ctx.hit(
+                "XSS008", "high", "Unencoded user input via Response.Write (C#)",
+                i,
+                "Response.Write sends the value to the browser without "
+                "HTML-encoding it — user input renders as live markup "
+                "(reflected XSS: session theft, defacement, malware).",
+                "HTML-encode the value (HttpUtility.HtmlEncode / "
+                "HtmlEncoder.Default.Encode) or render it through a "
+                "Razor view, which encodes by default.",
+                taint=_taint_note(taint_var, taint_src, "Response.Write")))
+    return out
+
+
 def rule_LS001(ctx):
     """Tokens/secrets stored in localStorage/sessionStorage."""
     pats = {"js": [
@@ -7920,22 +8193,23 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 102 rules
+# Rule registry — 107 rules
 
 # ---------------------------------------------------------------------------
 
 RULES = [
     # id,       languages,        check function
-    ("SEC001", ("js", "py", "go", "php"), rule_SEC001),
-    ("SEC002", ("js", "py", "go", "php"), rule_SEC002),
-    ("SEC003", ("js", "py", "go", "php"), rule_SEC003),
-    ("SEC004", ("js", "py", "go", "php"), rule_SEC004),
-    ("SEC005", ("js", "py", "go", "php"), rule_SEC005),
+    ("SEC001", ("js", "py", "go", "php", "cs"), rule_SEC001),
+    ("SEC002", ("js", "py", "go", "php", "cs"), rule_SEC002),
+    ("SEC003", ("js", "py", "go", "php", "cs"), rule_SEC003),
+    ("SEC004", ("js", "py", "go", "php", "cs"), rule_SEC004),
+    ("SEC005", ("js", "py", "go", "php", "cs"), rule_SEC005),
     ("SQLI001", ("js",), _sqli_js),
     ("SQLI002", ("py",), _sqli_py),
     ("SQLI003", ("go",), _sqli_go),
     ("SQLI004", ("php",), _sqli_php),
     ("SQLI005", ("rb",), _sqli_rb),
+    ("SQLI006", ("cs",), _sqli_cs),
     ("XSS001", ("js",), rule_XSS001),
     ("XSS002", ("js",), rule_XSS002),
     ("XSS003", ("js",), rule_XSS003),
@@ -7945,16 +8219,17 @@ RULES = [
     ("CMD003", ("go",), rule_CMD003),
     ("CMD004", ("php",), rule_CMD004),
     ("CMD005", ("rb",), rule_CMD005),
+    ("CMD006", ("cs",), rule_CMD006),
     ("PATH001", ("js", "py", "go", "php", "rb"), rule_PATH001),
     ("PATH002", ("js", "py", "go", "php"), rule_PATH002),
     ("PATH003", ("py",), rule_PATH003),
     ("RAND001", ("js",), rule_RAND001),
     ("RAND002", ("py",), rule_RAND002),
     ("RAND003", ("go",), rule_RAND003),
-    ("CRY001", ("js", "py", "go", "php", "rb"), rule_CRY001),
-    ("CRY002", ("js", "py", "go", "php", "rb"), rule_CRY002),
-    ("CRY006", ("js", "py", "go", "php", "rb"), rule_CRY006),
-    ("CRY003", ("js", "py", "go", "php"), rule_CRY003),
+    ("CRY001", ("js", "py", "go", "php", "rb", "cs"), rule_CRY001),
+    ("CRY002", ("js", "py", "go", "php", "rb", "cs"), rule_CRY002),
+    ("CRY006", ("js", "py", "go", "php", "rb", "cs"), rule_CRY006),
+    ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
     ("EVAL002", ("js",), rule_EVAL002),
@@ -7990,6 +8265,7 @@ RULES = [
     ("RAND005", ("rb",), rule_RAND005),
     ("TLS003", ("js", "py", "php"), rule_TLS003),
     ("TLS004", ("go",), rule_TLS004),
+    ("TLS005", ("cs",), rule_TLS005),
     ("CORS002", ("js", "py", "go", "php"), rule_CORS002),
     ("CRLF001", ("js", "py", "php", "rb"), rule_CRLF001),
     ("CMP001", ("js", "py", "go", "php"), rule_CMP001),
@@ -7999,9 +8275,10 @@ RULES = [
     ("DESER002", ("js", "py"), rule_DESER002),
     ("XSS006", ("py",), rule_XSS006),
     ("DESER003", ("rb",), rule_DESER003),
+    ("DESER004", ("cs",), rule_DESER004),
     ("MASS001", ("rb",), rule_MASS001),
     ("DISP001", ("rb",), rule_DISP001),
-    ("SEC006", ("js", "py", "go", "php", "rb"), rule_SEC006),
+    ("SEC006", ("js", "py", "go", "php", "rb", "cs"), rule_SEC006),
     ("PERM001", ("js", "py", "go", "php", "rb"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
@@ -8015,6 +8292,7 @@ RULES = [
     ("DOCK004", ("docker",), rule_DOCK004),
     ("DOCK005", ("docker",), rule_DOCK005),
     ("XSS007", ("rb",), rule_XSS007),
+    ("XSS008", ("cs",), rule_XSS008),
     ("LS001", ("js",), rule_LS001),
     ("MSG001", ("js",), rule_MSG001),
     ("PPROF001", ("go",), rule_PPROF001),
@@ -8073,13 +8351,14 @@ RULE_CWE = {
     "KUB003": "CWE-200", "KUB004": "CWE-829",
     # SQL injection (CWE-89).
     "SQLI001": "CWE-89", "SQLI002": "CWE-89", "SQLI003": "CWE-89",
-    "SQLI004": "CWE-89", "SQLI005": "CWE-89",
+    "SQLI004": "CWE-89", "SQLI005": "CWE-89", "SQLI006": "CWE-89",
     # Cross-site scripting (CWE-79).
     "XSS001": "CWE-79", "XSS002": "CWE-79", "XSS003": "CWE-79",
     "XSS004": "CWE-79", "XSS005": "CWE-79", "XSS006": "CWE-79",
+    "XSS008": "CWE-79",
     # OS command injection (CWE-78).
     "CMD001": "CWE-78", "CMD002": "CWE-78", "CMD003": "CWE-78",
-    "CMD004": "CWE-78", "CMD005": "CWE-78",
+    "CMD004": "CWE-78", "CMD005": "CWE-78", "CMD006": "CWE-78",
     # Path traversal / Zip Slip (CWE-22).
     "PATH001": "CWE-22", "PATH002": "CWE-22", "ZIP001": "CWE-22",
     # Predictable temporary file (CWE-377; merged into main after the
@@ -8102,11 +8381,12 @@ RULE_CWE = {
     "JWT001": "CWE-347", "JWT002": "CWE-347",
     # TLS: certificate validation (CWE-295), weak protocol (CWE-327).
     "TLS001": "CWE-295", "TLS002": "CWE-327", "TLS003": "CWE-295",
-    "TLS004": "CWE-295",
+    "TLS004": "CWE-295", "TLS005": "CWE-295",
     "DBG001": "CWE-489",
     "ERR001": "CWE-209",
     "PROTO001": "CWE-1321",
     "DESER001": "CWE-502", "DESER002": "CWE-502", "DESER003": "CWE-502",
+    "DESER004": "CWE-502",
     # Mass assignment (CWE-915).
     "MASS001": "CWE-915",
     # Unsafe reflection: externally-controlled input selecting
@@ -8473,7 +8753,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 102 rules, fired or not) stays fast. Returns {} when the file
+    all 107 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
