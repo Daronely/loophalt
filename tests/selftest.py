@@ -3134,6 +3134,10 @@ class TestFixtures(unittest.TestCase):
             "why": "Runs code.", "fix": "Use acme.run()."}
         cases = [
             (["NOPE999"], {"SEC001", "ACME001"}, ["NOPE999"]),
+            (["NOPE\n999"], {"SEC001", "ACME001"}, [r"NOPE\n999"]),
+            (["NOPE\r999"], {"SEC001", "ACME001"}, [r"NOPE\r999"]),
+            (["NOPE\x1b[2J999"], {"SEC001", "ACME001"}, [r"NOPE\x1b[2J999"]),
+            (["NOPE\u2028999"], {"SEC001", "ACME001"}, [r"NOPE\u2028999"]),
             (["sec001"], {"ACME001"}, []),
             (["acme001"], {"SEC001"}, []),
             (["NOPE999", "SEC001", "ACME001"], set(), ["NOPE999"]),

@@ -8674,8 +8674,9 @@ def load_config(explicit_path, root):
             if rule in known:
                 cfg["disable"].add(rule)
             else:
+                escaped = rule.encode("unicode_escape").decode("ascii")
                 print(f"loophalt: warning: config {path}: ignoring "
-                      f"unknown rule {rule} in disable", file=sys.stderr)
+                      f"unknown rule {escaped} in disable", file=sys.stderr)
     if "severity" in data and not isinstance(data["severity"], dict):
         print(f"loophalt: warning: config {path}: ignoring invalid "
               f"severity {data['severity']!r} (expected an object)",
