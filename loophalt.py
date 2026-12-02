@@ -6764,7 +6764,7 @@ def rule_DESER002(ctx):
 
 
 def rule_DESER003(ctx):
-    """Ruby Marshal.load / YAML.load on dynamic data."""
+    """Ruby Marshal.load / YAML.load / Oj.load on dynamic data."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
         # Marshal.load / Marshal.restore: taint-aware, like the DESER001
@@ -6814,6 +6814,43 @@ def rule_DESER003(ctx):
                 "Use YAML.safe_load(), or pass permitted_classes "
                 "explicitly.",
                 taint=_taint_note(taint_var, taint_src, "YAML.load")))
+        # Oj.load / Oj.object_load in :auto / :object mode reconstructs
+        # arbitrary Ruby objects from JSON ^# class tags — the same hole
+        # as Marshal.load. :strict / :compat modes never instantiate
+        # objects, and Oj.strict_load is always safe, so those stay
+        # silent; a literal JSON string is inert.
+        for m, args in _rb_call_args(
+                ctx, i, r"\bOj\.(load|object_load|strict_load)"):
+            name = "Oj." + m.group(1)
+            if m.group(1) == "strict_load":
+                continue
+            if re.search(r"\bmode\s*:\s*:(strict|compat)\b", args):
+                continue  # JSON-compatible modes never revive objects
+            first = _first_arg(args)
+            if not _rb_interp_present(first) \
+                    and _is_constant_payload(first):
+                continue  # Oj.load on a constant string: inert
+            taint_var, taint_src = ctx.flow(first, i)
+            if taint_var or taint_src:
+                out.append(ctx.hit(
+                    "DESER003", "high",
+                    f"{name} on user-controlled input", i,
+                    f"{name} in :auto / :object mode reconstructs "
+                    "arbitrary Ruby objects from JSON ^# class tags — "
+                    "crafted JSON becomes object instantiation.",
+                    "Parse untrusted JSON with Oj.strict_load, or "
+                    "Oj.load with mode: :strict / :compat.",
+                    taint=_taint_note(taint_var, taint_src, name)))
+            else:
+                out.append(ctx.hit(
+                    "DESER003", "medium",
+                    f"{name} on dynamic data", i,
+                    f"{name} in :auto / :object mode reconstructs "
+                    "arbitrary Ruby objects from JSON ^# class tags — "
+                    "code execution if the data is ever attacker-"
+                    "controlled.",
+                    "Parse untrusted JSON with Oj.strict_load, or "
+                    "Oj.load with mode: :strict / :compat."))
     return out
 
 
