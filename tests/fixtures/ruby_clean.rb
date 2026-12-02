@@ -26,6 +26,10 @@ eval("1 + 1")
 
 data = JSON.parse(params[:payload])
 doc = YAML.safe_load(params[:yaml])
+oj_literal = Oj.load('{"a":1}') # safe: constant JSON string
+oj_strict = Oj.load(data, mode: :strict) # safe: strict mode never revives objects
+oj_compat = Oj.load(data, mode: :compat) # safe: compat mode never revives objects
+oj_strict_load = Oj.strict_load(data) # safe: strict_load never revives objects
 
 safe_token = SecureRandom.hex(32)
 Digest::SHA256.hexdigest(password) # safe: SHA-256 is not in CRY001's list
