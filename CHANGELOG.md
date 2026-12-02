@@ -6,6 +6,21 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **C# support (fixes #42)** — `.cs` files are now detected and scanned:
+  five new C# rules (SQLI006 `SqlCommand` / `CommandText` built from
+  `$"…{…}"` interpolation, `+` concat or `string.Format`; CMD006
+  `Process.Start` / `ProcessStartInfo` with user-controlled input,
+  especially `cmd.exe /c` / `powershell`; XSS008 `Response.Write` of
+  unencoded input; DESER004 `BinaryFormatter.Deserialize`; TLS005
+  `ServerCertificateCustomValidationCallback => true` /
+  `DangerousAcceptAnyServerCertificateValidator`), plus taint sources
+  (`Request.Query` / `Form` / `Headers` / `Body`, `HttpContext.Request`,
+  `Console.ReadLine()`, `args[0]`). The secrets/crypto rules are wired
+  for C# too (SEC001–SEC006, CRY001/CRY002/CRY003/CRY006). Parameterized
+  queries, literal commands, `HtmlEncode`d output and validating TLS
+  callbacks stay clean. C# fixtures added and covered by selftest;
+  107 rules total, `CACHE_VERSION` 10.
+
 - **DESER003 extended to Oj.load (fixes #310)** — `Oj.load` /
   `Oj.object_load` in `:auto` / `:object` mode on dynamic or
   tainted input now fire DESER003 (high on user-controlled input,
