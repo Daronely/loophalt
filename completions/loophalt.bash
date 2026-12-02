@@ -16,6 +16,7 @@ _loophalt() {
         --json --sarif --format --annotations --fix-dry --severity --fail-on --exclude --max-size --no-color
         --config --baseline --write-baseline --html --junit --gitlab --cache
         --jobs --rules --explain --diff --history
+        --stdin-lang --stdin-filename
     )
     cur="${COMP_WORDS[COMP_CWORD]}"
     prev="${COMP_WORDS[COMP_CWORD-1]}"
@@ -34,7 +35,10 @@ _loophalt() {
             --format)
                 COMPREPLY=( $(compgen -W "text annotations" -- "$val") )
                 ;;
-            --json|--sarif|--config|--baseline|--write-baseline|--html|--junit|--gitlab|--cache)
+            --stdin-lang)
+                COMPREPLY=( $(compgen -W "cs docker go js php py rb tf yaml" -- "$val") )
+                ;;
+            --json|--sarif|--config|--baseline|--write-baseline|--html|--junit|--gitlab|--cache|--stdin-filename)
                 COMPREPLY=( $(compgen -f -- "$val") )
                 ;;
         esac
@@ -73,7 +77,11 @@ _loophalt() {
                     COMPREPLY=( $(compgen -W "text annotations" -- "$cur") )
                     return 0
                     ;;
-                --json|--sarif|--config|--baseline|--write-baseline|--html|--junit|--gitlab|--cache)
+                --stdin-lang)
+                    COMPREPLY=( $(compgen -W "cs docker go js php py rb tf yaml" -- "$cur") )
+                    return 0
+                    ;;
+                --json|--sarif|--config|--baseline|--write-baseline|--html|--junit|--gitlab|--cache|--stdin-filename)
                     COMPREPLY=( $(compgen -f -- "$cur") )
                     return 0
                     ;;
