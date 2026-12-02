@@ -260,7 +260,7 @@ EXPECTED = {
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
                    "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
-                   "DBG001", "PPROF001", "REDOS002"},
+                   "DBG001", "PPROF001", "REDOS002", "CSRF001"},
     "go_bare_listen.go": {"HDR001", "SEC002"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -1351,7 +1351,8 @@ class TestFixtures(unittest.TestCase):
         must stay silent on a bare Express/Flask snippet or routes file
         that only creates the app and defines routes, and fire once the
         file looks like a served app entrypoint (the app is started, or
-        the file is named app/server/index/...)."""
+        the file is named app/server/index/...). The same gate applies
+        to the Go branch of CSRF001 (issue #79)."""
         sys.path.insert(0, ROOT)
         import loophalt
         js_bare = ("const express = require('express');\n"
@@ -1363,6 +1364,23 @@ class TestFixtures(unittest.TestCase):
                    "@app.route('/login', methods=['POST'])\n"
                    "def login():\n"
                    "    return 'ok'\n")
+        go_bare = ("package main\n"
+                   "import (\n"
+                   "\t\"fmt\"\n"
+                   "\t\"log\"\n"
+                   "\t\"net/http\"\n"
+                   ")\n"
+                   "func submitForm(w http.ResponseWriter, "
+                   "r *http.Request) {\n"
+                   "\tfmt.Fprint(w, \"saved\")\n"
+                   "}\n"
+                   "func main() {\n"
+                   "\thttp.HandleFunc(\"/submit\", submitForm)\n"
+                   "}\n")
+        go_started = go_bare.replace(
+            "\thttp.HandleFunc(\"/submit\", submitForm)\n",
+            "\thttp.HandleFunc(\"/submit\", submitForm)\n"
+            "\tlog.Fatal(http.ListenAndServe(\":8080\", nil))\n")
         # (suffix, source, entrypoint file name or None, rules expected)
         cases = [
             (".js", js_bare, None, set()),
@@ -1376,6 +1394,11 @@ class TestFixtures(unittest.TestCase):
             # subprocess.run() is not the app being served
             (".py", py_bare + "import subprocess\n"
              "subprocess.run(['true'])\n", None, set()),
+            # Go: a bare net/http registration fires HDR001 (any Go
+            # server setup does) but CSRF001 needs a served entrypoint
+            (".go", go_bare, None, {"HDR001"}),
+            (".go", go_started, None, {"HDR001", "CSRF001"}),
+            (".go", go_bare, "main.go", {"HDR001", "CSRF001"}),
         ]
         for suffix, source, name, want in cases:
             if name is None:
@@ -1399,6 +1422,94 @@ class TestFixtures(unittest.TestCase):
                 os.unlink(path)
                 if name is not None:
                     os.rmdir(os.path.dirname(path))
+
+    def test_csrf001_go(self):
+        """Issue #79: CSRF001 Go port — a served Go app that registers
+        state-changing handlers fires once, at the first registration;
+        gin/chi POST, chi .Method("PUT"/"DELETE"), mux HandleFunc, Go
+        1.22 "POST /..." patterns and bare registrations with no method
+        restriction all count, while GET-only routes, a token-middleware
+        marker, a strict same-site cookie marker, and a routes file
+        that is never served stay silent."""
+        served = ("package main\n\nimport (\n\t\"fmt\"\n\t\"log\"\n"
+                  "\t\"net/http\"\n\t\"os\"\n)\n\n"
+                  "func submitForm(w http.ResponseWriter, "
+                  "r *http.Request) {\n\tfmt.Fprint(w, \"saved\")\n}\n\n")
+        serve = ("\nfunc main() {\n"
+                 "\tlog.Fatal(http.ListenAndServe(\":8080\", nil))\n}\n")
+        # (source, text the single hit must land on, or None = silent)
+        cases = [
+            (served + "func routes(r *gin.Engine) {\n"
+             "\tr.POST(\"/submit\", submitForm)\n}\n" + serve,
+             "r.POST(\"/submit\", submitForm)"),
+            (served + "func routes(r chi.Router) {\n"
+             "\tr.Post(\"/submit\", submitForm)\n"
+             "\tr.Method(\"PUT\", \"/update\", submitForm)\n}\n" + serve,
+             "r.Post(\"/submit\", submitForm)"),
+            (served + "func routes(r chi.Router) {\n"
+             "\tr.Method(\"DELETE\", \"/remove\", submitForm)\n}\n" + serve,
+             "r.Method(\"DELETE\", \"/remove\", submitForm)"),
+            (served + "func routes(mux *mux.Router) {\n"
+             "\tmux.HandleFunc(\"/update\", submitForm)\n"
+             "\thttp.HandleFunc(\"POST /api/delete\", submitForm)\n}\n"
+             + serve,
+             "mux.HandleFunc(\"/update\", submitForm)"),
+            (served + "func routes() {\n"
+             "\thttp.Handle(\"/submit\", submitForm)\n}\n" + serve,
+             "http.Handle(\"/submit\", submitForm)"),
+            (served + "func routes(mux *mux.Router) {\n"
+             "\tmux.HandleFunc(\"/submit\", submitForm)"
+             ".Methods(\"GET\", \"POST\")\n}\n" + serve,
+             ".Methods(\"GET\", \"POST\")"),
+            # GET-only routes stay silent
+            (served + "func routes(r *gin.Engine, mux *mux.Router) {\n"
+             "\tr.GET(\"/info\", submitForm)\n"
+             "\tr.Get(\"/users\", submitForm)\n"
+             "\tr.Method(\"GET\", \"/info\", submitForm)\n"
+             "\thttp.HandleFunc(\"GET /ok\", submitForm)\n"
+             "\tmux.HandleFunc(\"/info\", submitForm).Methods(\"GET\")\n"
+             "}\n" + serve,
+             None),
+            # token middleware marker covers the whole file
+            (served + "func routes(r *gin.Engine) {\n"
+             "\ttokenMiddleware := csrf.Protect("
+             "[]byte(os.Getenv(\"CSRF_KEY\")))\n"
+             "\tr.Use(tokenMiddleware)\n"
+             "\tr.POST(\"/submit\", submitForm)\n}\n" + serve,
+             None),
+            # strict same-site session cookie marker covers the file
+            (served + "func setSession(w http.ResponseWriter) {\n"
+             "\thttp.SetCookie(w, &http.Cookie{Name: \"session\", "
+             "Value: \"abc\", SameSite: http.SameSiteStrictMode, "
+             "Secure: true, HttpOnly: true})\n}\n\n"
+             "func routes(r *gin.Engine) {\n"
+             "\tr.POST(\"/submit\", submitForm)\n}\n" + serve,
+             None),
+            # routes file that is never served: no entrypoint
+            ("package main\n\n"
+             "func routes(r *gin.Engine) {\n"
+             "\tr.POST(\"/submit\", submitForm)\n}\n",
+             None),
+        ]
+        for source, want in cases:
+            findings = self._scan_source(source, ".go")
+            hits = [f for f in findings if f["rule_id"] == "CSRF001"]
+            lines = source.splitlines()
+            if want is None:
+                self.assertEqual(
+                    hits, [],
+                    "CSRF001 must stay silent, got "
+                    f"{[(f['rule_id'], f['line']) for f in hits]}:\n{source}")
+            else:
+                self.assertEqual(
+                    len(hits), 1,
+                    "CSRF001 must fire exactly once, got "
+                    f"{[(f['rule_id'], f['line']) for f in hits]}:\n{source}")
+                hit_line = lines[hits[0]["line"] - 1]
+                self.assertIn(
+                    want, hit_line,
+                    "CSRF001 hit the wrong line "
+                    f"(want {want!r} on {hit_line!r}):\n{source}")
 
     def test_dedupe_identical_findings(self):
         """Issue #55: a rule double-emitting the same finding on one

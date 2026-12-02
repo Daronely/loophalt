@@ -25,6 +25,15 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `nil` key function (fixes #75). A real key function — variable,
   func literal, or signing-method check — stays clean; multiline
   calls, comments and string literals are handled.
+- **CSRF001 ported to Go** — state-changing `net/http` handlers with
+  no CSRF defence (gin/chi `POST`/`PUT`/`PATCH`/`DELETE` routes,
+  `mux`/`http` `HandleFunc`/`Handle` registrations with no method
+  restriction, and Go 1.22 `"POST /..."` method patterns) now fire
+  CSRF001 once, at the first registration (fixes #79). `gorilla/csrf`
+  (`csrf.Protect`) and `SameSite=Strict` session cookies stay clean,
+  as do GET-only routes and routes files that are never served; the
+  app-entrypoint gate from #265 applies. Go fixtures extended and
+  covered by selftest.
 - **PATH001 ported to Ruby (issue #206)** — `File.read` / `File.open` /
   `File.write` / `File.foreach`, `IO.read` and `send_file` now fire
   PATH001 (high) when the path argument is tainted or dynamically built

@@ -240,3 +240,14 @@ func debugEndpoints() {
 	http.Handle("/debug/vars", expvar.Handler()) // DBG001: expvar handler exposes runtime vars
 	log.Fatal(http.ListenAndServe(":8080", nil)) // HDR001: no headers set
 }
+
+// --- Issue #79: unprotected Go form handlers (no token defence) ---
+func submitForm(w http.ResponseWriter, r *http.Request) {
+	fmt.Fprint(w, "saved")
+}
+
+func formVulnRoutes(r *gin.Engine, mux *mux.Router) {
+	r.POST("/submit", submitForm) // Issue #79: gin POST, no defence
+	mux.HandleFunc("/update", submitForm) // Issue #79: mux, no method restriction
+	http.HandleFunc("POST /api/delete", submitForm) // Issue #79: Go 1.22 method pattern
+}
