@@ -2494,6 +2494,64 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_ruby_deser003_oj_load(self):
+        """DESER003 (issue #310): Oj.load / Oj.object_load in :auto /
+        :object mode flag on dynamic or tainted input; :strict /
+        :compat modes, Oj.strict_load and a literal JSON string stay
+        silent."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        src = (
+            "data = params[:data]\n"                            # 1
+            "json_body = File.read('data.json')\n"              # 2
+            "obj = Oj.load(data)\n"                             # 3 DESER003 high
+            "obj2 = Oj.load(json_body, mode: :object)\n"        # 4 DESER003 medium
+            "obj3 = Oj.load(json_body, mode: :auto)\n"          # 5 DESER003 medium
+            "obj4 = Oj.load(data, mode: :strict)\n"             # 6 silent
+            "obj5 = Oj.load(data, mode: :compat)\n"             # 7 silent
+            "obj6 = Oj.load('{\"a\":1}')\n"                   # 8 silent (literal)
+            "obj7 = Oj.strict_load(data)\n"                     # 9 silent
+            "obj8 = Oj.object_load(data)\n"                     # 10 DESER003 high
+            "obj9 = Oj.load(data, mode: :object)\n"             # 11 DESER003 high
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophalt.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            self.assertEqual(by_key[("DESER003", 3)].severity, "high")
+            self.assertIn("data", by_key[("DESER003", 3)].taint)
+            self.assertIn("params", by_key[("DESER003", 3)].taint)
+            self.assertEqual(by_key[("DESER003", 4)].severity, "medium")
+            self.assertEqual(by_key[("DESER003", 5)].severity, "medium")
+            self.assertEqual(by_key[("DESER003", 10)].severity, "high")
+            self.assertEqual(by_key[("DESER003", 11)].severity, "high")
+            for ln in (6, 7, 8, 9):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe Oj counterpart flagged")
+        finally:
+            os.unlink(path)
+
+    def test_ruby_deser003_each_vulnerable_call(self):
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        deser_lines = {f["line"] for f in findings
+                       if f["rule_id"] == "DESER003"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# DESER003" in line
+        }
+        self.assertTrue(expected_lines.issubset(deser_lines),
+                        f"DESER003 missing from fixture lines {sorted(expected_lines - deser_lines)}")
+        self.assertGreaterEqual(len(deser_lines), 6,
+                                "Ruby DESER003 checks should catch each risky form")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "DESER003"},
+                         {"high", "medium"})
+
     def test_mass001_rails_mass_assignment(self):
         """MASS001 (issue #214): model construction/update with raw
         params fires; Strong Parameters and explicit-key hashes stay
