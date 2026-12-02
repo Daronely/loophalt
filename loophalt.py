@@ -3575,6 +3575,51 @@ def rule_EVAL001(ctx):
     return out
 
 
+def rule_EVAL006(ctx):
+    """Python dynamic import of a user-controlled module name (issue #366)."""
+    out = []
+    sinks = [
+        ("importlib.import_module", r"importlib\s*\.\s*import_module"),
+        ("__import__", r"(?<![\w.])__import__"),
+    ]
+    for i, line in enumerate(ctx.lines, 1):
+        for name, pat in sinks:
+            if not re.search(pat + r"\s*\(", line):
+                continue
+            args = call_args(line, pat)
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            first = first.strip()
+            if not first:
+                continue
+            if is_string_literal(first) or is_single_string_literal(first):
+                continue
+            taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (
+                re.match(r"""f['"]""", first) is not None
+                or re.search(r"""['"]\s*%\s*(\(|\w)""", first) is not None
+                or ".format(" in first
+                or re.search(r"""['"]\s*\+\s*|\+\s*['"]""", first) is not None
+                or first in ctx.formatted_at(i)
+            )
+            if not (dynamic or taint_var or taint_src):
+                continue
+            out.append(ctx.hit(
+                "EVAL006", "critical",
+                "Dynamic import of user-controlled module",
+                i,
+                "importlib.import_module() and __import__() load and execute "
+                "an arbitrary module — a user-controlled module name gives "
+                "arbitrary code execution.",
+                "Never import a user-controlled module name. Use an "
+                "allowlist of permitted modules and import only those.",
+                taint=_taint_note(taint_var, taint_src, name)))
+    return out
+
+
 def rule_EVAL002(ctx):
     """new Function() with dynamic input (JS/TS)."""
     out = []
@@ -7770,7 +7815,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 101 rules
+# Rule registry — 102 rules
 
 # ---------------------------------------------------------------------------
 
@@ -7810,6 +7855,7 @@ RULES = [
     ("EVAL002", ("js",), rule_EVAL002),
     ("EVAL003", ("php",), rule_EVAL003),
     ("EVAL004", ("rb",), rule_EVAL004),
+    ("EVAL006", ("py",), rule_EVAL006),
     ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
@@ -7943,7 +7989,7 @@ RULE_CWE = {
     "CRY004": "CWE-329", "CRY005": "CWE-327",
     # Code / eval injection (CWE-95); PHP external variable
     # modification (CWE-473); template injection (CWE-1336).
-    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "SSTI001": "CWE-1336",
+    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL006": "CWE-706", "SSTI001": "CWE-1336",
     "SSRF001": "CWE-918",
     "AUTH001": "CWE-306",
     "CORS001": "CWE-942", "CORS002": "CWE-942",
@@ -7993,6 +8039,7 @@ _CWE_NAMES = {
     "CWE-707": "Improper Neutralization",
     "CWE-922": "Insecure Storage of Sensitive Information",
     "CWE-703": "Improper Check or Handling of Exceptional Conditions",
+    "CWE-706": "Use of Incorrectly-Resolved Name or Reference",
     "CWE-732": "Incorrect Permission Assignment for Critical Resource",
     "CWE-829": "Inclusion of Functionality from Untrusted Control "
                "Sphere",
@@ -8321,7 +8368,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 101 rules, fired or not) stays fast. Returns {} when the file
+    all 102 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

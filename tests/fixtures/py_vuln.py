@@ -299,3 +299,15 @@ def xpath_vuln(request):
     tree = etree.parse("users.xml", etree.XMLParser(resolve_entities=False))
     result = tree.xpath("//user[name='" + username + "']/email")  # XPATH001 NOSONAR
     return result
+
+
+# --- Issue #366: EVAL006 — Python dynamic import of user-controlled module ---
+import importlib
+
+
+@app.route('/load')
+def load_plugin(request):
+    name = request.args.get("mod")  # tainted
+    mod = importlib.import_module(name)  # EVAL006 (tainted)
+    cls = __import__(name)  # EVAL006 (tainted)
+    return mod, cls

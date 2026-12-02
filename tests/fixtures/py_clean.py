@@ -205,3 +205,10 @@ def xpath_safe(request):
     safe = tree.xpath("//user[username/text()='alice']/email/text()")  # XPATH001-safe: literal
     bound = tree.xpath("//user[username/text()=$u]/email/text()", u=uid)  # XPATH001-safe: bound variable
     return safe, bound
+
+
+# --- Issue #366: EVAL006 safe counterparts (must stay silent) ---
+import importlib
+
+mod_json = importlib.import_module("json")  # EVAL006-safe: literal module name
+mod_os = __import__("os")  # EVAL006-safe: literal module name
