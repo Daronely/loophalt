@@ -83,6 +83,17 @@ func secureClient() {
 // --- 2026 expansion: safe counterparts (must stay silent) ---
 var dateRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`) // REDOS001-safe
 
+// REDOS002-safe: a fixed literal pattern and QuoteMeta-wrapped input stay silent.
+var fixedRe = regexp.MustCompile(`^\d+$`) // REDOS002-safe (literal)
+
+func searchUsersSafe(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("q")
+	rx, _ := regexp.Compile(regexp.QuoteMeta(q)) // REDOS002-safe (escaped)
+	_ = rx
+	rx2, _ := regexp.Compile("^abc$") // REDOS002-safe (literal)
+	_ = rx2
+}
+
 func modernTLSClient() {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}} // TLS002-safe
 	_ = tr

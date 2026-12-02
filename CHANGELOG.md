@@ -44,6 +44,14 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `Net::LDAP::Filter.eq` (the library escapes the value) stay silent.
   Ruby fixtures extended and covered by selftest.
 
+- **REDOS002 ported to Go (fixes #299)** — `regexp.Compile` /
+  `regexp.MustCompile` now fire REDOS002 (high) when the pattern is
+  built from user input — a tainted variable, a request parameter
+  used directly, concatenation, or `fmt.Sprintf`. A fixed literal
+  pattern stays clean, as does input wrapped in `regexp.QuoteMeta`
+  (the Go analogue of `re.escape()`). Go fixtures extended and
+  covered by selftest.
+
 ### Bug fixes
 
 - **HDR001/CSRF001 only fire on app entrypoints (fixes #265)** —
