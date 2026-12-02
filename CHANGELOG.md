@@ -21,6 +21,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   callbacks stay clean. C# fixtures added and covered by selftest;
   107 rules total, `CACHE_VERSION` 10.
 
+- **Scan standard input (fixes #143)** — `loophole scan -` reads piped
+  code instead of a file, for editor and pipeline integration
+  (`echo 'eval(x)' | loophole scan - --stdin-lang py`). `--stdin-lang`
+  states the language; `--stdin-filename` guesses it from the extension
+  and is the path shown in reports (`<stdin>` when omitted). The full
+  rule set, inline suppressions, `.loophalt.json` config, `--severity` /
+  `--fail-on`, and the `--json` / `--sarif` / `--html` / `--junit` /
+  `--gitlab` writers behave exactly as for a file scan, with the same
+  exit-code contract. `-` cannot be combined with file paths, and the
+  `--max-size` cap applies to the piped bytes.
+
 - **DESER003 extended to Oj.load (fixes #310)** — `Oj.load` /
   `Oj.object_load` in `:auto` / `:object` mode on dynamic or
   tainted input now fire DESER003 (high on user-controlled input,

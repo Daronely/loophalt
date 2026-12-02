@@ -26,6 +26,18 @@ Usage:
     into a single report. A file reachable through two of the paths is
     scanned and reported once.
 
+    Standard input (issue #143) — scan piped code instead of a file:
+
+    echo 'eval(x)' | python3 loophalt.py scan - --stdin-lang py
+    git show HEAD:file.py | python3 loophalt.py scan - --stdin-filename file.py
+
+    `-` is the only path in a stdin scan. `--stdin-lang` states the
+    language (cs, js, py, go, php, rb, tf, yaml, docker); `--stdin-filename`
+    guesses it from the extension instead and is also the path shown in
+    reports. The full rule set, inline suppressions, config and exit-code
+    contract behave exactly as for a file scan; the report path is
+    `<stdin>` when no --stdin-filename is given.
+
 Exit code is 1 when any critical/high finding exists (CI-friendly), else 0.
 
 Taint tracking (v1): single-file, intra-procedural. Variables assigned from
@@ -9405,6 +9417,17 @@ def scan_file(path, config=None, max_size_kb=None):
         lines = read_text(path).splitlines()
     except OSError:
         return []
+    return scan_lines(path, lang, lines, config)
+
+
+def scan_lines(path, lang, lines, config=None):
+    """Scan already-read `lines` as `lang`, reported under `path`.
+
+    The shared core of scan_file() and the stdin scan (issue #143):
+    the same rules, custom rules, config severity overrides and inline
+    suppressions run over in-memory lines as over a file's lines, so a
+    piped snippet behaves exactly like a file scan.
+    """
     disabled = config.get("disable", ()) if config else ()
     overrides = config.get("severity", {}) if config else {}
     ctx = Ctx(path, lang, lines)
@@ -10836,6 +10859,17 @@ def build_parser():
                    help="scan the git HISTORY (all refs) of the target "
                         "repo instead of its working tree — catches "
                         "secrets that were committed and later removed")
+    s.add_argument("--stdin-lang", default=None, metavar="LANG",
+                   choices=["cs", "docker", "go", "js", "php", "py", "rb",
+                            "tf", "yaml"],
+                   help="language of stdin when scanning '-' (issue "
+                        "#143); required unless --stdin-filename has a "
+                        "known extension")
+    s.add_argument("--stdin-filename", default=None, metavar="FILE",
+                   help="filename shown in reports for stdin input "
+                        "(issue #143); guesses the language from its "
+                        "extension and locates .loophalt.json in its "
+                        "directory")
     s.add_argument("--explain", metavar="RULEID",
                    help="show detail for one rule ID and exit")
     return p
@@ -10935,6 +10969,44 @@ def _write_report(write, out_path, label):
     return True
 
 
+def _scan_stdin(args):
+    """Scan piped stdin (issue #143). Returns (findings, plan, stats,
+    display_path, lines).
+
+    `-` is the only path. --stdin-lang states the language;
+    --stdin-filename guesses it from the extension and is the path
+    shown in reports (default `<stdin>`); its directory is the config
+    root, so a piped snippet honours the same .loophalt.json as the
+    file it came from. The --max-size cap applies to the piped bytes
+    exactly as to a file. Raises ValueError with a user-facing message
+    on a usage error; stdin is read once, here.
+    """
+    lang = args.stdin_lang
+    display_path = args.stdin_filename or "<stdin>"
+    if lang is None and args.stdin_filename:
+        lang = detect_lang(args.stdin_filename)
+    if lang is None:
+        raise ValueError(
+            "scan - needs --stdin-lang "
+            "{cs,docker,go,js,php,py,rb,tf,yaml} or --stdin-filename "
+            "with a known extension")
+    raw = (sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer")
+           else sys.stdin.read().encode("utf-8"))
+    config_root = (os.path.dirname(os.path.abspath(args.stdin_filename))
+                   if args.stdin_filename else ".")
+    config = load_config(args.config, config_root)
+    plan = [(config_root, config, [])]
+    if args.max_size and len(raw) > args.max_size * 1024:
+        # same cap as a file scan (see skip_reason): oversized input is
+        # skipped, not scanned — the shared tail reports the count.
+        return [], plan, {"scanned": 0, "skipped": 1}, display_path, []
+    text = raw.decode(utf16_encoding(raw[:SKIP_SNIFF_BYTES]) or "utf-8",
+                      errors="replace")
+    lines = text.splitlines()
+    findings = scan_lines(display_path, lang, lines, config)
+    return findings, plan, {"scanned": 1}, display_path, lines
+
+
 def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -10973,7 +11045,8 @@ def main(argv=None):
     if not args.paths:
         parser.error("the following arguments are required: path")
 
-    missing = [p for p in args.paths if not os.path.exists(p)]
+    missing = [p for p in args.paths
+               if p != "-" and not os.path.exists(p)]
     if missing:
         for p in missing:
             print(f"loophalt: no such file or directory: {p}",
@@ -10991,6 +11064,19 @@ def main(argv=None):
         # "one worker per CPU" (issue #28).
         print("loophalt: --jobs must be >= 0", file=sys.stderr)
         return 2
+
+    # stdin scan (issue #143): `-` is the only path, and --history
+    # needs a repo on disk, so the two never mix.
+    stdin_mode = "-" in args.paths
+    if stdin_mode:
+        if len(args.paths) != 1:
+            print("loophalt: '-' cannot be combined with file paths",
+                  file=sys.stderr)
+            return 2
+        if getattr(args, "history", False):
+            print("loophalt: --history cannot scan stdin",
+                  file=sys.stderr)
+            return 2
 
     use_color = not args.no_color and sys.stdout.isatty()
     color = Color(use_color)
@@ -11019,18 +11105,37 @@ def main(argv=None):
               f"version(s) from git history ({total_blobs} blobs)",
               file=sys.stderr)
         scan_paths = [tmpdir]
-    # Each root keeps its own .loophalt.json / .loophaltignore; an
-    # explicit --config wins for every root.
-    plan = [(root, load_config(args.config, orig),
-             load_ignore_patterns(orig))
-            for root, orig in zip(scan_paths, args.paths)]
-    stats = {}
-    findings, ignored = _scan_roots(plan, excludes,
-                                    cache_path=args.cache, stats=stats,
-                                    max_size_kb=args.max_size,
-                                    jobs=args.jobs)
-    cached = stats.get("cached", 0)
-    skipped = stats.get("skipped", 0)
+    if stdin_mode:
+        # stdin is read once, scanned in memory, and then flows
+        # through the same severity filter, baseline, report writers
+        # and exit-code contract as a file scan below. --cache does
+        # not apply to a one-shot pipe, and there is nothing to
+        # ignore — the config still comes from --stdin-filename's
+        # directory (or the working directory) via _scan_stdin.
+        try:
+            (findings, plan, stats, stdin_path,
+             stdin_lines) = _scan_stdin(args)
+        except ValueError as exc:
+            print(f"loophalt: {exc}", file=sys.stderr)
+            return 2
+        ignored = 0
+        cached = 0
+        skipped = stats.get("skipped", 0)
+    else:
+        stdin_path = None
+        stdin_lines = None
+        # Each root keeps its own .loophalt.json / .loophaltignore; an
+        # explicit --config wins for every root.
+        plan = [(root, load_config(args.config, orig),
+                 load_ignore_patterns(orig))
+                for root, orig in zip(scan_paths, args.paths)]
+        stats = {}
+        findings, ignored = _scan_roots(plan, excludes,
+                                        cache_path=args.cache, stats=stats,
+                                        max_size_kb=args.max_size,
+                                        jobs=args.jobs)
+        cached = stats.get("cached", 0)
+        skipped = stats.get("skipped", 0)
 
     # --severity is the minimum severity for the whole run (issue #71):
     # filter once, here, so the console report, every report writer
@@ -11170,6 +11275,10 @@ def main(argv=None):
                 files_lines[path] = read_text(path).splitlines()
             except OSError:
                 continue
+        if stdin_mode:
+            # suggestions diff against the piped lines, not against
+            # whatever file --stdin-filename happens to name on disk
+            files_lines[stdin_path] = stdin_lines
         print_fix_dry(findings, files_lines)
 
     if args.fail_on == "never":

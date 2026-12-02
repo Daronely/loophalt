@@ -116,6 +116,45 @@ def scan_annotations(path, *extra):
          "--format", "annotations", "--no-color"] + list(extra),
         capture_output=True, text=True, cwd=ROOT)
     return proc.returncode, proc.stdout.splitlines()
+
+
+def scan_stdin(text, *extra):
+    """Run the scanner on piped stdin, return (exit_code, parsed JSON findings)."""
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+        out = tmp.name
+    try:
+        cmd = [sys.executable, SCANNER, "scan", "-",
+               "--json", out, "--no-color"] + list(extra)
+        proc = subprocess.run(cmd, input=text, capture_output=True,
+                              text=True, cwd=ROOT)
+        with open(out) as fh:
+            data = json.load(fh)
+        return proc.returncode, data["findings"]
+    finally:
+        os.unlink(out)
+
+
+def run_scan_stdin(text, *extra):
+    """Run the scanner on piped stdin, return (CompletedProcess, parsed JSON report).
+
+    The JSON report is None when the scanner exits before writing one
+    (for example exit code 2 on a missing --stdin-lang); the process
+    result still carries the exit code and stderr.
+    """
+    with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as tmp:
+        out = tmp.name
+    try:
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "-",
+             "--json", out, "--no-color"] + list(extra),
+            input=text, capture_output=True, text=True, cwd=ROOT)
+        try:
+            with open(out) as fh:
+                return proc, json.load(fh)
+        except (OSError, ValueError):
+            return proc, None
+    finally:
+        os.unlink(out)
 # SARIF level values (SARIF 2.1.0, section 3.27.9). write_sarif only
 # emits "error" and "warning", but any of these is structurally valid.
 SARIF_LEVELS = {"error", "warning", "note", "none"}
@@ -5502,6 +5541,131 @@ class TestScanTargetValidation(unittest.TestCase):
             self.assertNotIn("scanned 0", proc.stderr)
         finally:
             shutil.rmtree(d)
+
+
+class TestStdinScan(unittest.TestCase):
+    """`scan -` reads piped code (issue #143): the full rule set,
+    inline suppressions, config and exit-code contract behave exactly
+    as for a file scan, with the synthetic filename in reports."""
+
+    def test_eval_via_stdin_reports_eval001(self):
+        """The issue's acceptance criterion: piped eval(x) reports
+        EVAL001 and exits per the normal contract."""
+        code, findings = scan_stdin("eval(x)\n", "--stdin-lang", "py")
+        self.assertEqual(code, 1, "critical EVAL001 must exit 1")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule_id"], "EVAL001")
+        self.assertEqual(findings[0]["path"], "<stdin>")
+        self.assertEqual(findings[0]["line"], 1)
+
+    def test_clean_snippet_via_stdin_exits_zero(self):
+        proc, report = run_scan_stdin("x = 1\n", "--stdin-lang", "py")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(report["findings"], [])
+        self.assertIn("No loophalts found", proc.stdout)
+
+    def test_stdin_filename_guesses_language_and_path(self):
+        code, findings = scan_stdin("eval(x)\n",
+                                    "--stdin-filename", "app.py")
+        self.assertEqual(code, 1)
+        self.assertEqual(findings[0]["rule_id"], "EVAL001")
+        self.assertEqual(findings[0]["path"], "app.py")
+
+    def test_stdin_lang_wins_over_filename(self):
+        # --stdin-lang states the language even when the filename
+        # would guess another one; the filename still names the report.
+        code, findings = scan_stdin("eval(x)\n", "--stdin-lang", "js",
+                                    "--stdin-filename", "app.py")
+        self.assertEqual(code, 1)
+        self.assertEqual(findings[0]["rule_id"], "EVAL001")
+        self.assertEqual(findings[0]["path"], "app.py")
+
+    def test_stdin_csharp_rule_via_stdin_lang(self):
+        # a language added after the issue was filed (C#, #42) works
+        # through --stdin-lang exactly like the original four.
+        code, findings = scan_stdin(
+            'var cmd = new SqlCommand("SELECT * FROM t WHERE id = " + id);\n',
+            "--stdin-lang", "cs")
+        self.assertEqual(code, 1)
+        self.assertEqual(
+            [f["rule_id"] for f in findings], ["SQLI006"],
+            "C# SQL injection must flag through stdin")
+        self.assertEqual(findings[0]["path"], "<stdin>")
+
+    def test_stdin_without_language_exits_2(self):
+        proc, report = run_scan_stdin("eval(x)\n")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIsNone(report, "no JSON report on a usage error")
+        self.assertIn("--stdin-lang", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_stdin_filename_with_unknown_extension_exits_2(self):
+        proc, report = run_scan_stdin("eval(x)\n",
+                                      "--stdin-filename", "notes.xyz")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIsNone(report)
+        self.assertIn("--stdin-lang", proc.stderr)
+
+    def test_stdin_cannot_combine_with_file_paths(self):
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "-", SCANNER,
+             "--stdin-lang", "py", "--no-color"],
+            input="eval(x)\n", capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("cannot be combined", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_stdin_inline_suppression_is_honoured(self):
+        code, findings = scan_stdin(
+            "eval(x)  # loophalt:ignore EVAL001\n", "--stdin-lang", "py")
+        self.assertEqual(code, 0)
+        self.assertEqual(findings, [])
+
+    def test_stdin_severity_filter_applies_to_whole_run(self):
+        # SEC002 is high: --severity critical filters it from the
+        # report and the exit code, exactly as for a file scan.
+        code, findings = scan_stdin(
+            'password = "hunter2secret"\n', "--stdin-lang", "py",
+            "--severity", "critical")
+        self.assertEqual(code, 0)
+        self.assertEqual(findings, [])
+
+    def test_stdin_config_disable_from_filename_directory(self):
+        # .loophalt.json in --stdin-filename's directory disables the
+        # rule, as it would for the file itself.
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
+                json.dump({"disable": ["EVAL001"]}, fh)
+            code, findings = scan_stdin(
+                "eval(x)\n", "--stdin-filename",
+                os.path.join(d, "app.py"))
+            self.assertEqual(code, 0)
+            self.assertEqual(findings, [])
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_sarif_report_uses_synthetic_path(self):
+        with tempfile.NamedTemporaryFile(suffix=".sarif",
+                                         delete=False) as tmp:
+            out = tmp.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "-",
+                 "--sarif", out, "--no-color", "--stdin-lang", "py"],
+                input="eval(x)\n", capture_output=True, text=True,
+                cwd=ROOT)
+            self.assertEqual(proc.returncode, 1)
+            with open(out) as fh:
+                sarif = json.load(fh)
+            results = sarif["runs"][0]["results"]
+            self.assertEqual(len(results), 1)
+            self.assertEqual(results[0]["ruleId"], "EVAL001")
+            loc = results[0]["locations"][0]["physicalLocation"]
+            self.assertEqual(
+                loc["artifactLocation"]["uri"], "<stdin>")
+        finally:
+            os.unlink(out)
 
 
 class TestSSRFHttpClients(unittest.TestCase):

@@ -55,7 +55,9 @@ _loophalt() {
                 '--rules[list all rule IDs and exit]' \
                 '--explain[show detail for one rule ID and exit]:rule ID:_loophalt_rule_ids' \
                 '--diff[only report findings on lines changed vs this git ref]:ref:' \
-                '--history[scan git history (all refs) instead of the working tree]'
+                '--history[scan git history (all refs) instead of the working tree]' \
+                '--stdin-lang[language of stdin when scanning -]:language:(cs docker go js php py rb tf yaml)' \
+                '--stdin-filename[filename shown in reports for stdin input]:file:_files'
             ;;
     esac
 }
