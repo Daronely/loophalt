@@ -281,6 +281,8 @@ EXPECTED = {
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001", "CRY006", "REDOS001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
+    "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
+                   "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
 }
 
 # Same rules must fire for the alternate extensions as for their .php counterpart.
@@ -290,7 +292,8 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
          "php_clean.php", "all_clean.js", "v2_clean.js", "v2_clean.py",
          "v2_clean.php", "v2_clean.go", "mktemp_clean.py",
          "go_text_template_clean.go", "ruby_clean.rb", "ruby_clean.erb",
-         "ruby_redirect_clean.rb", "tf_clean.tf", "k8s_clean.yaml"]
+         "ruby_redirect_clean.rb", "tf_clean.tf", "k8s_clean.yaml",
+         "cs_clean.cs"]
 
 
 class TestFixtures(unittest.TestCase):
@@ -628,8 +631,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 102, "SARIF should list all 102 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 102,
+        self.assertEqual(len(rules), 107, "SARIF should list all 107 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 107,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -857,12 +860,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 102 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 107 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 102)
+        self.assertEqual(len(rules), 107)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -1144,7 +1147,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("102 rules total", proc.stdout)
+        self.assertIn("107 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -1261,8 +1264,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 102,
-                         "--rules should list 102 rule IDs")
+        self.assertEqual(len(ids), 107,
+                         "--rules should list 107 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -4669,13 +4672,14 @@ class TestCache(unittest.TestCase):
         when findings gained taint_trace, to 6 for Ruby TLS/JWT002,
         to 7 for PHP EXC001, to 8 when HDR001/CSRF001 stopped
         firing on non-entrypoint files (issue #265), and to 9 when
-        ERR001 was ported to Ruby (issue #284); the version-3
+        ERR001 was ported to Ruby (issue #284), and to 10 when C#
+        support landed (issue #42); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 9,
-                         "CACHE_VERSION must be 9 after the issue #284 "
-                         "ERR001 Ruby port")
+        self.assertEqual(loophalt.CACHE_VERSION, 10,
+                         "CACHE_VERSION must be 10 after the issue #42 "
+                         "C# port")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

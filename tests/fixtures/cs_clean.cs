@@ -1,0 +1,47 @@
+// Fixture: clean C# — the scanner must report ZERO findings here.
+using System;
+using System.Data.SqlClient;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Web;
+
+public class Clean
+{
+    public void Run(HttpRequest Request, HttpResponse Response, string[] args, SqlConnection conn)
+    {
+        string apiKey = Environment.GetEnvironmentVariable("API_KEY");
+        string password = Environment.GetEnvironmentVariable("APP_PASSWORD");
+
+        var id = Request.Query["id"];
+        var name = Request.Form["name"];
+
+        var cmd = new SqlCommand("SELECT * FROM users WHERE id = @id", conn);
+        cmd.Parameters.AddWithValue("@id", id);
+        var cmd2 = new SqlCommand("SELECT * FROM users WHERE name = @name", conn);
+        cmd2.Parameters.AddWithValue("@name", name);
+
+        Process.Start("notepad.exe");
+        Process.Start("notepad.exe", "file.txt");
+
+        Response.Write("Hello, world!");
+        Response.Write(HttpUtility.HtmlEncode(name));
+
+        var handler = new HttpClientHandler();
+        handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, errors) => errors == SslPolicyErrors.None;
+
+        var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper"));
+        var checksum = MD5.Create().ComputeHash(File.ReadAllBytes("logo.png"));
+
+        var stream = Request.Body;
+        var user = JsonSerializer.Deserialize<User>(stream);
+
+        var input = Console.ReadLine();
+        var first = args[0];
+        Console.WriteLine(input);
+        Console.WriteLine(first);
+    }
+}
