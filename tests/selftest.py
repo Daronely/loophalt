@@ -306,7 +306,7 @@ EXPECTED = {
                    "SSRF001", "PATH001", "PATH002",
                    "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
-                   "ZIP001"},
+                   "ZIP001", "NOSQL001"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -5782,6 +5782,269 @@ class TestNosqlPhp(unittest.TestCase):
             "<?php\n"
             "$repo = $em->getRepository(User::class);\n"
             "$repo->find($_GET['id']);\n")
+        self.assertNotIn("NOSQL001", got)
+
+
+class TestNosqlGo(unittest.TestCase):
+    """NOSQL001 on Go (issue #157): mongo-driver queries only, filter
+    variables resolved to their last assignment."""
+
+    def _nosql_ids(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app.go")
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return rule_ids(findings)
+
+    _IMPORTS = ("package main\n"
+                "import (\n"
+                "\t\"context\"\n"
+                "\t\"net/http\"\n"
+                "\t\"go.mongodb.org/mongo-driver/bson\"\n"
+                "\t\"go.mongodb.org/mongo-driver/mongo\"\n"
+                ")\n"
+                "var users *mongo.Collection\n")
+
+    def test_filter_variable_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func login(w http.ResponseWriter, r *http.Request) {\n"
+            "\tusername := r.FormValue(\"username\")\n"
+            "\tpassword := r.FormValue(\"password\")\n"
+            "\tfilter := bson.M{\"username\": username, "
+            "\"password\": password}\n"
+            "\tusers.FindOne(context.Background(), filter)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got,
+                      f"expected NOSQL001 (got {sorted(got)})")
+
+    def test_inline_tainted_filter_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func searchUsers(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tusers.Find(context.Background(), bson.M{\"name\": q})\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_literal_filter_not_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func control(w http.ResponseWriter, r *http.Request) {\n"
+            "\tusers.FindOne(context.Background(), "
+            "bson.M{\"_id\": \"507f1f77bcf86cd799439011\"})\n"
+            "}\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_rebuilt_filter_not_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func rebuilt(w http.ResponseWriter, r *http.Request) {\n"
+            "\tusername := r.FormValue(\"username\")\n"
+            "\tfilter := bson.M{\"username\": username}\n"
+            "\tfilter = bson.M{\"username\": \"fixed\"}\n"
+            "\tusers.FindOne(context.Background(), filter)\n"
+            "}\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_non_mongo_find_not_flagged(self):
+        got = self._nosql_ids(
+            "package main\n"
+            "import \"net/http\"\n"
+            "type Repo struct{}\n"
+            "func (r *Repo) Find(x interface{}) {}\n"
+            "var repo *Repo\n"
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\trepo.Find(q)\n"
+            "}\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_req_receiver_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, req *http.Request) {\n"
+            "\tq := req.FormValue(\"q\")\n"
+            "\tusers.Find(context.Background(), bson.M{\"name\": q})\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_request_receiver_url_query_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, request *http.Request) {\n"
+            "\tq := request.URL.Query().Get(\"q\")\n"
+            "\tusers.Find(context.Background(), bson.M{\"name\": q})\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_url_query_get_inline_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tusers.Find(context.Background(), "
+            "bson.M{\"name\": r.URL.Query().Get(\"q\")})\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_multiline_filter_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tfilter := bson.M{\n"
+            "\t\t\"name\": q,\n"
+            "\t}\n"
+            "\tusers.Find(context.Background(), filter)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_multiline_call_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tusers.Find(\n"
+            "\t\tcontext.Background(),\n"
+            "\t\tbson.M{\"name\": q},\n"
+            "\t)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_map_index_write_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tfilter := bson.M{}\n"
+            "\tfilter[\"name\"] = q\n"
+            "\tusers.Find(context.Background(), filter)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_alias_chain_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tf1 := bson.M{\"name\": q}\n"
+            "\tf2 := f1\n"
+            "\tusers.Find(context.Background(), f2)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_conditional_taint_retained(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request, "
+            "cond bool) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tfilter := bson.M{\"name\": q}\n"
+            "\tif cond {\n"
+            "\t\tfilter = bson.M{\"name\": \"fixed\"}\n"
+            "\t}\n"
+            "\tusers.Find(context.Background(), filter)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_filter_built_before_reassignment_flagged(self):
+        # Taint is read as of the filter's assignment line: a variable
+        # reassigned to clean data after the filter was built does not
+        # clean the filter.
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tusername := r.FormValue(\"username\")\n"
+            "\tfilter := bson.M{\"username\": username}\n"
+            "\tusername = \"fixed\"\n"
+            "\tusers.FindOne(context.Background(), filter)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_scalar_cast_inline_not_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tusers.FindOne(context.Background(), "
+            "bson.M{\"n\": strconv.Atoi(r.FormValue(\"n\"))})\n"
+            "}\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_scalar_cast_var_not_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tn := strconv.Atoi(r.FormValue(\"n\"))\n"
+            "\tusers.FindOne(context.Background(), bson.M{\"n\": n})\n"
+            "}\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_find_one_and_update_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tfilter := bson.M{\"name\": q}\n"
+            "\tusers.FindOneAndUpdate(context.Background(), filter, "
+            "bson.M{\"$set\": bson.M{\"x\": 1}})\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_find_one_and_delete_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tusers.FindOneAndDelete(context.Background(), "
+            "bson.M{\"name\": q})\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_find_one_and_replace_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tusers.FindOneAndReplace(context.Background(), "
+            "bson.M{\"name\": q}, bson.M{\"name\": \"x\"})\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_where_in_variable_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tfilter := bson.M{\"$where\": \"this.x > 1\"}\n"
+            "\tusers.FindOne(context.Background(), filter)\n"
+            "}\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_tainted_update_doc_not_flagged(self):
+        # Only the filter argument is checked: a tainted update
+        # document with a literal filter stays silent.
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func f(w http.ResponseWriter, r *http.Request) {\n"
+            "\tq := r.FormValue(\"q\")\n"
+            "\tusers.UpdateOne(context.Background(), "
+            "bson.M{\"_id\": \"fixed\"}, "
+            "bson.M{\"$set\": bson.M{\"name\": q}})\n"
+            "}\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_cross_function_param_not_flagged(self):
+        # A same-named filter tainted in another function must not
+        # flag a clean filter parameter here.
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "func a(w http.ResponseWriter, r *http.Request) {\n"
+            "\tfilter := bson.M{\"u\": r.FormValue(\"u\")}\n"
+            "\t_ = filter\n"
+            "}\n"
+            "func b(filter bson.M) {\n"
+            "\tusers.FindOne(context.Background(), filter)\n"
+            "}\n")
         self.assertNotIn("NOSQL001", got)
 
 

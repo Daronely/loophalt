@@ -4,6 +4,7 @@ package main
 import (
 	"archive/tar"
 	"archive/zip"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -313,4 +314,19 @@ func extractTarGuarded(archive, dest string) error {
 		}
 	}
 	return nil
+}
+
+// --- Issue #157: NOSQL001-safe Go counterparts ---
+func mongoLiteralFilter() {
+	// Literal filter: no input flows into the query, so it stays clean.
+	users.FindOne(context.Background(), bson.M{"_id": "507f1f77bcf86cd799439011"})
+}
+
+func mongoSafeFilter(w http.ResponseWriter, r *http.Request) {
+	// Filter rebuilt from a literal after a tainted build: only the
+	// latest assignment counts, so the tainted one does not leak.
+	username := r.FormValue("username")
+	filter := bson.M{"username": username}
+	filter = bson.M{"username": "fixed"}
+	users.FindOne(context.Background(), filter)
 }

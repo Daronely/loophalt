@@ -447,9 +447,13 @@ TAINT_SOURCES = {
     # SQL sink, not a source, and w.Header().Get( reads response
     # headers the handler itself set.
     "go": [
-        r"r\.URL\.Query\(\)",
-        r"r\.FormValue\s*\(",
-        r"r\.PostFormValue\s*\(",
+        # The *http.Request receiver is usually `r`, but handlers also
+        # name it `req` or `request` — the same reads from those
+        # receivers are tainted too (issue #157 review). The lookbehind
+        # keeps myrequest.URL.Query() out.
+        r"(?<![A-Za-z0-9_])(?:r|req|request)\.URL\.Query\(\)",
+        r"(?<![A-Za-z0-9_])(?:r|req|request)\.FormValue\s*\(",
+        r"(?<![A-Za-z0-9_])(?:r|req|request)\.PostFormValue\s*\(",
         r"os\.Args\b",
         # gin: *gin.Context, usually `c` (sometimes `ctx`).
         r"(?<![A-Za-z0-9_])(c|ctx)\.(Query|DefaultQuery|Param|PostForm|DefaultPostForm|GetHeader|Cookie)\s*\(",
@@ -5943,6 +5947,13 @@ _NOSQL_SINKS = {
     "php": r"->(find|findOne|findOneAndUpdate|findOneAndDelete|updateOne|"
            r"updateMany|deleteOne|deleteMany|replaceOne|aggregate|"
            r"countDocuments)\s*\(",
+    # Go (mongo-driver): same method set, capitalised as the driver spells
+    # them. FindById has no Go counterpart; the driver has FindOne.
+    # FindOneAndUpdate/Delete/Replace are the driver's find-and-modify
+    # methods — a request-derived filter passed to them is NOSQL001 too.
+    "go": r"\.(Find|FindOne|FindOneAndUpdate|FindOneAndDelete|"
+          r"FindOneAndReplace|UpdateOne|UpdateMany|DeleteOne|DeleteMany|"
+          r"ReplaceOne|Aggregate|CountDocuments)\s*\(",
 }
 
 # PHP scalar casts of a superglobal read ((int)$_GET['x'], intval($_GET['x'])):
@@ -5956,6 +5967,263 @@ _PHP_SCALAR_ONLY_RE = re.compile(
     r"\s*(?:" + _PHP_SCALAR_SRC_RE.pattern + r")\s*;?\s*")
 
 
+# Go scalar conversions of a request read (strconv.Atoi(r.FormValue("id")),
+# int64(q)): the value is a scalar, so it cannot smuggle an operator
+# array or $where — same idea as the PHP scalar handling above.
+_GO_SCALAR_CALL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat"
+    r"|ParseBool)|(?:int|int8|int16|int32|int64|uint|uint8|uint16|uint32"
+    r"|uint64|float32|float64|bool))\s*\(")
+_GO_SCALAR_ONLY_RE = re.compile(
+    r"\s*(?:strconv\.(?:Atoi|ParseInt|ParseUint|ParseFloat|ParseBool)"
+    r"|(?:int|int8|int16|int32|int64|uint|uint8|uint16|uint32|uint64"
+    r"|float32|float64|bool))\s*\(.*\)\s*;?\s*")
+
+
+def _go_strip_scalar(text):
+    """Text with Go scalar conversions replaced by "0".
+
+    Paren-aware: strconv.Atoi(r.FormValue("id")) nests a call, so a
+    flat [^)]* cannot span it. A scalar result cannot carry a document
+    or an operator, so it is inert for NOSQL001 either way.
+    """
+    out = []
+    i = 0
+    while True:
+        m = _GO_SCALAR_CALL_RE.search(text, i)
+        if not m:
+            out.append(text[i:])
+            break
+        out.append(text[i:m.start()])
+        depth = 0
+        j = m.end() - 1  # at the opening paren
+        in_str = None
+        while j < len(text):
+            ch = text[j]
+            if in_str:
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == in_str:
+                    in_str = None
+            elif ch in "\"'`":
+                in_str = ch
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        out.append("0")
+        i = j + 1
+    return "".join(out)
+
+
+def _go_balance(text):
+    """Net open-delimiter depth of string-stripped text (0 = balanced)."""
+    depth = 0
+    for ch in _strip_strings(text):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+    return depth
+
+
+_GO_FUNC_START_RE = re.compile(r"^\s*func\s")
+_GO_MAP_WRITE_RE = re.compile(
+    r"([A-Za-z_]\w*)\s*\[[^\]]*\]\s*=(?!=)\s*(.+)")
+
+
+def _go_collect_rhs(ctx, rhs, lineno):
+    """RHS text with continuation lines appended until balanced.
+
+    A composite literal formatted across lines (bson.M{...} with the
+    request value on a later line) is one assignment: the first line
+    alone (bson.M{) carries no taint. Continuation lines are taken
+    comment-stripped; depth is counted on string-stripped text so a
+    brace inside a literal does not close the literal early.
+    """
+    text = rhs
+    j = lineno  # 0-based index of the line after the assignment
+    while _go_balance(text) > 0 and j < len(ctx.lines):
+        nxt = _code_line(ctx.lines[j], "go")
+        text += "\n" + nxt
+        j += 1
+    return text
+
+
+def _go_var_rhs(ctx, var, upto, _depth=0, _seen=()):
+    """(RHS, lineno) of the effective `var := ...` / `var = ...`
+    assignment before line `upto` (1-based, exclusive), else (None, None).
+
+    Only the latest assignment counts, so a filter rebuilt from
+    literals after a tainted one stays clean — mirrors
+    _php_var_shell_safe and _taint_step's indent rule. Used by
+    NOSQL001: taint does not propagate through composite literals
+    (issue #222), so a filter variable built with bson.M{...tainted...}
+    is invisible to ctx.flow and its assignment has to be resolved here.
+
+    Effective assignment: the last one, except a tainted assignment
+    survives a later clean one that sits nested deeper (inside an
+    if/else or other block) — the nested reassignment may not run, so
+    the tainted path stays live. A clean reassignment at the same or
+    an outer indent shadows it, as in _taint_step. Assignments are
+    looked up only inside the enclosing function, so a same-named
+    variable in another function cannot leak in (issue #157 review).
+
+    Aliases are resolved recursively (f2 := f1 checks f1's filter),
+    multiline composite literals are collected whole, and indexed map
+    writes (filter["k"] = v) after the assignment are appended, since
+    they populate the filter the query actually sees.
+    """
+    # Enclosing function: assignments before it belong to another scope.
+    start = 0
+    for idx in range(upto - 2, -1, -1):
+        if _GO_FUNC_START_RE.match(_code_line(ctx.lines[idx], "go")):
+            start = idx + 1
+            break
+    assigns = []
+    for idx in range(start, upto - 1):
+        code = _code_line(ctx.lines[idx], "go")
+        m = _assign_match(code, ASSIGN_PATTERNS["go"][0], "go")
+        if not m or m.group(1) != var:
+            continue
+        # avoid `==`, `!=`, `<=`, `>=` false matches
+        before = code[m.start():]
+        if re.match(r"[@$]{0,2}[A-Za-z_$\w]*\s*[=!<>]=\s*", before):
+            continue
+        assigns.append((m.group(2), idx + 1, _indent(ctx.lines[idx])))
+    if not assigns:
+        return None, None
+    rhs, lineno, ind = assigns[-1]
+    # A tainted assignment survives a later clean one nested deeper:
+    # walk back for the latest tainted assignment that no assignment
+    # between it and the last one shadows (a same-or-outer-indent
+    # assignment in between always runs, so it shadows).
+    for k in range(len(assigns) - 2, -1, -1):
+        e_rhs, e_lineno, e_ind = assigns[k]
+        if e_ind >= ind:
+            continue
+        if any(assigns[j][2] <= e_ind
+               for j in range(k + 1, len(assigns) - 1)):
+            continue
+        full = _go_collect_rhs(ctx, e_rhs, e_lineno)
+        tv, ts = ctx.flow(_strip_strings(full), e_lineno)
+        if tv or ts:
+            rhs, lineno, ind = e_rhs, e_lineno, e_ind
+            break
+    # Aliases: f2 := f1 resolves to f1's filter (depth-limited, and a
+    # cycle such as f1 := f2; f2 := f1 stops at the first repeat).
+    alias_target = None
+    alias_lineno = None
+    bare = re.fullmatch(r"\s*([A-Za-z_]\w*)\s*;?\s*", rhs)
+    if bare and _depth < 4 and var not in _seen:
+        alias_target = bare.group(1)
+        alias_lineno = lineno
+        r2, l2 = _go_var_rhs(ctx, alias_target, lineno, _depth + 1,
+                             _seen + (var,))
+        if r2 is not None:
+            rhs, lineno = r2, l2
+    rhs = _go_collect_rhs(ctx, rhs, lineno)
+    # Indexed map writes populate the filter after its assignment
+    # (and, for an alias, after the alias — both names share the map).
+    write_from = alias_lineno if alias_target else lineno
+    writes = []
+    for idx in range(write_from, upto - 1):
+        code = _code_line(ctx.lines[idx], "go")
+        m = re.search(_GO_MAP_WRITE_RE, code)
+        if m and (m.group(1) == var or m.group(1) == alias_target):
+            writes.append(code)
+    if writes:
+        rhs = rhs + "\n" + "\n".join(writes)
+    return rhs, lineno
+
+
+def _go_var_in_scope(ctx, var, upto):
+    """True if `var`'s taint at line `upto` comes from this function.
+
+    A same-named variable tainted in another function (or an unseeded
+    parameter) must not flag this sink: the file-wide taint map does
+    not track function scope, so a `filter` tainted in func a would
+    otherwise flag a clean `filter` parameter in func b. A parameter
+    the inter-procedural pass seeded as tainted (every call site passes
+    tainted data) is in scope for its own function's lines.
+    """
+    rhs, _lineno = _go_var_rhs(ctx, var, upto)
+    if rhs is not None:
+        return True
+    for (name, start, end, _desc) in ctx.scoped:
+        if name == var and start < upto <= end + 1:
+            return True
+    return False
+
+
+def _go_call_text(ctx, i, m):
+    """Full text of the sink call starting at match `m` on line `i`.
+
+    A Mongo call split across lines (filter on a continuation line)
+    is one call: collect lines until the delimiters balance. The
+    finding is still reported on the sink line.
+    """
+    text = _code_line(ctx.lines[i - 1][m.start():], "go")
+    depth = _go_balance(text)
+    j = i  # 0-based index of the next line
+    while depth > 0 and j < len(ctx.lines):
+        nxt = _code_line(ctx.lines[j], "go")
+        text += "\n" + nxt
+        depth += _go_balance(nxt)
+        j += 1
+    return text
+
+
+def _go_filter_arg(call_text):
+    """Filter argument of a mongo-driver call.
+
+    The filter is the argument after the context (Find(ctx, filter,
+    ...)); when no context is passed it is the first argument. The
+    update document and options are not the filter, so a tainted
+    update with a literal filter stays silent. Returns the whole call
+    text when it cannot be parsed, so a malformed call is still
+    checked in full.
+    """
+    open_idx = call_text.find("(")
+    if open_idx < 0:
+        return call_text
+    depth = 0
+    in_str = None
+    close_idx = -1
+    j = open_idx
+    while j < len(call_text):
+        ch = call_text[j]
+        if in_str:
+            if ch == "\\":
+                j += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch in "\"'`":
+            in_str = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                close_idx = j
+                break
+        j += 1
+    if close_idx < 0:
+        return call_text
+    parts = _split_top_level_args(call_text[open_idx + 1:close_idx])
+    if not parts:
+        return call_text
+    if len(parts) > 1 and re.match(
+            r"\s*(?:context\.|ctx|c)\b", parts[0]):
+        return parts[1]
+    return parts[0]
+
+
 def rule_NOSQL001(ctx):
     """User input flowing into a MongoDB-style query."""
     out = []
@@ -5966,6 +6234,13 @@ def rule_NOSQL001(ctx):
     # to files that use the MongoDB library (not e.g. Doctrine ORM repos).
     if ctx.lang == "php" and not any("MongoDB" in l for l in ctx.lines):
         return out
+    # Same gate for Go: .Find/.FindOne/... exist on other types too, so
+    # only files importing the mongo-driver are in scope. NOTE: the gate
+    # is file-wide — a .Find on a non-Mongo receiver still fires when
+    # the file imports mongo-driver (issue #157 review #10). Checking
+    # the receiver's type is a separate design decision, not done here.
+    if ctx.lang == "go" and not any("mongo-driver" in l for l in ctx.lines):
+        return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(sink, line)
         if not m:
@@ -5973,13 +6248,66 @@ def rule_NOSQL001(ctx):
         args = line[m.start():]
         if ctx.lang == "php":
             args = _PHP_SCALAR_SRC_RE.sub("0", args)
+        checked = args
+        taint_lineno = i
+        if ctx.lang == "go":
+            # The call may span lines and the filter may sit in a
+            # variable: collect the whole call, then check only its
+            # filter argument — a tainted update document or option
+            # must not flag a literal filter. Scalar casts stay silent.
+            args = _go_filter_arg(_go_call_text(ctx, i, m))
+            args = _go_strip_scalar(args)
+            checked = args
         taint_var, taint_src = ctx.flow(args, i)
+        if ctx.lang == "go" and taint_var and not _go_var_in_scope(
+                ctx, taint_var, i):
+            # Taint from a same-named variable in another function (or
+            # an unseeded parameter) is not this sink's data.
+            taint_var = taint_src = None
+        where_hit = "$where" in args
+        if ctx.lang == "go" and not (taint_var or taint_src):
+            # A filter held in a variable (filter := bson.M{...}) is not
+            # tainted: composite literals do not propagate taint (issue
+            # #222). Resolve each identifier in the filter against its
+            # last assignment and check that instead; string literals
+            # are stripped first so a variable name quoted in the
+            # filter cannot match itself. Taint is read as of the
+            # assignment line, not the sink: a variable reassigned to
+            # clean data between the filter build and the sink was
+            # still tainted when the filter was built.
+            for name in re.findall(r"[A-Za-z_]\w*",
+                                   _strip_strings(args)):
+                rhs, assign_lineno = _go_var_rhs(ctx, name, i)
+                if rhs is None:
+                    continue
+                if "$where" in rhs:
+                    where_hit = True
+                checked = _go_strip_scalar(_strip_strings(rhs))
+                taint_var, taint_src = ctx.flow(checked, assign_lineno)
+                if taint_var and not _go_var_in_scope(
+                        ctx, taint_var, assign_lineno):
+                    taint_var = taint_src = None
+                    continue
+                if taint_var or taint_src:
+                    taint_lineno = assign_lineno
+                    break
         if (ctx.lang == "php" and taint_var
                 and _PHP_SCALAR_ONLY_RE.fullmatch(
                     ctx.taint_asof(i).get(taint_var, ""))):
             # $uid = (int)$_GET['id'] carries a scalar, not a structure
             taint_var = taint_src = None
-        if taint_var or taint_src or "$where" in args:
+        if ctx.lang == "go" and taint_var:
+            # n := strconv.Atoi(r.FormValue("n")) carries a scalar, not
+            # a structure — same idea as the PHP check above. Only
+            # suppress when every tainted variable in the checked text
+            # is a scalar cast; a genuinely tainted one keeps the hit.
+            tainted_here = ctx.taint_asof(taint_lineno)
+            mentioned = [v for v in tainted_here if word_in(checked, v)]
+            if mentioned and all(
+                    _GO_SCALAR_ONLY_RE.fullmatch(tainted_here[v] or "")
+                    for v in mentioned):
+                taint_var = taint_src = None
+        if taint_var or taint_src or where_hit:
             out.append(ctx.hit(
                 "NOSQL001", "high", "NoSQL injection (query from input)",
                 i,
@@ -9774,7 +10102,7 @@ RULES = [
     ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
     ("DESER001", ("js", "py", "php"), rule_DESER001),
-    ("NOSQL001", ("js", "py", "php"), rule_NOSQL001),
+    ("NOSQL001", ("js", "py", "php", "go"), rule_NOSQL001),
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php", "go"), rule_ZIP001),

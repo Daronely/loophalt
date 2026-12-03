@@ -6,6 +6,21 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
+  FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
+  UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|
+  CountDocuments)(...)` calls in files importing `mongo-driver` now
+  fire NOSQL001 (high) when the filter carries request data
+  (`r.FormValue` / `r.URL.Query()`), including a filter held in a
+  variable (`filter := bson.M{...}` — resolved to its last assignment,
+  with taint retained when that assignment sits in a conditional
+  branch, since composite literals do not propagate taint). Multiline
+  filters, map-index writes, alias chains and `req`/`request`
+  receivers are handled; scalar casts (`strconv.Atoi` and friends)
+  stay silent, and only the filter argument is checked. A literal
+  filter and a filter rebuilt from literals stay clean, as does a
+  `Find` on a non-mongo type. Go fixtures extended and covered by
+  selftest; `scan --rules` lists NOSQL001 with `go`.
 - **ZIP001 ported to Go (fixes #158)** — `os.Create` / `os.OpenFile` /
   `os.WriteFile` whose path is built from a zip/tar member name (`f.Name`,
   `hdr.Name`, or a variable assigned from one) now fire ZIP001 (high,
