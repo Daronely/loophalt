@@ -4111,6 +4111,51 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_ruby_pctq_strings(self):
+        """Ruby %Q{} interpolated strings (issue #202): %Q with any
+        delimiter is tracked as a formatted variable exactly like the
+        double-quoted form, %q stays silent, a %Q literal without
+        interpolation stays silent, and a %Q assignment reassigned to
+        a constant stays silent."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "q = %Q{SELECT * FROM users WHERE id = #{current_user.id}}\n"  # 1
+            "User.where(q)\n"                                               # 2 SQLI005
+            "q2 = %Q(SELECT * FROM users WHERE id = #{current_user.id})\n" # 3
+            "User.where(q2)\n"                                              # 4 SQLI005
+            "q3 = %Q[SELECT * FROM users WHERE id = #{current_user.id}]\n" # 5
+            "User.where(q3)\n"                                              # 6 SQLI005
+            "s = %q{SELECT * FROM users WHERE id = #{current_user.id}}\n"  # 7
+            "User.where(s)\n"                                               # 8 silent (%q)
+            "c = %Q{SELECT * FROM users WHERE id = 1}\n"                   # 9
+            "User.where(c)\n"                                               # 10 silent (no interp)
+            "r = %Q{SELECT * FROM users WHERE id = #{current_user.id}}\n"  # 11
+            "r = \"active = 1\"\n"                                          # 12 reassigned clean
+            "User.where(r)\n"                                               # 13 silent
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for ln in (2, 4, 6):
+                self.assertIn(("SQLI005", ln), by_key,
+                              f"SQLI005 line {ln} missing")
+                self.assertEqual(by_key[("SQLI005", ln)].severity, "high")
+            for ln in (8, 10, 13):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            # the file-wide formatted set tracks %Q and drops %q / plain %Q
+            self.assertEqual(
+                loophole.find_formatted_vars(src.splitlines(), "rb"),
+                {"q", "q2", "q3", "r"})
+        finally:
+            os.unlink(path)
+
+
     def test_taint_is_position_aware(self):
         """Taint is evaluated as of the sink line (issue #70): a sink above
         the tainted assignment, or after a reassignment to a literal, is

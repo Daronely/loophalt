@@ -235,6 +235,19 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   fix text (build-tag / flag-gate the debug server, or serve it on a
   separate localhost-only listener). Go fixture coverage added to
   `go_vuln.go`; clean Go fixtures stay silent.
+### Bug fixes
+
+- **Ruby `%Q{}` interpolated strings are tracked as formatted
+  strings (fixes #202)** — the formatted-string detection and
+  `Ctx.formatted_asof()` only recognised the double-quoted and
+  backtick forms, so `q = %Q{...#{...}}` followed by `User.where(q)`
+  was missed even though the identical double-quoted version fired
+  SQLI005. Both now reuse `_rb_interp_present()`, which already
+  knows `%Q` (any delimiter) and stays silent for `%q`, `%w` and
+  `%i`; `%x` and bare `%()` interpolate too, so they are tracked as
+  well. Fixtures and a dedicated selftest cover `%Q{}`, `%Q()`,
+  `%Q[]`, `%q{}` silence, and reassignment to a constant.
+
 ## 1.4.0 — 2026-12-01
 
 ### Renamed

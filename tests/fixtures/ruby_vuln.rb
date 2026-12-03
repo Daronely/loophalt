@@ -13,6 +13,11 @@ User.where("name = ?", name) # safe: placeholder
 q = "SELECT * FROM users WHERE name = '#{name}'" # formatted
 User.where(q) # SQLI005 (formatted var)
 
+q2 = %Q{SELECT * FROM users WHERE id = #{current_user.id}} # formatted
+User.where(q2) # SQLI005 (formatted var, %Q{})
+q3 = %Q(SELECT * FROM users WHERE id = #{current_user.id}) # formatted
+User.where(q3) # SQLI005 (formatted var, %Q())
+
 cmd = params[:cmd] # tainted
 system(cmd) # CMD005 critical (tainted)
 system("ls #{params[:dir]}") # CMD005 (interpolation)

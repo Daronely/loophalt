@@ -2176,8 +2176,6 @@ def _formatted_sites(lines, lang):
             rf"(\$[A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\.\s*(?![\s'\"])",
             rf"(\$[A-Za-z_]\w*)\s*{eq}\s*\$[A-Za-z_]\w*(?:->\w+|\[\s*['\"]?\w+['\"]?\s*\])*\s*\.\s*['\"]",
         ],
-        # Ruby: double-quoted / backtick string with #{...} interpolation.
-        "rb": [r"([A-Za-z_]\w*)\s*=\s*(?:\"[^\"]*#\{|`[^`]*#\{)"],
         # C#: $"..." interpolation, string.Format(...), and "..." + var
         # concatenation. `var`/`string` prefixes are skipped by the
         # search, which lands on the variable name.
@@ -2197,6 +2195,17 @@ def _formatted_sites(lines, lang):
             rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:{dq}\s*\.\s*(?:to_string|to_owned)\s*\(\s*\)|String::from\s*\(\s*{dq}\s*\))\s*\+\s*(?![\s\"`])",
         ],
     }
+    if lang == "rb":
+        # Ruby: any interpolating string form — "...", `...`, %Q, %x,
+        # bare %() — with live #{...}. A line regex cannot see paired
+        # %Q delimiters (braces nest), so reuse _rb_interp_present,
+        # which already knows %Q (and stays silent for %q, %w, %i).
+        for idx, line in enumerate(lines):
+            m = re.search(r"([A-Za-z_]\w*)\s*=(?!=)\s*(.+)",
+                          _code_line(line, lang))
+            if m and _rb_interp_present(m.group(2)):
+                sites.append((m.group(1), idx))
+        return sites
     sites = []
     lang_pats = pats.get(lang)
     if not lang_pats:
@@ -2333,7 +2342,7 @@ class Ctx:
                     if not m:
                         continue
                     var, op, rhs = m.group(1), m.group(2), m.group(3)
-                    if _rb_interp_present(rhs) and ('"' in rhs or "`" in rhs):
+                    if _rb_interp_present(rhs):
                         state.add(var)
                     elif op == "=":
                         state.discard(var)

@@ -22,6 +22,11 @@ Open3.capture3("ls", "-la")
 `ls -la`
 %x[ls -la]
 
+q = %q{SELECT * FROM users WHERE id = #{current_user.id}}
+User.where(q) # safe: %q does not interpolate
+q2 = %Q{SELECT * FROM users WHERE id = 1}
+User.where(q2) # safe: %Q without interpolation is constant
+
 eval("1 + 1")
 
 data = JSON.parse(params[:payload])
