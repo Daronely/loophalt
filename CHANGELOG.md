@@ -247,6 +247,22 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `%i`; `%x` and bare `%()` interpolate too, so they are tracked as
   well. Fixtures and a dedicated selftest cover `%Q{}`, `%Q()`,
   `%Q[]`, `%q{}` silence, and reassignment to a constant.
+  **Bot review on PR #250:** `_rb_statements()` now splits on `;`
+  and newlines outside string spans, so a `;` inside a `%Q`
+  literal (or a `;` delimiter) no longer splits the assignment
+  and a multi-line `%Q` assignment is one statement; a `#` on a
+  continuation line is string content, not a comment
+  (`_rb_code_text()`); `#{` preceded by an even run of backslashes
+  is live interpolation; `||=`/`&&=` leave formatted state alone
+  (matching taint handling); `=>` and `==` are not assignments;
+  hash-literal values are bound parameters, so a variable holding a
+  hash stays silent at `where()` even when tainted; formatted state
+  is computed only through statements before the sink call on its
+  own line; `CACHE_VERSION` bumped 15 → 16 so pre-fix caches are
+  rescanned. Not fixed: a `%Q` (or `"..."`) interpolation whose
+  value is used as a non-string (e.g. `.length`) still flags —
+  that needs type knowledge the scanner does not have, and the
+  double-quoted form behaves the same way today.
 
 ## 1.4.0 — 2026-12-01
 

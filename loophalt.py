@@ -87,7 +87,7 @@ VERSION = "1.4.0"
 # too, nested sinks are reported, sink-shaped text in strings/comments
 # stays silent, and distinct same-line sinks keep separate findings —
 # so caches written before these changes are rescanned.
-CACHE_VERSION = 15
+CACHE_VERSION = 16
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -938,8 +938,21 @@ def _rb_mask_regex_literals(text):
 
 
 def _rb_has_live_interp(span_text):
-    """True if an interpolating string span holds an unescaped #{...}."""
-    return re.search(r"(?<!\\)#\{", span_text) is not None
+    """True if an interpolating string span holds an unescaped #{...}.
+
+    A `#{` is escaped only by an ODD run of immediately preceding
+    backslashes: `\\#{...}` is an escaped backslash followed by live
+    interpolation, so it still counts.
+    """
+    for m in re.finditer(r"#\{", span_text):
+        backslashes = 0
+        j = m.start() - 1
+        while j >= 0 and span_text[j] == "\\":
+            backslashes += 1
+            j -= 1
+        if backslashes % 2 == 0:
+            return True
+    return False
 
 
 def _rb_strip_literals(text):
@@ -1203,39 +1216,42 @@ def _rs_extractor_param(part):
     return None
 
 
-def _rb_code_line(line):
-    """Ruby line with comments stripped, string-aware.
+def _rb_code_text(text):
+    """Ruby text with comments stripped, string-aware across lines.
 
     `#` starts a comment only outside a string: a `#` inside
     `"..."`, `'...'` or backticks is literal text (e.g. `"user #1"`),
-    and `#{...}` inside `"..."`/backticks is live interpolation that
+    and `#{...}` inside `"..."/backticks is live interpolation that
     must survive. `%x`/`%q`/`%Q`/`%w`/`%i`/`%r`/`%s` literals are
     consumed as strings too, so a `#` inside `%x[echo #tag]` does not
-    truncate the command.
+    truncate the command. Unlike the old per-line stripper, a string
+    opened on one line keeps consuming later lines until it closes,
+    so a `#` (or `#{...}`) on a continuation line of a multi-line
+    `%Q{...}` is string content, not a comment.
     """
     out = []
-    i, n = 0, len(line)
+    i, n = 0, len(text)
     pairs = {"(": ")", "[": "]", "{": "}", "<": ">"}
 
     def _consume_string(j, quote):
         """Copy a quoted string starting at j; return the end index."""
-        out.append(line[j])
+        out.append(text[j])
         j += 1
         while j < n:
-            c = line[j]
+            c = text[j]
             if c == "\\":
-                out.append(line[j:j + 2])
+                out.append(text[j:j + 2])
                 j += 2
                 continue
             if quote in "\"`" and c == "#" and j + 1 < n \
-                    and line[j + 1] == "{":
+                    and text[j + 1] == "{":
                 out.append("#{")
                 j += 2
                 depth = 1
                 while j < n and depth:
-                    c2 = line[j]
+                    c2 = text[j]
                     if c2 == "\\":
-                        out.append(line[j:j + 2])
+                        out.append(text[j:j + 2])
                         j += 2
                         continue
                     if c2 in "\"'`":
@@ -1257,23 +1273,23 @@ def _rb_code_line(line):
     def _consume_percent(j):
         """Copy a %x/%q/... (or bare %...) literal starting at j.
 
-        Returns the end index. The delimiter is line[j+2] after a kind
-        letter (%x, %q, ...), or line[j+1] for a bare %() literal.
+        Returns the end index. The delimiter is text[j+2] after a kind
+        letter (%x, %q, ...), or text[j+1] for a bare %() literal.
         """
-        if line[j + 1] in "xqQwirs":
-            d = line[j + 2]
-            out.append(line[j:j + 3])
+        if text[j + 1] in "xqQwirs":
+            d = text[j + 2]
+            out.append(text[j:j + 3])
             j += 3
         else:
-            d = line[j + 1]
-            out.append(line[j:j + 2])
+            d = text[j + 1]
+            out.append(text[j:j + 2])
             j += 2
         if d in pairs:
             depth = 1
             while j < n:
-                c = line[j]
+                c = text[j]
                 if c == "\\":
-                    out.append(line[j:j + 2])
+                    out.append(text[j:j + 2])
                     j += 2
                     continue
                 if c == d:
@@ -1287,9 +1303,9 @@ def _rb_code_line(line):
                 j += 1
             return j
         while j < n:
-            c = line[j]
+            c = text[j]
             if c == "\\":
-                out.append(line[j:j + 2])
+                out.append(text[j:j + 2])
                 j += 2
                 continue
             out.append(c)
@@ -1299,7 +1315,7 @@ def _rb_code_line(line):
         return j
 
     while i < n:
-        ch = line[i]
+        ch = text[i]
         if ch in "\"'`":
             i = _consume_string(i, ch)
             continue
@@ -1307,20 +1323,24 @@ def _rb_code_line(line):
             # %x/%q/%w/... or bare %(...) string literal — but only in
             # value position, not `a % b` (modulo): the previous
             # non-space char must not end an expression.
-            nxt = line[i + 1]
+            nxt = text[i + 1]
             if (nxt in "xqQwirs" and i + 2 < n
-                    and not line[i + 2].isalnum()
-                    and line[i + 2] not in " \t\r\n") \
+                    and not text[i + 2].isalnum()
+                    and text[i + 2] not in " \t\r\n") \
                     or (nxt not in " \t\r\n" and not nxt.isalnum()
                         and nxt not in "\"'`"):
                 k = i - 1
-                while k >= 0 and line[k] in " \t":
+                while k >= 0 and text[k] in " \t\r\n":
                     k -= 1
-                if k < 0 or line[k] in "=([,{;!&|<>+-*/%?:~^":
+                if k < 0 or text[k] in "=([,{;!&|<>+-*/%?:~^":
                     i = _consume_percent(i)
                     continue
         if ch == "#":
-            break
+            # Comment runs to the end of this line only; the newline
+            # itself is kept so later lines keep their positions.
+            j = text.find("\n", i)
+            i = n if j == -1 else j
+            continue
         out.append(ch)
         i += 1
     return "".join(out)
@@ -1381,6 +1401,11 @@ def _strip_line_comment(line, markers, lang=None):
             return line[:i]
         i += 1
     return line
+
+
+def _rb_code_line(line):
+    """Ruby line with comments stripped, string-aware."""
+    return _rb_code_text(line)
 
 
 def _code_line(line, lang):
@@ -1454,31 +1479,39 @@ def _assign_match(code, pat, lang=None):
     return None
 
 
+def _rb_statement_spans(code):
+    """[(start_offset, statement)] for each `;`/newline-separated part.
+
+    Splitting is string-aware via `_rb_string_spans`, so a `;` or
+    newline inside a `%Q{...; ...}` literal (any delimiter) never
+    splits it, while a multi-line `%Q` assignment stays one statement
+    and a newline between two real statements still separates them.
+    """
+    spans = _rb_string_spans(code)
+    parts, start, i, s = [], 0, 0, 0
+    while i < len(code):
+        while s < len(spans) and spans[s][1] <= i:
+            s += 1
+        if s < len(spans) and spans[s][0] <= i < spans[s][1]:
+            i = spans[s][1]
+            continue
+        if code[i] in ";\n":
+            parts.append((start, code[start:i]))
+            start = i + 1
+        i += 1
+    parts.append((start, code[start:]))
+    return [(o, p) for o, p in parts if p.strip()]
+
+
 def _rb_statements(code):
-    """Split Ruby code on `;` outside string literals.
+    """Split Ruby code on `;` and newlines outside string literals.
 
     One physical line can hold several statements (`a = 1; b =
     params[:x]`); taint must be tracked per statement, in order, or a
     later statement's source taints the wrong variable and the earlier
     statement's clean reassignment is never seen.
     """
-    parts, start, i, in_str = [], 0, 0, None
-    while i < len(code):
-        ch = code[i]
-        if in_str:
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == in_str:
-                in_str = None
-        elif ch in "\"'`":
-            in_str = ch
-        elif ch == ";":
-            parts.append(code[start:i])
-            start = i + 1
-        i += 1
-    parts.append(code[start:])
-    return [p for p in parts if p.strip()]
+    return [stmt for _, stmt in _rb_statement_spans(code)]
 
 
 def _copy_assign(code, lang):
@@ -2200,11 +2233,30 @@ def _formatted_sites(lines, lang):
         # bare %() — with live #{...}. A line regex cannot see paired
         # %Q delimiters (braces nest), so reuse _rb_interp_present,
         # which already knows %Q (and stays silent for %q, %w, %i).
-        for idx, line in enumerate(lines):
-            m = re.search(r"([A-Za-z_]\w*)\s*=(?!=)\s*(.+)",
-                          _code_line(line, lang))
-            if m and _rb_interp_present(m.group(2)):
-                sites.append((m.group(1), idx))
+        # Statements are split from the joined text, so a %Q literal
+        # spanning lines — or holding a `;` — stays one statement.
+        # `=>` and `==` are not assignments, and a hash literal's
+        # values are bound parameters at a where() sink, not SQL text.
+        sites = []
+        text = _rb_code_text("\n".join(lines))
+        line_starts = [0]
+        for i, ch in enumerate(text):
+            if ch == "\n":
+                line_starts.append(i + 1)
+        for off, stmt in _rb_statement_spans(text):
+            m = re.search(
+                r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=(?![=>]))\s*(.+)",
+                stmt, re.DOTALL)
+            if not m:
+                continue
+            var, op, rhs = m.group(1), m.group(2), m.group(3)
+            if op != "=" or rhs.strip().startswith("{"):
+                continue
+            if _rb_interp_present(rhs):
+                ln = 1
+                while ln < len(line_starts) and line_starts[ln] <= off:
+                    ln += 1
+                sites.append((var, ln - 1))
         return sites
     sites = []
     lang_pats = pats.get(lang)
@@ -2302,8 +2354,13 @@ class Ctx:
         self._asof_state = {}
         self._asof_origin = {}
         self._seed_saved = {}    # scoped-seed index -> prior taint (or None)
-        self._fmt_asof_line = 0  # lines replayed into _fmt_asof_state
+        self._fmt_asof_line = 0  # lines replayed into _fmt_asof_state (rs)
         self._fmt_asof_state = set()
+        self._fmt_stmts = None  # [(lineno, col, stmt)] built once (rb)
+        self._fmt_idx = 0       # statements replayed so far (rb)
+        self._fmt_pos = (0, 0)  # sink position state is current for (rb)
+        self._fmt_state = set()
+        self._fmt_hash_state = set()
         self._loop_tail_cache = {}  # loop head -> whole-body back-edge taint
         self._rb_code_lines = None  # comment-stripped lines, built once
 
@@ -2313,8 +2370,30 @@ class Ctx:
         return {name for name, start, end in self._fmt_scoped
                 if start <= idx <= end}
 
-    def formatted_asof(self, lineno):
-        """Formatted (interpolated-string) vars as of a sink line.
+    def _fmt_statements(self):
+        """[(lineno, col, stmt)] for the file, built once.
+
+        Statements are split from the comment-stripped whole text
+        (`_rb_code_text`), so a multi-line `%Q` assignment stays one
+        statement and each statement knows where it starts — the
+        incremental replay below can stop at a sink position.
+        """
+        if self._fmt_stmts is None:
+            code_text = _rb_code_text("\n".join(self.lines))
+            line_starts = [0]
+            for i, ch in enumerate(code_text):
+                if ch == "\n":
+                    line_starts.append(i + 1)
+            stmts, ln = [], 1
+            for off, stmt in _rb_statement_spans(code_text):
+                while ln < len(line_starts) and line_starts[ln] <= off:
+                    ln += 1
+                stmts.append((ln, off - line_starts[ln - 1], stmt))
+            self._fmt_stmts = stmts
+        return self._fmt_stmts
+
+    def _ruby_state_asof(self, lineno, col=None):
+        """(formatted, hash-holding) Ruby vars as of a sink position.
 
         `find_formatted_vars` is file-wide, so a variable interpolated
         later in the file — or reassigned to a constant before the sink
@@ -2322,32 +2401,50 @@ class Ctx:
         assignments in order instead: an interpolated-string assignment
         adds the name, a plain `=` reassignment to a non-interpolated
         value removes it, and `||=`/`&&=` leave it alone (conditional).
-        Other languages return the file-wide set here; their SQLi
-        rules use formatted_at() (function-scoped) instead.
+        A hash literal assignment marks the name as hash-holding (its
+        values are bound parameters at a where() sink) and clears the
+        formatted flag. A statement counts only when it starts before
+        the sink (lineno, col); with col=None the whole sink line
+        counts. Incremental like taint_asof (#228): only statements
+        since the last call are replayed, restarting when a caller
+        moves backwards. Other languages keep the file-wide set.
         """
+        if self.lang != "rb":
+            return set(self.formatted), set()
+        limit = (lineno, col if col is not None else float("inf"))
+        if limit < self._fmt_pos:
+            self._fmt_idx = 0
+            self._fmt_state = set()
+            self._fmt_hash_state = set()
+        stmts = self._fmt_statements()
+        while self._fmt_idx < len(stmts):
+            slineno, scol, stmt = stmts[self._fmt_idx]
+            if (slineno, scol) >= limit:
+                break
+            m = re.search(
+                r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=(?![=>]))\s*(.+)",
+                stmt, re.DOTALL)
+            if m:
+                var, op, rhs = m.group(1), m.group(2), m.group(3)
+                if rhs.strip().startswith("{"):
+                    if op == "=":
+                        self._fmt_state.discard(var)
+                        self._fmt_hash_state.add(var)
+                elif _rb_interp_present(rhs):
+                    if op == "=":
+                        self._fmt_state.add(var)
+                        self._fmt_hash_state.discard(var)
+                elif op == "=":
+                    self._fmt_state.discard(var)
+                    self._fmt_hash_state.discard(var)
+            self._fmt_idx += 1
+        self._fmt_pos = limit
+        return set(self._fmt_state), set(self._fmt_hash_state)
+
+    def formatted_asof(self, lineno, col=None):
+        """Formatted (interpolated-string) vars as of a sink line."""
         if self.lang == "rb":
-            # Incremental like taint_asof: replay only the lines since the
-            # last call, restarting when a caller moves backwards. Rules
-            # scan lines in order, so a sink usually adds a few lines.
-            if lineno < self._fmt_asof_line:
-                self._fmt_asof_line = 0
-                self._fmt_asof_state = set()
-            state = self._fmt_asof_state
-            while self._fmt_asof_line < lineno \
-                    and self._fmt_asof_line < len(self.lines):
-                code = _code_line(self.lines[self._fmt_asof_line], "rb")
-                for stmt in _rb_statements(code):
-                    m = re.search(
-                        r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=)\s*(.+)", stmt)
-                    if not m:
-                        continue
-                    var, op, rhs = m.group(1), m.group(2), m.group(3)
-                    if _rb_interp_present(rhs):
-                        state.add(var)
-                    elif op == "=":
-                        state.discard(var)
-                self._fmt_asof_line += 1
-            return set(state)
+            return self._ruby_state_asof(lineno, col)[0]
         if self.lang == "rs":
             # Same replay for Rust: a format!/concat assignment adds the
             # name, a plain `=` reassignment to a non-built value removes
@@ -2386,6 +2483,13 @@ class Ctx:
                 self._fmt_asof_line += 1
             return set(state)
         return set(self.formatted)
+
+    def hash_vars_asof(self, lineno, col=None):
+        """Vars holding a hash literal as of a sink line (Ruby)."""
+        if self.lang != "rb":
+            return set()
+        return self._ruby_state_asof(lineno, col)[1]
+
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None,
             cwe=None, call=None):
@@ -3055,6 +3159,12 @@ def _sqli_rb(ctx):
             seen.add(args)
             first = _first_arg(args).strip()
             taint_var, taint_src = ctx.flow(args, i)
+            # State as of the sink call itself: statements after it on
+            # the same line must not leak in (a later %Q assignment
+            # cannot taint this call, a later clean reassignment
+            # cannot hide it). A variable holding a hash literal is
+            # a bound condition, not SQL text, in either branch.
+            formatted, hash_vars = ctx._ruby_state_asof(i, _m.start())
             if _rb_interp_present(first):
                 # "name = '#{name}'" / "id = #{params[:id]}": interpolation
                 # builds SQL from code — the variable may be user input.
@@ -3068,14 +3178,15 @@ def _sqli_rb(ctx):
                                    taint=_taint_note(
                                        *_rb_interp_flow(ctx, first, i),
                                        "where")))
-            elif first in ctx.formatted_asof(i):
+            elif first in formatted and first not in hash_vars:
                 out.append(ctx.hit("SQLI005", "high",
                                    "SQL injection via interpolated string (Ruby)",
                                    i, SQLI_WHY, SQLI_FIX,
                                    taint=_taint_note(taint_var, taint_src,
                                                      "where")))
             elif (taint_var or taint_src) and "?" not in args \
-                    and not _rb_hash_condition(args):
+                    and not _rb_hash_condition(args) \
+                    and taint_var not in hash_vars:
                 # hash conditions (where(name: x)) are parameterized and
                 # safe; a bare tainted variable — or a direct source such
                 # as params[:query] with no variable — as the query is not.

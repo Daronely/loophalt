@@ -4155,6 +4155,76 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_ruby_pctq_bot_review(self):
+        """Bot review on PR #250 (issue #202 follow-ups): a `;` inside
+        a %Q literal (or a `;` delimiter) must not split the
+        assignment, a %Q literal spanning lines is tracked, an even
+        run of backslashes before `#{` is live interpolation, `||=`
+        leaves formatted state alone, hash-literal values are bound
+        parameters (even when tainted), `=>` and `==` are not
+        assignments, and only statements before the sink call on its
+        own line count."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "q = %Q{SELECT * FROM users; WHERE id = #{current_user.id}}\n"  # 1
+            "User.where(q)\n"                                                # 2 SQLI005
+            "q2 = %Q;SELECT * FROM users WHERE id = #{current_user.id};\n"  # 3
+            "User.where(q2)\n"                                               # 4 SQLI005
+            "q3 = %Q{\n"                                                     # 5
+            "  SELECT * FROM users\n"                                        # 6
+            "  WHERE id = #{current_user.id}\n"                              # 7
+            "}\n"                                                             # 8
+            "User.where(q3)\n"                                               # 9 SQLI005
+            "s = \"safe\"\n"                                                 # 10
+            "s ||= %Q{SELECT #{current_user.id}}\n"                         # 11
+            "User.where(s)\n"                                                # 12 silent (||=)
+            "t = %Q{SELECT #{current_user.id}}\n"                           # 13
+            "t ||= \"safe\"\n"                                               # 14
+            "User.where(t)\n"                                                # 15 SQLI005
+            "conds = {name: %Q{#{current_user.id}}}\n"                      # 16
+            "User.where(conds)\n"                                            # 17 silent (hash)
+            "conds2 = {name: %Q{#{params[:id]}}}\n"                         # 18
+            "User.where(conds2)\n"                                           # 19 silent (hash)
+            "q4 = \"SELECT * FROM users\"\n"                                # 20
+            "foo(q4 => %Q{#{current_user.id}})\n"                           # 21
+            "User.where(q4)\n"                                               # 22 silent (=>)
+            "r = \"active = 1\"\n"                                           # 23
+            "if r == %Q{active = #{current_user.id}}\n"                     # 24
+            "end\n"                                                          # 25
+            "User.where(r)\n"                                                # 26 silent (==)
+            "e = %Q{a \\#{current_user.id}}\n"                              # 27
+            "User.where(e)\n"                                                # 28 silent (escaped)
+            "f = %Q{a \\\\#{current_user.id}}\n"                            # 29
+            "User.where(f)\n"                                                # 30 SQLI005
+            "g = \"safe\"\n"                                                 # 31
+            "User.where(g); g = %Q{#{current_user.id}}\n"                   # 32 silent
+            "h = %Q{#{current_user.id}}\n"                                  # 33
+            "User.where(h); h = \"safe\"\n"                                  # 34 SQLI005
+            "k = %Q{#{current_user.id}}; User.where(k)\n"                   # 35 SQLI005
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for ln in (2, 4, 9, 15, 30, 34, 35):
+                self.assertIn(("SQLI005", ln), by_key,
+                              f"SQLI005 line {ln} missing")
+                self.assertEqual(by_key[("SQLI005", ln)].severity, "high")
+            for ln in (12, 17, 19, 22, 26, 28, 32):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            # the file-wide formatted set tracks the multi-line and
+            # `;`-delimited %Q forms (and the same-line assignment on
+            # line 32, which as-of state at the sink excludes)
+            self.assertEqual(
+                loophole.find_formatted_vars(src.splitlines(), "rb"),
+                {"q", "q2", "q3", "t", "f", "g", "h", "k"})
+        finally:
+            os.unlink(path)
 
     def test_taint_is_position_aware(self):
         """Taint is evaluated as of the sink line (issue #70): a sink above
@@ -6138,14 +6208,14 @@ class TestCache(unittest.TestCase):
         and to 15 for the #386 review fixes (CMD001 reports every
         JS sink on a line too, nested sinks are reported, sink-shaped
         text in strings/comments stays silent, distinct same-line
-        sinks keep separate findings);
+        sinks keep separate findings), and to 16 when %Q interpolated
+        strings started counting as formatted strings (issue #202);
         the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 15,
-                         "CACHE_VERSION must be 15 after the issue #386 "
-                         "review fixes")
+        self.assertEqual(loophalt.CACHE_VERSION, 16,
+                         "CACHE_VERSION must be 16 after the %Q fix")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -6157,13 +6227,13 @@ class TestCache(unittest.TestCase):
             scan_json(d, "--cache", cache)
             with open(cache) as fh:
                 stored = json.load(fh)
-            stored["cache_version"] = 3
+            stored["cache_version"] = 4
             with open(cache, "w") as fh:
                 json.dump(stored, fh)
             _, data = scan_json(d, "--cache", cache)
             self.assertEqual(
                 data["summary"]["cached"], 0,
-                "cache_version 3 entries must be rescanned, not served")
+                "cache_version 4 entries must be rescanned, not served")
 
     def test_cache_with_baseline(self):
         """Baseline filtering applies after cache retrieval, so a warm
