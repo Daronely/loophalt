@@ -149,3 +149,8 @@ ${$varname} = 'y'; // DISP001 (braced variable variable, write)
 $x = $$varname; // DISP001 (variable variable, read)
 call_user_func('del_' . $_GET['suffix'], $x); // DISP001 (concatenated)
 call_user_func([$svc, $method], $x); // DISP001 (array callable, tainted method)
+
+// --- Issue #363: ASSERT001 ported to PHP ---
+assert($user->isAdmin()); // ASSERT001 (auth check stripped in production)
+assert($_GET['token'] === $expected); // ASSERT001 (token check, also CMP001)
+assert($_POST['password'] === $stored); // ASSERT001 (password check)
