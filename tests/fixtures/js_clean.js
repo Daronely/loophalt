@@ -2,6 +2,7 @@
 const express = require('express');
 const { execFile } = require('child_process');
 const jwt = require('jsonwebtoken');
+const vm = require('vm');
 const crypto = require('crypto');
 const helmet = require('helmet');
 
@@ -97,6 +98,11 @@ document.write('<p>hello</p>');
 function tick() {}
 setTimeout(() => tick(), 10);
 setTimeout(tick, 10);
+
+// Static code in the vm module — plain literals, must NOT flag (EVAL005-safe)
+vm.runInNewContext('1 + 1', {});
+vm.runInThisContext('console.log("hi")');
+vm.compileFunction('return 42', [], {});
 
 // RegExp from a literal pattern, or with the input escaped — must NOT flag (REDOS002-safe)
 const safeRe = new RegExp('^abc$');

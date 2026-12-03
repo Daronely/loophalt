@@ -4677,6 +4677,39 @@ def rule_EVAL002(ctx):
 
 
 # ---------------------------------------------------------------------------
+# EVAL005 — Node vm module executes user-controlled code (issue #365)
+# ---------------------------------------------------------------------------
+
+def rule_EVAL005(ctx):
+    """Node vm module executes user-controlled code (JS)."""
+    out = []
+    sinks = [
+        ("runInNewContext", r"\bvm\s*\.\s*runInNewContext"),
+        ("runInThisContext", r"\bvm\s*\.\s*runInThisContext"),
+        ("runInContext", r"\bvm\s*\.\s*runInContext"),
+        ("compileFunction", r"\bvm\s*\.\s*compileFunction"),
+    ]
+    for i, line in enumerate(ctx.lines, 1):
+        for name, pat in sinks:
+            if not re.search(pat + r"\s*\(", line):
+                continue
+            args = call_args(line, pat)
+            if args is None or not _dynamic_arg(ctx, args, i):
+                continue
+            first = _first_arg(args)
+            taint_var, taint_src = ctx.flow(first, i)
+            out.append(ctx.hit(
+                "EVAL005", "high", "Node vm module executes user-controlled code", i,
+                f"vm.{name}() compiles a string to code and executes "
+                "it — the same arbitrary-code-execution risk class "
+                "as eval(). A vm context is not a sandbox.",
+                "Never pass user-controlled code to the vm module. "
+                "Refactor to static functions or a lookup table.",
+                taint=_taint_note(taint_var, taint_src, f"vm.{name}()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # EVAL004 — Ruby eval / instance_eval on dynamic input
 # ---------------------------------------------------------------------------
 
@@ -9441,7 +9474,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 111 rules
+# Rule registry — 112 rules
 
 # ---------------------------------------------------------------------------
 
@@ -9485,6 +9518,7 @@ RULES = [
     ("EVAL002", ("js",), rule_EVAL002),
     ("EVAL003", ("php",), rule_EVAL003),
     ("EVAL004", ("rb",), rule_EVAL004),
+    ("EVAL005", ("js",), rule_EVAL005),
     ("EVAL006", ("py",), rule_EVAL006),
     ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
@@ -9629,7 +9663,7 @@ RULE_CWE = {
     "CRY004": "CWE-329", "CRY005": "CWE-327",
     # Code / eval injection (CWE-95); PHP external variable
     # modification (CWE-473); template injection (CWE-1336).
-    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL006": "CWE-706", "SSTI001": "CWE-1336",
+    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL005": "CWE-95", "EVAL006": "CWE-706", "SSTI001": "CWE-1336",
     "SSRF001": "CWE-918",
     "AUTH001": "CWE-306",
     "CORS001": "CWE-942", "CORS002": "CWE-942",
@@ -10009,7 +10043,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 111 rules, fired or not) stays fast. Returns {} when the file
+    all 112 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

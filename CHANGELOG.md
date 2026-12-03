@@ -15,6 +15,13 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `strings.HasPrefix` check) stays silent, as do fixed output paths and
   files with no archive import. Go fixtures extended and covered by
   selftest; 111 rules total, `CACHE_VERSION` 14.
+- **EVAL005 (fixes #365)** — new rule: Node `vm` module executes
+  user-controlled code — `vm.runInNewContext` / `runInThisContext` /
+  `runInContext` / `compileFunction` with a tainted or dynamically
+  built first (code) argument. A literal code string stays silent. A
+  `vm` context is not a sandbox, so the rule is high severity
+  (CWE-95), like EVAL002. JS fixtures added and covered by selftest;
+  112 rules total.
 - **C# support (fixes #42)** — `.cs` files are now detected and scanned:
   five new C# rules (SQLI006 `SqlCommand` / `CommandText` built from
   `$"…{…}"` interpolation, `+` concat or `string.Format`; CMD006
