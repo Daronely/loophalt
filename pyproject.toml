@@ -14,7 +14,7 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://frinjo.me/loophalt"
-Repository = "https://github.com/rootsiemen/loophalt"
+Repository = "https://github.com/loophalt/loophalt"
 
 [project.scripts]
 loophalt = "loophalt:main"

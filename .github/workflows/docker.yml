@@ -81,5 +81,5 @@ jobs:
           context: .
           push: true
           tags: |
-            ghcr.io/rootsiemen/loophalt:${{ github.ref_name }}
-            ghcr.io/rootsiemen/loophalt:latest
+            ghcr.io/loophalt/loophalt:${{ github.ref_name }}
+            ghcr.io/loophalt/loophalt:latest

@@ -1,4 +1,4 @@
-# Bash completion for loophalt (https://github.com/rootsiemen/loophalt).
+# Bash completion for loophalt (https://github.com/loophalt/loophalt).
 #
 # Install: copy this file into your bash-completion directory, then
 # start a new shell (or `source` it for the current session only):

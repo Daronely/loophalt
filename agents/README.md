@@ -1,7 +1,7 @@
 # Loophalt Agent
 
 An agent layer on top of **Loophalt**, the zero-dependency static
-security scanner ([github.com/rootsiemen/loophalt](https://github.com/rootsiemen/loophalt)).
+security scanner ([github.com/loophalt/loophalt](https://github.com/loophalt/loophalt)).
 
 The scanner finds vulnerabilities. The agent runs the workflow around
 it:

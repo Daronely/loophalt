@@ -7,7 +7,7 @@ that way: standard library only, Python 3.8+.
 ## Getting started
 
 ```bash
-git clone https://github.com/rootsiemen/loophalt
+git clone https://github.com/loophalt/loophalt
 cd loophalt
 python3 loophalt.py scan ./some-project
 python3 tests/selftest.py   # must pass before you open a PR

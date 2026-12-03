@@ -91,7 +91,7 @@ CACHE_VERSION = 16
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
-RULE_DOC_URL = "https://github.com/rootsiemen/loophalt"
+RULE_DOC_URL = "https://github.com/loophalt/loophalt"
 
 
 def rule_help_uri(rule_id):

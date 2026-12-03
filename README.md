@@ -1,11 +1,11 @@
 # 🕳️ Loophalt
 
-[![CI](https://github.com/rootsiemen/loophalt/actions/workflows/ci.yml/badge.svg)](https://github.com/rootsiemen/loophalt/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/rootsiemen/loophalt)](https://github.com/rootsiemen/loophalt/releases)
-[![License: MIT](https://img.shields.io/github/license/rootsiemen/loophalt)](LICENSE)
-[![Stars](https://img.shields.io/github/stars/rootsiemen/loophalt)](https://github.com/rootsiemen/loophalt/stargazers)
+[![CI](https://github.com/loophalt/loophalt/actions/workflows/ci.yml/badge.svg)](https://github.com/loophalt/loophalt/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/loophalt/loophalt)](https://github.com/loophalt/loophalt/releases)
+[![License: MIT](https://img.shields.io/github/license/loophalt/loophalt)](LICENSE)
+[![Stars](https://img.shields.io/github/stars/loophalt/loophalt)](https://github.com/loophalt/loophalt/stargazers)
 
-🌐 **Website:** https://frinjo.me/loophalt · 📦 **Latest release:** [v1.4.0](https://github.com/rootsiemen/loophalt/releases/tag/v1.4.0)
+🌐 **Website:** https://frinjo.me/loophalt · 📦 **Latest release:** [v1.4.0](https://github.com/loophalt/loophalt/releases/tag/v1.4.0)
 
 > **Renamed in v1.4.0:** Loophalt was previously called **Loophole**. Old
 > commands (`python3 loophole.py ...`), `.loophole.json` configs and
@@ -162,16 +162,16 @@ docker run --rm -v "$PWD:/src" loophalt scan /src
 ### Published image (GHCR)
 
 On every release, the smoke-tested image is published to GitHub
-Container Registry as `ghcr.io/rootsiemen/loophalt:<tag>` and
+Container Registry as `ghcr.io/loophalt/loophalt:<tag>` and
 `:latest` — no local build needed:
 
 ```bash
-docker pull ghcr.io/rootsiemen/loophalt:latest
-docker run --rm -v "$PWD:/src" ghcr.io/rootsiemen/loophalt:latest scan /src
+docker pull ghcr.io/loophalt/loophalt:latest
+docker run --rm -v "$PWD:/src" ghcr.io/loophalt/loophalt:latest scan /src
 ```
 
 For a specific release, replace `latest` with the tag, for
-example `ghcr.io/rootsiemen/loophalt:v1.2.0`. The entrypoint is
+example `ghcr.io/loophalt/loophalt:v1.2.0`. The entrypoint is
 the same (`python3 loophalt.py`), so all `scan` arguments work
 unchanged.
 
@@ -209,7 +209,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rootsiemen/loophalt@v1
+      - uses: loophalt/loophalt@v1
 ```
 
 Options (all optional):
@@ -237,7 +237,7 @@ Options (all optional):
 Example — scan only `src`, never block the build:
 
 ```yaml
-      - uses: rootsiemen/loophalt@v1
+      - uses: loophalt/loophalt@v1
         with:
           path: src
           fail-on-findings: "false"
@@ -246,7 +246,7 @@ Example — scan only `src`, never block the build:
 Example — adopt Loophalt on a legacy codebase with a baseline:
 
 ```yaml
-      - uses: rootsiemen/loophalt@v1
+      - uses: loophalt/loophalt@v1
         with:
           baseline: loophalt-baseline.json
 ```
@@ -264,7 +264,7 @@ build on day one. A `config` input works the same way for a
 `.loophalt.json` kept in a non-standard location:
 
 ```yaml
-      - uses: rootsiemen/loophalt@v1
+      - uses: loophalt/loophalt@v1
         with:
           config: config/loophalt.json
 ```
@@ -276,7 +276,7 @@ lines), with a parallel cached scan:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0   # --diff needs the base ref present locally
-      - uses: rootsiemen/loophalt@v1
+      - uses: loophalt/loophalt@v1
         with:
           diff: origin/main
           jobs: "4"
@@ -292,7 +292,7 @@ scanner, so leaving `jobs`/`max-size` out keeps the CLI defaults
 with `actions/upload-artifact` if you want to keep them:
 
 ```yaml
-      - uses: rootsiemen/loophalt@v1
+      - uses: loophalt/loophalt@v1
         with:
           junit: loophalt-junit.xml
           html: loophalt-report.html
@@ -311,7 +311,7 @@ Catch findings before they are committed, with the
 
 ```yaml
 repos:
-  - repo: https://github.com/rootsiemen/loophalt
+  - repo: https://github.com/loophalt/loophalt
     rev: v1.2.2
     hooks:
       - id: loophalt

@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Loophalt — Zero-Dependency Static Security Scanner</title>
 <meta name="description" content="Loophalt is a static security scanner in a single Python file with zero dependencies. 61 checks for secrets, injection, XSS and more across JavaScript/TypeScript, Python, Go and PHP — with taint tracking and a fix for every finding.">
-<link rel="icon" type="image/x-icon" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/favicon.ico">
-<link rel="icon" type="image/png" sizes="32x32" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/favicon-32.png">
-<link rel="icon" type="image/png" sizes="192x192" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/favicon-192.png">
-<link rel="apple-touch-icon" sizes="180x180" href="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/apple-touch-icon.png">
+<link rel="icon" type="image/x-icon" href="https://raw.githubusercontent.com/loophalt/loophalt/main/assets/favicon.ico">
+<link rel="icon" type="image/png" sizes="32x32" href="https://raw.githubusercontent.com/loophalt/loophalt/main/assets/favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="https://raw.githubusercontent.com/loophalt/loophalt/main/assets/favicon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="https://raw.githubusercontent.com/loophalt/loophalt/main/assets/apple-touch-icon.png">
 <style>
 :root{
   --bg:#0a0c10; --bg2:#0d1117; --panel:#0d1117; --panel2:#11161f;
@@ -142,7 +142,7 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
 
 <nav>
   <div class="wrap nav-in">
-    <a class="brand" href="/"><img src="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/logo.png" alt="Loophalt logo">Loophalt <span class="ver">v1.1.0</span></a>
+    <a class="brand" href="/"><img src="https://raw.githubusercontent.com/loophalt/loophalt/main/assets/logo.png" alt="Loophalt logo">Loophalt <span class="ver">v1.1.0</span></a>
     <div class="nav-links">
       <a href="#rules">Rules</a>
       <a href="/tools.html">Tools</a>
@@ -150,7 +150,7 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
       <a href="#usage">Usage</a>
       <a href="#action">GitHub Action</a>
       <a href="#contribute">Contribute</a>
-      <a class="gh-btn" href="https://github.com/rootsiemen/loophalt"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a>
+      <a class="gh-btn" href="https://github.com/loophalt/loophalt"><svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>GitHub</a>
     </div>
   </div>
 </nav>
@@ -161,7 +161,7 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
     <h1>Find the security holes in your code — <span class="grad">before someone else does.</span></h1>
     <p class="sub">Loophalt is a static security scanner that ships as <strong>one Python file</strong> with <strong>zero dependencies</strong>. Point it at a codebase and it finds hardcoded secrets, injection flaws, XSS and more — then tells you <strong>why each one matters and how to fix it</strong>.</p>
     <div class="cta">
-      <a class="btn primary" href="https://github.com/rootsiemen/loophalt">Get Loophalt — it's free</a>
+      <a class="btn primary" href="https://github.com/loophalt/loophalt">Get Loophalt — it's free</a>
       <a class="btn" href="#output">See a real scan ↓</a>
     </div>
     <div class="hero-meta"><span>MIT LICENSE</span>·<span>PYTHON 3.8+</span>·<span>NO PIP INSTALL</span>·<span>RUNS OFFLINE</span></div>
@@ -252,7 +252,7 @@ footer{border-top:1px solid var(--line);margin-top:64px;padding:38px 0 46px;back
       <div class="code">
         <div class="code-bar"><span class="dot" style="background:#f85149"></span><span class="dot" style="background:#d29922"></span><span class="dot" style="background:#3fb950"></span>&nbsp; terminal</div>
         <pre><span class="c"># clone — that's the entire install</span>
-git clone https://github.com/rootsiemen/loophalt
+git clone https://github.com/loophalt/loophalt
 <span class="k">cd</span> loophalt
 
 <span class="c"># scan a project</span>
@@ -295,7 +295,7 @@ python3 loophalt.py scan . ; <span class="k">echo</span> $?</pre>
     <span class="k">runs-on:</span> ubuntu-latest
     <span class="k">steps:</span>
       - <span class="k">uses:</span> actions/checkout@v4
-      - <span class="k">uses:</span> <span class="f">rootsiemen/loophalt@v1</span></pre>
+      - <span class="k">uses:</span> <span class="f">loophalt/loophalt@v1</span></pre>
       </div>
       <div>
         <table class="mini">
@@ -316,13 +316,13 @@ python3 loophalt.py scan . ; <span class="k">echo</span> $?</pre>
     <div class="sec-head"><span class="sec-num">Fig. 05</span><h2>Open source, built in the open</h2></div>
     <p class="lead">Loophalt is MIT-licensed and maintained in public. A new rule is one focused function plus fixtures — the codebase is a single readable file, so your first contribution is an afternoon, not a week.</p>
     <div class="steps">
-      <div class="step"><div class="no">STEP 1</div><h3>Pick an issue</h3><p>Start with a <a href="https://github.com/rootsiemen/loophalt/labels/good%20first%20issue">good first issue</a> — three new-rule proposals are already scoped and waiting.</p></div>
-      <div class="step"><div class="no">STEP 2</div><h3>Read the guide</h3><p><a href="https://github.com/rootsiemen/loophalt/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> documents the rule anatomy, the families, and the fixture workflow.</p></div>
+      <div class="step"><div class="no">STEP 1</div><h3>Pick an issue</h3><p>Start with a <a href="https://github.com/loophalt/loophalt/labels/good%20first%20issue">good first issue</a> — three new-rule proposals are already scoped and waiting.</p></div>
+      <div class="step"><div class="no">STEP 2</div><h3>Read the guide</h3><p><a href="https://github.com/loophalt/loophalt/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> documents the rule anatomy, the families, and the fixture workflow.</p></div>
       <div class="step"><div class="no">STEP 3</div><h3>Ship a rule</h3><p>Small PR, tests included, self-scan clean. Reviews land the same day — that's a promise kept so far on every PR.</p></div>
     </div>
     <div class="cta" style="justify-content:flex-start;margin-top:30px">
-      <a class="btn primary" href="https://github.com/rootsiemen/loophalt">Star it on GitHub</a>
-      <a class="btn" href="https://github.com/rootsiemen/loophalt/releases/tag/v1.1.0">v1.1.0 release notes</a>
+      <a class="btn primary" href="https://github.com/loophalt/loophalt">Star it on GitHub</a>
+      <a class="btn" href="https://github.com/loophalt/loophalt/releases/tag/v1.1.0">v1.1.0 release notes</a>
     </div>
   </section>
 </div>
@@ -331,12 +331,12 @@ python3 loophalt.py scan . ; <span class="k">echo</span> $?</pre>
   <div class="wrap">
     <div class="foot">
       <div>
-        <a class="brand" href="/" style="margin-bottom:12px"><img src="https://raw.githubusercontent.com/rootsiemen/loophalt/main/assets/logo.png" alt="Loophalt logo">Loophalt</a>
+        <a class="brand" href="/" style="margin-bottom:12px"><img src="https://raw.githubusercontent.com/loophalt/loophalt/main/assets/logo.png" alt="Loophalt logo">Loophalt</a>
         <p class="about">A zero-dependency static security scanner in a single Python file. Built with the standard library only — because your security tool shouldn't be a supply-chain risk itself.</p>
       </div>
-      <div><h4>Project</h4><a href="https://github.com/rootsiemen/loophalt">Repository</a><a href="https://github.com/rootsiemen/loophalt/releases">Releases</a><a href="https://github.com/rootsiemen/loophalt/issues">Issues</a><a href="#rules">Rule catalog</a><a href="/about.html">About</a></div>
-      <div><h4>Resources</h4><a href="#usage">Usage guide</a><a href="#action">GitHub Action</a><a href="https://github.com/rootsiemen/loophalt/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/rootsiemen/loophalt/labels/good%20first%20issue">Good first issues</a><a href="/tools.html">All 61 checks</a><a href="/other-tools.html">Other tools</a></div>
-      <div><h4>Trust</h4><a href="https://github.com/rootsiemen/loophalt/blob/main/SECURITY.md">Security policy</a><a href="https://github.com/rootsiemen/loophalt/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a><a href="https://github.com/rootsiemen/loophalt/blob/main/LICENSE">MIT License</a><a href="/privacy.html">Privacy Policy</a><a href="/contact.html">Contact</a></div>
+      <div><h4>Project</h4><a href="https://github.com/loophalt/loophalt">Repository</a><a href="https://github.com/loophalt/loophalt/releases">Releases</a><a href="https://github.com/loophalt/loophalt/issues">Issues</a><a href="#rules">Rule catalog</a><a href="/about.html">About</a></div>
+      <div><h4>Resources</h4><a href="#usage">Usage guide</a><a href="#action">GitHub Action</a><a href="https://github.com/loophalt/loophalt/blob/main/CONTRIBUTING.md">Contributing</a><a href="https://github.com/loophalt/loophalt/labels/good%20first%20issue">Good first issues</a><a href="/tools.html">All 61 checks</a><a href="/other-tools.html">Other tools</a></div>
+      <div><h4>Trust</h4><a href="https://github.com/loophalt/loophalt/blob/main/SECURITY.md">Security policy</a><a href="https://github.com/loophalt/loophalt/blob/main/CODE_OF_CONDUCT.md">Code of Conduct</a><a href="https://github.com/loophalt/loophalt/blob/main/LICENSE">MIT License</a><a href="/privacy.html">Privacy Policy</a><a href="/contact.html">Contact</a></div>
     </div>
     <div class="foot-base"><span>© 2026 Loophalt — created &amp; maintained by <a href="https://github.com/rootsiemen" style="display:inline;color:var(--muted)">@rootsiemen</a></span><span>PYTHON STDLIB ONLY · NO TELEMETRY · NO ACCOUNTS</span></div>
   </div>

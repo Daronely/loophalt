@@ -750,7 +750,7 @@ class TestFixtures(unittest.TestCase):
                                 f"{rule['id']}: empty help")
                 self.assertEqual(
                     rule["helpUri"],
-                    "https://github.com/rootsiemen/loophalt#rule-"
+                    "https://github.com/loophalt/loophalt#rule-"
                     + rule["id"].lower())
                 self.assertIn(rule["defaultConfiguration"]["level"],
                               ("error", "warning"))
@@ -970,7 +970,7 @@ class TestFixtures(unittest.TestCase):
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
             and r.get("helpUri", "").startswith(
-                "https://github.com/rootsiemen/loophalt#rule-")
+                "https://github.com/loophalt/loophalt#rule-")
             for r in rules),
             "0-finding SARIF must still carry full rule metadata")
 
@@ -1347,7 +1347,7 @@ class TestFixtures(unittest.TestCase):
                                  "JSON catalogue CWE differs from --rules")
                 self.assertEqual(
                     entry["help_uri"],
-                    "https://github.com/rootsiemen/loophalt#rule-"
+                    "https://github.com/loophalt/loophalt#rule-"
                     + entry["id"].lower())
 
     def test_action_inputs(self):

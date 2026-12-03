@@ -1,5 +1,5 @@
 #compdef loophalt
-# Zsh completion for loophalt (https://github.com/rootsiemen/loophalt).
+# Zsh completion for loophalt (https://github.com/loophalt/loophalt).
 #
 # Install: copy this file to a directory on your fpath
 # (e.g. ~/.zsh/completions), then re-run compinit:
