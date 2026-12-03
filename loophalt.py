@@ -11995,6 +11995,49 @@ def write_json(findings, out_path, ignored=0, cached=0, skipped=0,
 _SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning"}
 
 
+def _sarif_fingerprints(findings):
+    """One stable partialFingerprint per finding, in findings order.
+
+    The base fingerprint is sha1(rule|path|snippet) — keyed on the
+    line's own text, not its number, so unrelated edits above the
+    finding do not churn it. Two findings can share that base while
+    being distinct weaknesses: one rule reporting different CWEs on
+    one line (CRY004: a CBC IV is CWE-329, a GCM nonce is CWE-323)
+    survives dedupe as two findings, and code scanning would then
+    track them as one. Within a base-fingerprint group that spans
+    more than one CWE, the earliest CWE partition (by line, then
+    findings order — the same ranking _gitlab_vuln_ids uses) keeps
+    the plain fingerprint, and every other partition hashes
+    rule|path|snippet|CWE, so no existing fingerprint changes unless
+    a CWE collision is actually present."""
+    findings = list(findings)
+    base = [hashlib.sha1(
+        ("%s|%s|%s" % (f.rule_id, f.path, f.snippet.strip()))
+        .encode("utf-8", "replace")).hexdigest() for f in findings]
+    groups = {}
+    for idx, fp in enumerate(base):
+        groups.setdefault(fp, []).append(idx)
+    fps = list(base)
+    for idxs in groups.values():
+        by_cwe = {}
+        for idx in idxs:
+            by_cwe.setdefault(findings[idx].cwe, []).append(idx)
+        if len(by_cwe) <= 1:
+            continue
+        ranked = sorted(
+            by_cwe.values(),
+            key=lambda part: min((findings[i].line, i) for i in part))
+        for part in ranked[1:]:
+            for idx in part:
+                f = findings[idx]
+                suffix = f.cwe if f.cwe else "none"
+                fps[idx] = hashlib.sha1(
+                    ("%s|%s|%s|%s" % (f.rule_id, f.path,
+                                      f.snippet.strip(), suffix))
+                    .encode("utf-8", "replace")).hexdigest()
+    return fps
+
+
 def write_sarif(findings, out_path, custom_rules=None):
     """SARIF 2.1.0 report.
 
@@ -12018,6 +12061,11 @@ def write_sarif(findings, out_path, custom_rules=None):
     and each result carries the same reference in its own `taxa`, so
     a CWE is visible per finding as well as per rule.
     """
+    # Materialize once: _sarif_fingerprints and cwe_taxa both iterate
+    # the findings, so a one-shot iterable (e.g. a generator) would
+    # otherwise yield an empty report (see write_gitlab).
+    findings = list(findings)
+    fps = _sarif_fingerprints(findings)
     meta = _load_all_rule_meta()
     taxa_pairs = cwe_taxa(findings)
     taxa_index = {cwe: i for i, (cwe, _entry) in enumerate(taxa_pairs)}
@@ -12069,7 +12117,7 @@ def write_sarif(findings, out_path, custom_rules=None):
         rules.append(entry)
     level = _SARIF_LEVEL
 
-    def _result(f):
+    def _result(f, fp):
         loc = {"physicalLocation": {
             "artifactLocation": {"uri": f.path},
             "region": {"startLine": f.line,
@@ -12077,11 +12125,11 @@ def write_sarif(findings, out_path, custom_rules=None):
         }}
         # partialFingerprints let GitHub code scanning track a finding
         # across runs and line moves (Semgrep/CodeQL both emit them).
-        # Keyed on rule + file + the line's own text, not its number,
-        # so unrelated edits above the finding do not churn it.
-        fp = hashlib.sha1(
-            ("%s|%s|%s" % (f.rule_id, f.path, f.snippet.strip()))
-            .encode("utf-8", "replace")).hexdigest()
+        # fp comes from _sarif_fingerprints: the plain
+        # rule|path|snippet hash unless CWE-differing findings share
+        # it, in which case the later CWE partitions hash with their
+        # CWE appended — so code scanning can tell them apart without
+        # churning every existing fingerprint.
         r = {
             "ruleId": f.rule_id,
             "level": level[f.severity],
@@ -12126,7 +12174,7 @@ def write_sarif(findings, out_path, custom_rules=None):
             }]
         return r
 
-    results = [_result(f) for f in findings]
+    results = [_result(f, fp) for f, fp in zip(findings, fps)]
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -12422,22 +12470,51 @@ def _baseline_key(f, root=None):
     return (f.rule_id, path, f.snippet)
 
 
+def _baseline_covers(f, known, root=None):
+    """True if a baseline entry covers finding f.
+
+    A plain entry (no "cwe", as written by older versions and for
+    findings without a CWE) covers any finding with the same
+    (rule_id, path, snippet) key. A CWE-qualified entry covers only
+    a finding with the same key AND the same CWE, so one rule
+    reporting distinct weaknesses on one line (CRY004: CBC is
+    CWE-329, GCM is CWE-323) no longer hides the other weakness
+    behind a single baseline entry. No format bump: the "cwe" field
+    is optional, format-2 baselines without it keep working exactly
+    as before, and older versions ignore the extra field."""
+    if (_baseline_key(f, root) in known or
+            _baseline_key(f) in known):
+        return True
+    if f.cwe is None:
+        return False
+    return ((_baseline_key(f, root) + (f.cwe,)) in known or
+            (_baseline_key(f) + (f.cwe,)) in known)
+
+
 def write_baseline(findings, out_path, root=None):
     """Write a baseline, using root-relative keys when root is provided.
 
     A rootless call normalizes each finding's existing path spelling; the
     scanner also checks that normalized path for compatibility.
     """
+    entries = []
+    for f in findings:
+        entry = {"rule_id": f.rule_id, "path": f.path,
+                 "normalized_path": _baseline_path(f.path, root),
+                 "line": f.line, "snippet": f.snippet}
+        # A CWE-qualified entry covers only its own CWE (see
+        # _baseline_covers): one rule reporting distinct weaknesses
+        # on one line must not hide the other behind a single entry.
+        # The field is optional, so format-2 baselines written
+        # without it keep working exactly as before — no format bump.
+        if f.cwe:
+            entry["cwe"] = f.cwe
+        entries.append(entry)
     data = {
         "tool": "loophalt",
         "version": VERSION,
         "format": _BASELINE_FORMAT,
-        "entries": [
-            {"rule_id": f.rule_id, "path": f.path,
-             "normalized_path": _baseline_path(f.path, root),
-             "line": f.line, "snippet": f.snippet}
-            for f in findings
-        ],
+        "entries": entries,
     }
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
@@ -12445,12 +12522,20 @@ def write_baseline(findings, out_path, root=None):
 
 
 def load_baseline(path):
-    """Return the set of (rule_id, path, snippet) keys in a baseline.
+    """Return the set of baseline keys in a baseline.
 
     Format 2 entries prefer normalized_path. Root-aware entries are
     relative to the scan root; rootless entries retain a normalized form of
     the original finding path. Older baselines lack the format marker and
-    are rejected because their paths are not comparable safely."""
+    are rejected because their paths are not comparable safely.
+
+    A key is (rule_id, path, snippet) for a plain entry, and
+    (rule_id, path, snippet, cwe) for a CWE-qualified entry (see
+    write_baseline): a qualified entry covers only its own CWE, so
+    one rule reporting distinct weaknesses on one line no longer
+    hides the other behind a single entry. Entries without "cwe"
+    keep the plain 3-tuple, so baselines written before CWE
+    qualification keep working exactly as before."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     baseline_format = data.get("format", 1)
@@ -12461,9 +12546,14 @@ def load_baseline(path):
         raise ValueError("unsupported baseline format %r (this version "
                          "supports format %d)" %
                          (baseline_format, _BASELINE_FORMAT))
-    return {(e["rule_id"], e.get("normalized_path", e["path"]),
-             e["snippet"])
-            for e in data.get("entries", [])}
+    keys = set()
+    for e in data.get("entries", []):
+        key = (e["rule_id"], e.get("normalized_path", e["path"]),
+               e["snippet"])
+        if e.get("cwe"):
+            key = key + (e["cwe"],)
+        keys.add(key)
+    return keys
 
 
 # ---------------------------------------------------------------------------
@@ -13164,8 +13254,7 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         findings = [f for f in findings
-                    if (_baseline_key(f, baseline_root) not in known and
-                        _baseline_key(f) not in known)]
+                    if not _baseline_covers(f, known, baseline_root)]
 
     if args.format == "annotations" or args.annotations:
         print_annotations(findings, args.severity)

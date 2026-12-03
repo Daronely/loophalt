@@ -2038,6 +2038,177 @@ class TestFixtures(unittest.TestCase):
                 [r["ruleId"] for r in results].count("SEC001"), 1,
                 "SARIF report repeated the finding")
 
+    def test_sarif_fingerprints_distinct_for_cwe_pair(self):
+        """Follow-up to #337: two CRY004 findings with different CWEs
+        on one line must get distinct SARIF partialFingerprints, while
+        a lone finding keeps the plain rule|path|snippet hash and
+        fingerprints stay stable across scans."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "cry.js")
+            with open(target, "w") as fh:
+                fh.write(
+                    "const a = crypto.createCipheriv('aes-256-cbc', k, "
+                    "'0011223344556677'); const b = "
+                    "crypto.createCipheriv('aes-256-gcm', k, "
+                    "'0011223344556677');\n")
+            found, _ = loophalt.scan_path(tmp, [])
+            cry = [f for f in found if f.rule_id == "CRY004"]
+            self.assertEqual(sorted(f.cwe for f in cry),
+                             ["CWE-323", "CWE-329"])
+            sarif_path = os.path.join(tmp, "out.sarif")
+
+            def fingerprints(findings):
+                loophalt.write_sarif(findings, sarif_path)
+                with open(sarif_path) as fh:
+                    sarif = json.load(fh)
+                return [r["partialFingerprints"]["loophalt/v1"]
+                        for r in sarif["runs"][0]["results"]]
+
+            fps = fingerprints(cry)
+            self.assertEqual(len(set(fps)), 2,
+                             "CWE-differing findings share a SARIF "
+                             "fingerprint")
+            by_cwe = {f.cwe: fp for f, fp in zip(cry, fps)}
+            cbc = [f for f in cry if f.cwe == "CWE-329"][0]
+            gcm = [f for f in cry if f.cwe == "CWE-323"][0]
+            plain = hashlib.sha1(
+                ("CRY004|%s|%s" % (cbc.path, cbc.snippet.strip()))
+                .encode("utf-8", "replace")).hexdigest()
+            self.assertEqual(
+                by_cwe["CWE-329"], plain,
+                "the earliest CWE partition must keep the plain "
+                "fingerprint")
+            self.assertEqual(
+                by_cwe["CWE-323"],
+                hashlib.sha1(
+                    ("CRY004|%s|%s|CWE-323"
+                     % (gcm.path, gcm.snippet.strip()))
+                    .encode("utf-8", "replace")).hexdigest(),
+                "the later CWE partition must hash with its CWE")
+            # a lone finding keeps the plain fingerprint, and the
+            # pair's fingerprints are stable across scans
+            self.assertEqual(fingerprints([cbc]), [plain])
+            self.assertEqual(fingerprints(cry), fps)
+
+    def test_gitlab_ids_distinct_for_cwe_pair(self):
+        """Follow-up to #337 (CodeRabbit): the CRY004 pair — same
+        rule, path and snippet, different CWEs on one line — must get
+        distinct GitLab ids. This is the fixture the uniqueness test
+        did not cover; the first occurrence keeps the plain baseline
+        hash (occurrence-rank disambiguation, unchanged)."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "cry.js")
+            with open(target, "w") as fh:
+                fh.write(
+                    "const a = crypto.createCipheriv('aes-256-cbc', k, "
+                    "'0011223344556677'); const b = "
+                    "crypto.createCipheriv('aes-256-gcm', k, "
+                    "'0011223344556677');\n")
+            found, _ = loophalt.scan_path(tmp, [])
+            cry = [f for f in found if f.rule_id == "CRY004"]
+            self.assertEqual(sorted(f.cwe for f in cry),
+                             ["CWE-323", "CWE-329"])
+            out = os.path.join(tmp, "report.json")
+            loophalt.write_gitlab(cry, out)
+            with open(out) as fh:
+                report = json.load(fh)
+            vulns = report["vulnerabilities"]
+            self.assertEqual(len(vulns), 2)
+            self.assertEqual(len({v["id"] for v in vulns}), 2,
+                             "CWE-differing findings share a GitLab id")
+            by_cwe = {v["identifiers"][-1]["value"]: v for v in vulns}
+            cbc = [f for f in cry if f.cwe == "CWE-329"][0]
+            key = "|".join(("CRY004", cbc.path, cbc.snippet))
+            self.assertEqual(
+                by_cwe["329"]["id"],
+                hashlib.sha256(key.encode("utf-8")).hexdigest(),
+                "first occurrence must keep the plain baseline hash")
+            loophalt.write_gitlab(cry, out)
+            with open(out) as fh:
+                report2 = json.load(fh)
+            self.assertEqual(
+                {v["id"] for v in report2["vulnerabilities"]},
+                {v["id"] for v in vulns},
+                "GitLab ids must be stable across scans")
+
+    def test_baseline_cwe_qualified_entries(self):
+        """Follow-up to #337 (Sourcery): a baseline entry for one CWE
+        must not suppress the same rule/path/snippet finding with a
+        different CWE. Entries written now carry "cwe"; a legacy entry
+        without it keeps the old plain-key behaviour."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        js = ("const a = crypto.createCipheriv('aes-256-cbc', k, "
+              "'0011223344556677'); const b = "
+              "crypto.createCipheriv('aes-256-gcm', k, "
+              "'0011223344556677');\n")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "cry.js")
+            with open(target, "w") as fh:
+                fh.write(js)
+            found, _ = loophalt.scan_path(tmp, [])
+            cry = [f for f in found if f.rule_id == "CRY004"]
+            cbc = [f for f in cry if f.cwe == "CWE-329"][0]
+            gcm = [f for f in cry if f.cwe == "CWE-323"][0]
+            base = os.path.join(tmp, "baseline.json")
+            # baseline written when only the CBC finding existed
+            loophalt.write_baseline([cbc], base)
+            known = loophalt.load_baseline(base)
+            self.assertTrue(loophalt._baseline_covers(cbc, known))
+            self.assertFalse(
+                loophalt._baseline_covers(gcm, known),
+                "CBC baseline entry suppressed the GCM finding")
+            # baseline written with both findings suppresses both
+            loophalt.write_baseline(cry, base)
+            known = loophalt.load_baseline(base)
+            self.assertTrue(all(loophalt._baseline_covers(f, known)
+                                for f in cry))
+            # legacy format-2 baseline without "cwe" still suppresses
+            # both (plain-key behaviour, unchanged)
+            with open(base) as fh:
+                data = json.load(fh)
+            for e in data["entries"]:
+                e.pop("cwe", None)
+            with open(base, "w") as fh:
+                json.dump(data, fh)
+            known = loophalt.load_baseline(base)
+            self.assertTrue(all(loophalt._baseline_covers(f, known)
+                                for f in cry))
+        # end to end through the CLI: a baseline holding only the CBC
+        # entry must still report the GCM finding. --write-baseline
+        # returns before the JSON report is written, so that step runs
+        # through subprocess directly instead of the scan() helper.
+        with tempfile.TemporaryDirectory() as tmp, \
+                tempfile.TemporaryDirectory() as base_dir:
+            target = os.path.join(tmp, "cry.js")
+            with open(target, "w") as fh:
+                fh.write(js)
+            base = os.path.join(base_dir, "baseline.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", tmp,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0,
+                             proc.stdout + proc.stderr)
+            with open(base) as fh:
+                data = json.load(fh)
+            data["entries"] = [e for e in data["entries"]
+                               if e.get("cwe") != "CWE-323"]
+            self.assertEqual(len(data["entries"]), 1)
+            with open(base, "w") as fh:
+                json.dump(data, fh)
+            code, findings = scan(tmp, "--baseline", base)
+            # a lone medium finding exits 0; the assertion that
+            # matters is which finding survived the filter
+            self.assertEqual(
+                [(f["rule_id"], f.get("cwe")) for f in findings],
+                [("CRY004", "CWE-323")],
+                "baseline hid the GCM finding alongside the CBC one")
+
     def test_skip_binary_and_oversized_files(self):
         """Issue #49: binary files and files over --max-size are
         skipped, counted in summary.skipped, and yield no findings,
