@@ -471,7 +471,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-csrf001"></a>CSRF001 | medium | State-changing routes, no CSRF protection (Express, Flask, Go net/http; app-level heuristic, entrypoint files only) |
 | <a name="rule-upl001"></a>UPL001 | high | File upload accepted without type validation |
 | <a name="rule-redos001"></a>REDOS001 | medium | ReDoS — regex with nested quantifiers |
-| <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS, Python, Go) |
+| <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS, Python, Go, PHP) |
 | <a name="rule-jwt002"></a>JWT002 | high | JWT `none` algorithm / weak secret / verification disabled — Go: `WithValidMethods(["none"])`, `WithoutClaimsValidation()` |
 | <a name="rule-tls002"></a>TLS002 | medium | Weak/outdated TLS versions (SSLv3, TLS 1.0/1.1; Ruby `ssl_version = :TLSv1`) |
 | <a name="rule-cry005"></a>CRY005 | medium | ECB mode or zero/static IV |

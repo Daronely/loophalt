@@ -76,7 +76,7 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | CSRF001 | CWE-352 | js,py,go |
 | UPL001 | CWE-434 | js,py,php |
 | REDOS001 | CWE-1333 | js,py,go,php |
-| REDOS002 | CWE-1333 | js,py,go |
+| REDOS002 | CWE-1333 | js,py,go,php |
 | JWT002 | CWE-347 | js,py,php |
 | TLS002 | CWE-327 | js,py,go,php |
 | CRY005 | CWE-327 | js,py,php,go |

@@ -126,3 +126,11 @@ $doc->load('users.xml');
 $xpath = new DOMXPath($doc);
 $user = $_GET['user']; // tainted
 $result = $xpath->query("//user[username='" . $user . "']/email"); // XPATH001 (concat) NOSONAR
+
+// --- Issue #301: REDOS002 ported to PHP (preg_* built from user input) ---
+$re = $_GET['re']; // tainted
+preg_match($re, $s); // REDOS002 (tainted)
+preg_match($_GET['pat'], $s); // REDOS002 (direct source)
+preg_match('/^' . $re . '$/', $s); // REDOS002 (concatenated)
+preg_replace("/^$re$/", '', $s); // REDOS002 (interpolated)
+preg_grep($_POST['rx'], $arr); // REDOS002 (preg_grep, tainted)
