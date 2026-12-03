@@ -8709,6 +8709,89 @@ class TestSqliWrappedCall(unittest.TestCase):
 
 
 
+class TestIssue141LongLines(unittest.TestCase):
+    """Issue #141: minified files (very long lines) must scan fast
+    without changing findings."""
+
+    def test_minified_bundle_findings(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        path = os.path.join(FIX, "js_minified_bundle.js")
+        self.assertLess(os.path.getsize(path), 1024 * 1024,
+                        "fixture must stay under the 1 MB default cap")
+        findings = loophalt.scan_file(path)
+        self.assertEqual(
+            sorted((f.rule_id, f.line) for f in findings),
+            [("EVAL001", 3), ("SQLI001", 3), ("XSS001", 3)],
+            "the planted sinks on the minified line must still fire, "
+            "and the perf work must not add or drop findings")
+
+    def test_required_literals_sound(self):
+        """The DNF pre-filter must pass whenever the regex matches."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            (r"\beval\s*\(", "eval(x)", True),
+            (r"\beval\s*\(", "evaluate(y)", False),
+            (r"(?i)(md5|createHash\s*\(\s*['\"]md5['\"]).{0,60}password|"
+             r"password.{0,60}(md5|createHash\s*\(\s*['\"]md5['\"])",
+             "x = md5(password)", True),
+            (r"(?i)(md5|createHash\s*\(\s*['\"]md5['\"]).{0,60}password|"
+             r"password.{0,60}(md5|createHash\s*\(\s*['\"]md5['\"])",
+             "x = sha256(password)", False),
+            (r"-----BEGIN (?:RSA )?PRIVATE KEY-----",
+             "-----BEGIN RSA PRIVATE KEY-----", True),
+            (r"-----BEGIN (?:RSA )?PRIVATE KEY-----",
+             "-----BEGIN PRIVATE KEY-----", True),
+            (r"(?<![\w.])https?\.(get|request)\s*\(",
+             "https.get('https://internal/api')", True),
+            (r"(?<![\w.])https?\.(get|request)\s*\(",
+             "http.request('https://internal/api')", True),
+            (r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|secret[_-]?key)"
+             r"\s*[:=]\s*['\"]([^'\"\s]{12,})['\"]",
+             "api_key = 'abcdefghijklmnop'", True),
+            (r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|secret[_-]?key)"
+             r"\s*[:=]\s*['\"]([^'\"\s]{12,})['\"]",
+             "api_key = os.environ['K']", False),
+            (r"(?<![=!<>])={2,3}(?![=])", "if (a == b) {", True),
+            (r"(?<![=!<>])={2,3}(?![=])", "a = b", False),
+            (r"ab+c", "abbbc", True),
+            (r"ab?c", "ac", True),
+            (r"foo{2,3}", "fooo", True),
+        ]
+        for pat, line, should_match in cases:
+            with self.subTest(pattern=pat, line=line):
+                self.assertEqual(re.search(pat, line) is not None,
+                                 should_match)
+                dnf, ci = loophalt._required_literals(pat)
+                if dnf is not None and should_match:
+                    self.assertTrue(
+                        loophalt._dnf_matches(
+                            line, dnf, ci, line.lower() if ci else None),
+                        f"DNF must pass when the regex matches: {pat!r}")
+
+    def test_strip_strings_tricky(self):
+        """_strip_strings keeps its exact output after the regex
+        rewrite (issue #141): quotes kept, contents dropped,
+        unterminated strings drop the rest of the text."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = {
+            "x = 'it\\'s' + \"a\\\"b\" + `c\\`d`": "x = '' + \"\" + ``",
+            "a 'unterminated": "a '",
+            'a "unterminated \\" still': 'a "',
+            "'a' + 'b' trailing \\": "'' + '' trailing \\",
+            "ends with backslash \\": "ends with backslash \\",
+            '"abc\\': '"',
+            '"multi\nline\nstring" + x': '"" + x',
+            "'unterminated\nspanning\nlines": "'",
+            '"a\\\n b" + 1': '"" + 1',
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(loophalt._strip_strings(text), expected)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 

@@ -199,6 +199,27 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   back to `ReadTimeout` instead of silencing the rule, and same-line
   literals, assignments and declarations are judged by position.
 
+### Performance
+
+- **Minified / very long lines scan ~2.7x faster (fixes #141)** — a
+  983 KB one-line JS bundle took ~3.6 s and now takes ~1.3 s on the
+  same machine, with findings byte-identical on the full fixture
+  corpus (604 findings) and on the scanner's own code. Three
+  changes: (1) a DNF literal pre-filter (`_required_literals` /
+  `_gated_search`) that parses each regex into the literal pieces a
+  match must contain and skips the scan when no conjunction's pieces
+  occur — applied in `regex_rule`, `call_args`, `_iter_call_args`,
+  `_formatted_sites` and the file-level marker/guard searches, and
+  proven sound over ~8.7M (pattern, line) checks against the fixture
+  corpus; (2) the per-character walks in `_in_string`,
+  `_call_args_at`, `_split_top_level_args` and
+  `_js_hardcoded_cipher_ivs` now jump between interesting characters
+  with regex/`str.find`, and `_strip_strings` is a single regex pass;
+  (3) a benchmark fixture `tests/fixtures/js_minified_bundle.js`
+  (regenerate with `scripts/gen_minified_fixture.py`) holding three
+  planted sinks (SQLI001, XSS001, EVAL001) that must still fire, now
+  covered by `TestIssue141LongLines` in selftest.
+
 ### Bug fixes
 
 - **CMD002 reports every sink on a line (fixes #386)** — only the
