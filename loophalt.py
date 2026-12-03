@@ -4035,16 +4035,18 @@ def rule_CMD003(ctx):
                             if word_in(args, v)]
             direct = any(re.search(p, _strip_go_strings(args))
                          for p in TAINT_SOURCES["go"])
-            if (not direct and not taint_src and tainted_vars
+            if (not direct and tainted_vars
                     and all(_go_allowlisted(ctx, args, v, i)
                             for v in tainted_vars)):
                 # Every tainted argument was validated against an
                 # explicit allowlist before the sink (issue #264): each
                 # value can only be one of the listed literals, so it
                 # cannot inject an argument. One unvalidated argument —
-                # or a taint source written inline in the call (issue
-                # #384: a bare source such as os.Args[1] always fires)
-                # — keeps the finding.
+                # or a taint source written inline in the call — keeps
+                # the finding. (A bare source such as os.Args[1] is
+                # caught by `direct` above, issue #384; taint_src is
+                # the source description and is set whenever any taint
+                # flows, so it must not gate the silence.)
                 continue
             out.append(ctx.hit(
                 "CMD003", "high", "Tainted arg to exec.Command (Go)", i,
