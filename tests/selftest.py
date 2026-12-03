@@ -7409,10 +7409,16 @@ class TestStdinScan(unittest.TestCase):
     def test_stdin_lang_wins_over_filename(self):
         # --stdin-lang states the language even when the filename
         # would guess another one; the filename still names the report.
-        code, findings = scan_stdin("eval(x)\n", "--stdin-lang", "js",
+        # The input must distinguish the languages: eval(x) fires
+        # EVAL001 in both Python and JS, so it would pass even if
+        # --stdin-lang were ignored (PR #417 review fix). rand() for
+        # a token fires RAND005 only in Ruby.
+        code, findings = scan_stdin("token = rand(1000000)\n",
+                                    "--stdin-lang", "rb",
                                     "--stdin-filename", "app.py")
-        self.assertEqual(code, 1)
-        self.assertEqual(findings[0]["rule_id"], "EVAL001")
+        self.assertEqual(code, 0, "RAND005 is medium, below the "
+                         "default --fail-on high")
+        self.assertEqual([f["rule_id"] for f in findings], ["RAND005"])
         self.assertEqual(findings[0]["path"], "app.py")
 
     def test_stdin_csharp_rule_via_stdin_lang(self):
@@ -7480,7 +7486,10 @@ class TestStdinScan(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_stdin_sarif_report_uses_synthetic_path(self):
+    def test_stdin_sarif_report_uses_valid_uri(self):
+        # `<stdin>` is not a valid URI reference (SARIF 2.1.0
+        # §3.14.3), so stdin findings are reported under the plain
+        # relative reference "stdin" (PR #417 review fix).
         with tempfile.NamedTemporaryFile(suffix=".sarif",
                                          delete=False) as tmp:
             out = tmp.name
@@ -7498,9 +7507,162 @@ class TestStdinScan(unittest.TestCase):
             self.assertEqual(results[0]["ruleId"], "EVAL001")
             loc = results[0]["locations"][0]["physicalLocation"]
             self.assertEqual(
-                loc["artifactLocation"]["uri"], "<stdin>")
+                loc["artifactLocation"]["uri"], "stdin")
         finally:
             os.unlink(out)
+
+    def test_stdin_oversized_pipe_is_skipped_not_read(self):
+        # The --max-size cap bounds the read itself (PR #417 review
+        # fix): a pipe far past the cap is skipped, not slurped.
+        proc, report = run_scan_stdin(
+            "eval(x)\n" * 500, "--stdin-lang", "py", "--max-size", "1")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["summary"]["skipped"], 1)
+        self.assertEqual(report["summary"]["files_scanned"], 0)
+
+    def test_stdin_diff_exits_2(self):
+        # --diff filters findings to git-changed lines, and there is
+        # no git path for piped code: refusing beats silently
+        # dropping every finding and exiting 0 (PR #417 review fix).
+        proc, report = run_scan_stdin(
+            "eval(x)\n", "--stdin-lang", "py", "--diff", "HEAD")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIsNone(report, "no JSON report on a usage error")
+        self.assertIn("--diff", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_stdin_baseline_matches_file_baseline(self):
+        # A baseline written from a file scan suppresses the same
+        # content piped through stdin with that file's name (PR #417
+        # review fix: the baseline root used to derive from "-").
+        d = tempfile.mkdtemp()
+        try:
+            target = os.path.join(d, "app.py")
+            with open(target, "w") as fh:
+                fh.write("eval(x)\n")
+            base = os.path.join(d, "base.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=d)
+            self.assertEqual(proc.returncode, 0)
+            proc, report = run_scan_stdin(
+                "eval(x)\n", "--stdin-filename", target,
+                "--baseline", base)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(report["findings"], [])
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_shebang_on_disk_is_ignored(self):
+        # The language comes from --stdin-lang or the filename's
+        # extension, never from a shebang on the file at
+        # --stdin-filename (PR #417 review fix): that file may be an
+        # unrelated script.
+        d = tempfile.mkdtemp()
+        try:
+            script = os.path.join(d, "script")
+            with open(script, "w") as fh:
+                fh.write("#!/usr/bin/env python3\n")
+            code, findings = scan_stdin(
+                "token = rand(1000000)\n", "--stdin-lang", "rb",
+                "--stdin-filename", script)
+            self.assertEqual([f["rule_id"] for f in findings],
+                             ["RAND005"])
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_extensionless_filename_without_lang_exits_2(self):
+        # With no extension and no on-disk shebang to consult, the
+        # language must be stated (PR #417 review fix).
+        d = tempfile.mkdtemp()
+        try:
+            script = os.path.join(d, "script")
+            with open(script, "w") as fh:
+                fh.write("#!/usr/bin/env python3\n")
+            proc, report = run_scan_stdin(
+                "token = rand(1000000)\n", "--stdin-filename", script)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIsNone(report)
+            self.assertIn("--stdin-lang", proc.stderr)
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_excluded_filename_is_skipped(self):
+        # An excluded --stdin-filename is skipped like an ignored
+        # file, before any piped bytes are read (PR #417 review fix).
+        proc, report = run_scan_stdin(
+            "eval(x)\n", "--stdin-filename", "app.py",
+            "--exclude", "app.py")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["summary"]["ignored"], 1)
+        self.assertEqual(report["summary"]["files_scanned"], 0)
+
+    def test_stdin_loophaltignore_skips_filename(self):
+        # .loophaltignore in the filename's directory applies to a
+        # stdin scan exactly as to a file scan (PR #417 review fix).
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, ".loophaltignore"), "w") as fh:
+                fh.write("app.py\n")
+            proc, report = run_scan_stdin(
+                "eval(x)\n", "--stdin-filename",
+                os.path.join(d, "app.py"))
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["ignored"], 1)
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_binary_input_is_skipped(self):
+        # Piped bytes with a NUL in the first 8 KB are skipped like a
+        # binary file (PR #417 review fix).
+        with tempfile.NamedTemporaryFile(suffix=".json",
+                                         delete=False) as tmp:
+            out = tmp.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "-",
+                 "--json", out, "--no-color", "--stdin-lang", "py"],
+                input=b"eval(x)\n\x00\x01\x02binary\n" * 200,
+                capture_output=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            with open(out) as fh:
+                report = json.load(fh)
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["skipped"], 1)
+            self.assertEqual(report["summary"]["files_scanned"], 0)
+        finally:
+            os.unlink(out)
+
+    def test_stdin_fix_dry_with_fifo_filename_does_not_block(self):
+        # --fix-dry used to read --stdin-filename off disk before
+        # overwriting it with the piped lines, so a FIFO filename
+        # blocked forever (PR #417 review fix). The suggestion must
+        # also use the Ruby value: the old code dispatched on the
+        # report path, so a Ruby TLS002 finding piped through stdin
+        # got the Python "TLSv1.2".
+        d = tempfile.mkdtemp()
+        fifo = os.path.join(d, "app.rb")
+        try:
+            os.mkfifo(fifo)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "-",
+                 "--no-color", "--stdin-lang", "rb",
+                 "--stdin-filename", fifo, "--fix-dry"],
+                input='ctx.ssl_version = "TLSv1"\n',
+                capture_output=True, text=True, cwd=ROOT, timeout=15)
+            self.assertEqual(proc.returncode, 0)
+            # Assert on the suggested diff only: the rule's own fix
+            # prose legitimately mentions "TLSv1.2".
+            suggested = proc.stdout.split("Suggested fixes", 1)[1]
+            self.assertIn('"TLSv1_2"', suggested)
+            self.assertNotIn("TLSv1.2", suggested)
+        finally:
+            os.unlink(fifo)
+            shutil.rmtree(d)
 
 
 class TestSSRFHttpClients(unittest.TestCase):
