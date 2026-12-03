@@ -27,7 +27,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   Logging a user id or a redacted value stays clean. Ruby fixtures
   extended and covered by selftest; `scan --rules` lists LOG001
   with `rb`.
-
+- **SSRF001 ported to Ruby (fixes #354)** — `Net::HTTP.get/post/...`,
+  `URI.open` / `URI.parse(...).open`, `HTTParty.get/post/...`,
+  `RestClient.get/post/...` and `Faraday.get/post/...` now fire SSRF001
+  (high) when the URL carries request data (`params[...]`, a tainted
+  variable, or `#{...}` interpolation of user input). A bare `open(...)`
+  (Kernel#open with open-uri) is covered too, gated on
+  `require 'open-uri'` so a plain file open stays out. A fixed literal
+  URL and `URI.parse` without `.open` stay silent, as does a sink named
+  only in a comment. Ruby fixtures extended and covered by selftest;
+  `scan --rules` lists SSRF001 with `rb`.
 - **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
   FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
   UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|

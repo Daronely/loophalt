@@ -326,7 +326,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "LOG001"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "LOG001", "SSRF001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
@@ -7951,6 +7951,29 @@ class TestSSRFHttpClients(unittest.TestCase):
                          f"http.Client client.Get(tainted) must fire on lines "
                          f"11 and 24 (selector receiver s.client) only, got "
                          f"lines {go_lines}")
+
+    def test_ruby_http_clients_flagged_only_when_dynamic(self):
+        rb_sample = (
+            "require 'open-uri'\n"
+            "require 'net/http'\n"
+            "\n"
+            "url = params[:url]\n"
+            "body = Net::HTTP.get(URI(url))\n"
+            "feed_body = URI.open(params[:feed]).read\n"
+            "resp = HTTParty.get(params[:endpoint])\n"
+            "RestClient.get(params[:url])\n"
+            "Faraday.get(\"https://api.example.com/#{params[:path]}\")\n"
+            "data = open(params[:feed])\n"
+            "Net::HTTP.post(URI(url), \"x=1\")\n"
+            "parsed = URI.parse(url).open.read\n"
+            "body2 = Net::HTTP.get(URI(\"https://api.example.com/status\"))\n"
+            "resp2 = HTTParty.get(\"https://api.example.com/v1/ping\")\n"
+            "# Net::HTTP.get(URI(url))\n"
+        )
+        rb_lines = self._ssrf_lines(rb_sample, ".rb")
+        self.assertEqual(rb_lines, [5, 6, 7, 8, 9, 10, 11, 12],
+                         f"Ruby SSRF sinks must fire on lines 5-12 only, "
+                         f"got lines {rb_lines}")
 
 
 class TestRuleExceptionDiagnostics(unittest.TestCase):
