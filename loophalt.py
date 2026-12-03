@@ -56,6 +56,7 @@ import bisect
 import difflib
 from datetime import datetime, timezone
 import fnmatch
+from functools import lru_cache
 import hashlib
 import html
 import json
@@ -1433,6 +1434,13 @@ def _code_line(line, lang):
     return line
 
 
+# Tokens that can change quote/comment state while scanning a line.
+# Used by _in_string to jump between interesting positions instead of
+# walking every character (issue #141: a 1 MB minified line makes the
+# per-character walk quadratic when called for each match on the line).
+_IN_STR_RE = re.compile(r"""//|/\*|\*/|["'`\\]""")
+
+
 def _in_string(line, pos, lang=None):
     """True if pos lies inside a quoted string on this line.
 
@@ -1446,34 +1454,39 @@ def _in_string(line, pos, lang=None):
     in_str = None
     in_block_comment = False
     i = 0
+    c_like = lang in ("js", "go", "php", "cs", "rs")
     while i < pos:
+        m = _IN_STR_RE.search(line, i)
+        if m is None or m.start() >= pos:
+            break
+        j = m.start()
+        tok = m.group(0)
         if in_block_comment:
-            if line.startswith("*/", i):
+            if tok == "*/":
                 in_block_comment = False
-                i += 2
-                continue
-            i += 1
+            i = m.end()
             continue
-        ch = line[i]
         if in_str:
-            if ch == "\\":
-                i += 2
+            if tok == "\\":
+                i = j + 2
                 continue
-            if ch == in_str:
+            if tok == in_str:
                 in_str = None
-        elif lang in ("js", "go", "php", "cs", "rs") and line.startswith("//", i):
-            return True  # rest of the line is a comment
-        elif lang in ("js", "go", "php", "cs", "rs") and line.startswith("/*", i):
-            in_block_comment = True
-            i += 2
+            i = m.end()
             continue
-        elif ch in "\"'`":
-            if ch == "'" and lang == "rs" \
-                    and not _rs_char_literal(line, i):
+        if c_like and tok == "//":
+            return True  # rest of the line is a comment
+        if c_like and tok == "/*":
+            in_block_comment = True
+            i = m.end()
+            continue
+        if tok in "\"'`":
+            if tok == "'" and lang == "rs" \
+                    and not _rs_char_literal(line, j):
                 pass  # Rust lifetime (e.g. &'static): not a string
             else:
-                in_str = ch
-        i += 1
+                in_str = tok
+        i = m.end()
     return in_str is not None or in_block_comment
 
 
@@ -2219,6 +2232,12 @@ def _py_comment_at(line):
     return None
 
 
+# Characters that can change paren/string state while scanning a call's
+# arguments. _call_args_at jumps between them instead of walking every
+# character (issue #141).
+_PAREN_SCAN_RE = re.compile(r"""["'`\\()]""")
+
+
 def _call_args_at(line, func_pat, pos=0, lang=None):
     """Argument text of the first func_pat( ... ) call at or after pos.
 
@@ -2236,6 +2255,15 @@ def _call_args_at(line, func_pat, pos=0, lang=None):
     for py; without it only string literals are skipped.
     """
     comment_at = _py_comment_at(line) if lang == "py" else None
+    dnf, ci = _required_literals(func_pat)
+    if dnf is not None:
+        # the function name must occur at or after pos, or no call
+        # can match here (issue #141: skips a whole-line finditer
+        # scan for every sink name the line never mentions)
+        hay = line[pos:]
+        if not _dnf_matches(hay, dnf, ci,
+                            hay.lower() if ci else None):
+            return None, None
     for m in re.finditer(func_pat + r"\s*\(", line[pos:]):
         start = pos + m.start()
         if comment_at is not None and start >= comment_at:
@@ -2249,23 +2277,33 @@ def _call_args_at(line, func_pat, pos=0, lang=None):
     depth = 1
     start = i
     in_str = None
-    while i < len(line):
-        ch = line[i]
+    n = len(line)
+    while i < n:
+        m2 = _PAREN_SCAN_RE.search(line, i)
+        if m2 is None:
+            break
+        j = m2.start()
+        ch = line[j]
         if in_str:
             if ch == "\\":
-                i += 2
+                i = j + 2
                 continue
             if ch == in_str:
                 in_str = None
+            i = j + 1
         elif ch in "\"'`":
             in_str = ch
+            i = j + 1
         elif ch == "(":
             depth += 1
+            i = j + 1
         elif ch == ")":
             depth -= 1
             if depth == 0:
-                return line[start:i], i + 1
-        i += 1
+                return line[start:j], j + 1
+            i = j + 1
+        else:  # backslash outside a string: plain character
+            i = j + 1
     return line[start:], len(line)  # unterminated; return what we have
 
 
@@ -2316,6 +2354,12 @@ def _first_arg(args):
     return parts[0] if parts else args
 
 
+# Characters that can change nesting/string state while splitting
+# arguments. _split_top_level_args jumps between them instead of
+# walking every character (issue #141).
+_SPLIT_SCAN_RE = re.compile(r"""["'`\\(),\[\]{}]""")
+
+
 def _split_top_level_args(args):
     """Split argument text on top-level commas (nesting/string aware)."""
     parts = []
@@ -2323,24 +2367,35 @@ def _split_top_level_args(args):
     in_str = None
     start = 0
     i = 0
-    while i < len(args):
-        ch = args[i]
+    n = len(args)
+    while i < n:
+        m = _SPLIT_SCAN_RE.search(args, i)
+        if m is None:
+            break
+        j = m.start()
+        ch = args[j]
         if in_str:
             if ch == "\\":
-                i += 2
+                i = j + 2
                 continue
             if ch == in_str:
                 in_str = None
+            i = j + 1
         elif ch in "\"'`":
             in_str = ch
+            i = j + 1
         elif ch in "([{":
             depth += 1
+            i = j + 1
         elif ch in ")]}":
             depth -= 1
+            i = j + 1
         elif ch == "," and depth == 0:
-            parts.append(args[start:i])
-            start = i + 1
-        i += 1
+            parts.append(args[start:j])
+            start = j + 1
+            i = j + 1
+        else:  # backslash outside a string: plain character
+            i = j + 1
     parts.append(args[start:])
     return parts
 
@@ -2352,6 +2407,11 @@ def _iter_call_args(lines, start_line, func_pat):
     """
     text = "\n".join(lines[start_line - 1:])
     first_line = lines[start_line - 1]
+    dnf, ci = _required_literals(func_pat)
+    if dnf is not None and not _dnf_matches(
+            first_line, dnf, ci,
+            first_line.lower() if ci else None):
+        return
     for m in re.finditer(func_pat + r"\s*\(", first_line):
         start = m.end()  # just after '('; same offset in joined text
         depth = 1
@@ -2464,6 +2524,10 @@ def _formatted_sites(lines, lang):
     lang_pats = pats.get(lang)
     if not lang_pats:
         return sites
+    # DNF pre-filter per pattern, computed once (issue #141: each
+    # pattern scan over a minified line costs ~0.15 s).
+    gated = [(_required_literals(p), p) for p in lang_pats]
+    need_lower = any(ci for (_dnf, ci), _p in gated)
     for idx, line in enumerate(lines):
         code = _code_line(line, lang)
         if lang == "rs" and re.search(r"(?<![=!<>])=\s*$", code) \
@@ -2471,7 +2535,11 @@ def _formatted_sites(lines, lang):
             # rustfmt puts the format! on the next line (`let q =\n
             # format!(...)`); join it so the site is still found.
             code = code + " " + _code_line(lines[idx + 1], lang).strip()
-        for pat in lang_pats:
+        code_lower = code.lower() if need_lower else None
+        for (dnf, ci), pat in gated:
+            if dnf is not None \
+                    and not _dnf_matches(code, dnf, ci, code_lower):
+                continue
             m = re.search(pat, code)
             if m:
                 sites.append((m.group(1), idx))
@@ -2859,6 +2927,350 @@ class Ctx:
         return _flow_in(args, tainted, self.lang)
 
 
+_LITERAL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "f": "\f",
+                    "v": "\v", "a": "\a"}
+_ZERO_WIDTH_ESCAPES = set("bBAZz")
+_CLASS_ESCAPES = set("dDwWsS")
+# Caps for the DNF pre-filter (issue #141): a pattern with more
+# branches than this is left unfiltered rather than slowing every line.
+_DNF_MAX_CONJ = 64
+_DNF_MAX_PIECES = 8
+
+
+def _regex_skip_class(src, i):
+    """Index just past the [...] starting at src[i] == '['."""
+    j = i + 1
+    if j < len(src) and src[j] == "^":
+        j += 1
+    if j < len(src) and src[j] == "]":
+        j += 1
+    while j < len(src) and src[j] != "]":
+        if src[j] == "\\":
+            j += 1
+        j += 1
+    return j + 1
+
+
+def _regex_matching_paren(src, i):
+    """Index just past the ')' matching the '(' at src[i], or None."""
+    depth = 0
+    j = i
+    while j < len(src):
+        c = src[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "[":
+            j = _regex_skip_class(src, j)
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return None
+
+
+def _regex_split_top_alts(src):
+    """Split a pattern into top-level alternatives (depth-0 `|`)."""
+    alts, depth, start, i = [], 0, 0, 0
+    while i < len(src):
+        c = src[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":
+            i = _regex_skip_class(src, i)
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "|" and depth == 0:
+            alts.append(src[start:i])
+            start = i + 1
+        i += 1
+    alts.append(src[start:])
+    return alts
+
+
+def _regex_quant_allows_zero(src, i):
+    """(allows_zero, end_index) for the quantifier at src[i], or None
+    if src[i] does not start a quantifier."""
+    c = src[i]
+    if c == "*":
+        return True, i + 1
+    if c == "?":
+        return True, i + 1
+    if c == "+":
+        return False, i + 1
+    if c == "{":
+        m = re.match(r"\{(\d+)(?:,(\d*))?\}", src[i:])
+        if not m:
+            return None
+        return int(m.group(1)) == 0, i + m.end()
+    return None
+
+
+def _regex_parse_seq(src, i, stop_at_paren):
+    """Parse one alternative's sequence starting at i.
+
+    Returns (dnf, next_i) where dnf is a list of conjunctions (each a
+    list of literal pieces that must all occur in any match of this
+    sequence), or (None, next_i) if this sequence cannot be
+    pre-filtered. Stops at `|`/`(`/`)` per stop_at_paren, or end.
+
+    Soundness rests on two rules: a piece is only ever a run of
+    literal characters that must appear consecutively in the match,
+    and a quantifier always ends the current piece — the quantified
+    character may repeat (ab+c matches "abbbc", not "abc") or vanish
+    (ab?c matches "ac") — so text after it is never adjacent to text
+    before it. A group contributes its own DNF (cross-product); a
+    zero-allowing quantifier after a group drops the group entirely.
+    """
+    dnf = [[]]          # list of conjunctions; each is a list of pieces
+    run = ""            # literal chars not yet flushed into a piece
+    last_was_literal = False
+
+    def flush():
+        nonlocal run
+        if run:
+            for conj in dnf:
+                conj.append(run)
+            run = ""
+
+    while i < len(src):
+        c = src[i]
+        if c == "|" and not stop_at_paren:
+            break
+        if c == ")" and stop_at_paren:
+            break
+        if c in "^$":
+            i += 1
+            continue
+        if c == ".":
+            flush()
+            last_was_literal = False
+            i += 1
+            continue
+        if c == "[":
+            flush()
+            last_was_literal = False
+            i = _regex_skip_class(src, i)
+            continue
+        if c == "\\":
+            if i + 1 >= len(src):
+                break
+            e = src[i + 1]
+            if e in _ZERO_WIDTH_ESCAPES:
+                i += 2
+                continue
+            if e in _LITERAL_ESCAPES:
+                run += _LITERAL_ESCAPES[e]
+                last_was_literal = True
+                i += 2
+                continue
+            if e in _CLASS_ESCAPES or e.isdigit() or e in "xuU" \
+                    or e.isalnum():
+                # a character class, backreference or hex escape:
+                # consumes text but fixes no literal
+                flush()
+                last_was_literal = False
+                i += 2
+                continue
+            run += e
+            last_was_literal = True
+            i += 2
+            continue
+        if c == "(":
+            end = _regex_matching_paren(src, i)
+            if end is None:
+                return None, i
+            head = src[i:end]
+            if head.startswith(("(?=", "(?!", "(?<=", "(?<!")):
+                # zero-width lookaround: contributes nothing
+                flush()
+                last_was_literal = False
+                i = end
+                continue
+            if re.match(r"\(\?[A-Za-z]*\)$", head):
+                # inline-flags group (?i) etc.: zero-width
+                i = end
+                continue
+            if head.startswith("(?("):
+                return None, i  # conditional group: bail
+            # consuming group: parse its contents (after the header)
+            inner_start = i + 1
+            if head.startswith("(?P<"):
+                gt = src.find(">", i)
+                if gt == -1 or gt >= end:
+                    return None, i
+                inner_start = gt + 1
+            elif head.startswith("(?"):
+                colon = src.find(":", i)
+                if colon == -1 or colon >= end:
+                    return None, i
+                inner_start = colon + 1
+            sub_dnf = []
+            group_has_literal = True
+            for alt in _regex_split_top_alts(src[inner_start:end - 1]):
+                alt_dnf, _ = _regex_parse_seq(alt, 0, False)
+                if alt_dnf is None:
+                    # a branch with no literal: a match can go through
+                    # it, so the group as a whole requires nothing
+                    group_has_literal = False
+                    break
+                sub_dnf.extend(alt_dnf)
+            if not group_has_literal:
+                # the group contributes nothing: skip it (and a
+                # following quantifier, which is then meaningless)
+                q = _regex_quant_allows_zero(src, end) \
+                    if end < len(src) else None
+                flush()
+                i = q[1] if q is not None else end
+                last_was_literal = False
+                continue
+            if not sub_dnf:
+                return None, i
+            # a zero-allowing quantifier after the group drops it
+            q = _regex_quant_allows_zero(src, end) \
+                if end < len(src) else None
+            if q is not None and q[0]:
+                flush()  # the group's optionality splits the piece
+                i = q[1]
+                last_was_literal = False
+                continue
+            if q is not None:
+                i = q[1]
+            else:
+                i = end
+            flush()
+            if len(dnf) * len(sub_dnf) > _DNF_MAX_CONJ:
+                return None, i
+            dnf = [conj + list(sub) for conj in dnf for sub in sub_dnf]
+            last_was_literal = False
+            continue
+        if c in "*+?":
+            # a quantifier breaks adjacency (see docstring)
+            if c in "*?" and last_was_literal and run:
+                run = run[:-1]  # the quantified char may be absent
+            flush()
+            i += 1
+            last_was_literal = False
+            continue
+        if c == "{":
+            q = _regex_quant_allows_zero(src, i)
+            if q is None:
+                run += c  # literal brace, not a quantifier
+                last_was_literal = True
+                i += 1
+                continue
+            if q[0] and last_was_literal and run:
+                run = run[:-1]
+            elif last_was_literal and run:
+                # {n,m} with n >= 1: the char repeats n times
+                m2 = re.match(r"\{(\d+)", src[i:])
+                if m2:
+                    run += run[-1] * (int(m2.group(1)) - 1)
+            flush()
+            i = q[1]
+            last_was_literal = False
+            continue
+        run += c
+        last_was_literal = True
+        i += 1
+    flush()
+    out = []
+    for conj in dnf:
+        pieces = [p for p in conj if p]
+        if not pieces:
+            return None, i
+        pieces.sort(key=len, reverse=True)
+        out.append(tuple(pieces[:_DNF_MAX_PIECES]))
+    if len(out) > _DNF_MAX_CONJ:
+        return None, i
+    return out, i
+
+
+@lru_cache(maxsize=4096)
+def _required_literals(pattern):
+    """(dnf, ignore_case) a regex must match, or (None, ci).
+
+    dnf is a tuple of conjunctions (each a tuple of literal pieces);
+    a line can match the pattern only if at least one conjunction's
+    pieces all occur in it. Returns None when the pattern cannot be
+    pre-filtered (a branch with no literal, verbose mode, a
+    non-ASCII literal under IGNORECASE, or too many branches).
+
+    This is the pre-filter behind issue #141: a 1 MB minified line
+    makes every regex search cost ~10-100 ms, and most rules have no
+    business running on it at all. A conjunction is only ever built
+    from literal runs that must appear in the match, so skipping a
+    line that fails every conjunction can never drop a finding.
+    """
+    if hasattr(pattern, "pattern"):
+        src = pattern.pattern
+        ci = bool(pattern.flags & re.IGNORECASE)
+    else:
+        src = pattern
+        ci = False
+    if re.search(r"\(\?[^):]*i", src):
+        ci = True  # an inline (?i) anywhere: check case-insensitively
+    # leading inline-flags group, e.g. (?i) / (?im-s) / (?x) (bail on x)
+    m = re.match(r"\(\?([A-Za-z]*)(-[A-Za-z]*)?\)", src)
+    if m:
+        flags = (m.group(1) or "") + (m.group(2) or "")
+        if "x" in flags:
+            return None, False  # verbose mode: spaces/comments not literal
+        src = src[m.end():]
+    dnf = []
+    for alt in _regex_split_top_alts(src):
+        alt_dnf, _ = _regex_parse_seq(alt, 0, False)
+        if alt_dnf is None:
+            return None, ci
+        dnf.extend(alt_dnf)
+    if not dnf or len(dnf) > _DNF_MAX_CONJ:
+        return None, ci
+    if ci:
+        for conj in dnf:
+            for piece in conj:
+                if not piece.isascii():
+                    return None, ci
+    return tuple(dnf), ci
+
+
+def _dnf_matches(line, dnf, ci, line_lower=None):
+    """True if some conjunction's pieces all occur in the line."""
+    hay = line_lower if ci else line
+    for conj in dnf:
+        ok = True
+        for piece in conj:
+            if (piece.lower() if ci else piece) not in hay:
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def _gated_search(pattern, text):
+    """re.search with a DNF pre-filter (issue #141).
+
+    `pattern` may be a string or a compiled pattern. Returns the
+    match or None, exactly like re.search — the pre-filter only skips
+    the scan when no conjunction's literals occur in the text, which
+    can never drop a match. Use it for searches over whole files or
+    very long lines, where a bare regex scan costs ~10-100 ms.
+    """
+    dnf, ci = _required_literals(pattern)
+    if dnf is not None and not _dnf_matches(
+            text, dnf, ci, text.lower() if ci else None):
+        return None
+    return re.search(pattern, text)
+
+
 def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
                exclude=None, cwe_cb=None):
     """Generic regex-per-line rule. patterns: {lang: [regex, ...]}.
@@ -2867,10 +3279,25 @@ def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
     matched line and may return a per-finding CWE id that overrides
     the rule's CWE (e.g. CRY004: GCM nonce CWE-323 vs CBC IV
     CWE-329); returning None keeps the rule default.
+
+    Each pattern is first checked against the literal text it must
+    contain (see _required_literals): a line that fails every
+    conjunction cannot match, so the regex never runs on it. On
+    ordinary lines this is a no-op substring check; on a minified
+    line it skips most of the per-pattern regex scans (issue #141).
     """
     findings = []
+    compiled = []
+    for pat in patterns.get(ctx.lang, []):
+        dnf, ci = _required_literals(pat)
+        compiled.append((pat, dnf, ci))
+    need_lower = any(ci and dnf for _p, dnf, ci in compiled)
     for i, line in enumerate(ctx.lines, 1):
-        for pat in patterns.get(ctx.lang, []):
+        line_lower = line.lower() if need_lower else None
+        for pat, dnf, ci in compiled:
+            if dnf is not None \
+                    and not _dnf_matches(line, dnf, ci, line_lower):
+                continue
             if re.search(pat, line):
                 if exclude and exclude(line):
                     continue
@@ -3049,9 +3476,9 @@ def rule_SEC005(ctx):
     findings = []
     lit = str_pat[ctx.lang]
     for i, line in enumerate(ctx.lines, 1):
-        if not name_pat.search(line):
+        if not _gated_search(name_pat, line):
             continue
-        if re.search(r"(?i)(process\.env|os\.environ|getenv|getpass)", line):
+        if _gated_search(r"(?i)(process\.env|os\.environ|getenv|getpass)", line):
             continue
         if ctx.lang == "rb":
             line = _rb_without_env_names(line)
@@ -5044,39 +5471,53 @@ def _js_static_string(source, start, end):
     return None
 
 
+# Tokens the CRY004 JS lexer can act on. _js_hardcoded_cipher_ivs jumps
+# between them instead of walking every character (issue #141: the old
+# loop visited each character of a minified line even when the file
+# never mentions createCipheriv).
+_JS_CIPHER_TOKEN_RE = re.compile(
+    r"//|/\*|['\"`]|createCipheriv|[A-Za-z_$][A-Za-z0-9_$]*")
+
+
 def _js_hardcoded_cipher_ivs(source):
     """Yield (offset, algorithm) for static third arguments to
     createCipheriv calls; algorithm is the call's static first
     argument, or None when it is not a static string."""
+    if "createCipheriv" not in source:
+        return
     end = len(source)
     i = 0
     while i < end:
-        if source.startswith("//", i):
-            newline = source.find("\n", i + 2)
+        m = _JS_CIPHER_TOKEN_RE.search(source, i)
+        if m is None:
+            break
+        j = m.start()
+        tok = m.group(0)
+        if tok == "//":
+            newline = source.find("\n", j + 2)
             i = end if newline < 0 else newline + 1
             continue
-        if source.startswith("/*", i):
-            close = source.find("*/", i + 2)
+        if tok == "/*":
+            close = source.find("*/", j + 2)
             i = end if close < 0 else close + 2
             continue
-        if source[i] in "'\"":
-            i = _js_string_end(source, i, end) or end
+        if tok in "'\"":
+            i = _js_string_end(source, j, end) or end
             continue
-        if source[i] == "`":
-            i = _js_template_end(source, i, end) or end
+        if tok == "`":
+            i = _js_template_end(source, j, end) or end
             continue
-        if source[i].isalpha() or source[i] in "_$":
-            token_start = i
-            i += 1
-            while i < end and (source[i].isalnum() or source[i] in "_$"):
-                i += 1
-            if source[token_start:i] != "createCipheriv":
+        if tok == "createCipheriv":
+            # a longer identifier (xcreateCipheriv / createCipherivx)
+            # is a different token, not a call
+            if (j and (source[j - 1].isalnum() or source[j - 1] in "_$")) \
+                    or (m.end() < end and (source[m.end()].isalnum()
+                                           or source[m.end()] in "_$")):
+                i = m.end()
                 continue
-            if token_start and (source[token_start - 1].isalnum()
-                                or source[token_start - 1] in "_$"):
-                continue
-            open_paren = _js_skip_space_comments(source, i, end)
+            open_paren = _js_skip_space_comments(source, m.end(), end)
             if open_paren >= end or source[open_paren] != "(":
+                i = m.end()
                 continue
             args = _js_call_args(source, open_paren)
             if args and len(args) >= 3:
@@ -5084,9 +5525,10 @@ def _js_hardcoded_cipher_ivs(source):
                 value = _js_static_string(source, arg_start, arg_end)
                 if value is not None and len(value) >= 8:
                     algorithm = _js_static_string(source, *args[0])
-                    yield token_start, algorithm
+                    yield j, algorithm
+            i = m.end()
             continue
-        i += 1
+        i = m.end()
 
 # Sentinel for _cry004_cwe: no algorithm was supplied, so the call is
 # not a createCipheriv finding and the nearby-lines heuristic applies.
@@ -5159,7 +5601,7 @@ def rule_EVAL001(ctx):
                   ("compile", r"(?<![\w.])compile")]
     for i, line in enumerate(ctx.lines, 1):
         for name, pat in sinks:
-            if not re.search(pat + r"\s*\(", line):
+            if not _gated_search(pat + r"\s*\(", line):
                 continue
             args = call_args(line, pat)
             if args is None:
@@ -5191,7 +5633,7 @@ def rule_EVAL006(ctx):
     ]
     for i, line in enumerate(ctx.lines, 1):
         for name, pat in sinks:
-            if not re.search(pat + r"\s*\(", line):
+            if not _gated_search(pat + r"\s*\(", line):
                 continue
             args = call_args(line, pat)
             if args is None:
@@ -5302,7 +5744,7 @@ def rule_EVAL005(ctx):
     ]
     for i, line in enumerate(ctx.lines, 1):
         for name, pat in sinks:
-            if not re.search(pat + r"\s*\(", line):
+            if not _gated_search(pat + r"\s*\(", line):
                 continue
             args = call_args(line, pat)
             if args is None or not _dynamic_arg(ctx, args, i):
@@ -6922,7 +7364,7 @@ def _zip001_go(ctx):
     code = [_strip_strings(_code_line(line, "go"))
             for line in blanked.split("\n")]
     text = "\n".join(code)
-    if _ZIP_GUARD.search(text):
+    if _gated_search(_ZIP_GUARD, text):
         return []
     # Member loop variables: zip `for _, f := range zr.File`, tar
     # `hdr, err := tr.Next()`.
@@ -6979,7 +7421,7 @@ def _zip001_go(ctx):
 def rule_ZIP001(ctx):
     """Archive extraction without validating member paths."""
     text = "\n".join(ctx.lines)
-    guarded = _ZIP_GUARD.search(text) is not None
+    guarded = _gated_search(_ZIP_GUARD, text) is not None
     out = []
     if ctx.lang == "go":
         return _zip001_go(ctx)
@@ -7049,7 +7491,7 @@ _ENTRYPOINT_STEMS = {"app", "server", "index", "main", "wsgi",
 def _is_app_entrypoint(ctx, start_pat):
     """True when the file looks like a served app entrypoint."""
     text = "\n".join(ctx.lines)
-    if re.search(start_pat, text):
+    if _gated_search(start_pat, text):
         return True
     stem = os.path.splitext(os.path.basename(ctx.path or ""))[0].lower()
     return stem in _ENTRYPOINT_STEMS
@@ -7096,11 +7538,11 @@ def _go_state_changing_registration(code):
 def rule_CSRF001(ctx):
     """State-changing routes with no CSRF defence anywhere in the file."""
     text = "\n".join(ctx.lines)
-    if _CSRF_MARKERS.search(text):
+    if _gated_search(_CSRF_MARKERS, text):
         return []
     out = []
     if ctx.lang == "js":
-        if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
+        if not _gated_search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
         if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
             return out
@@ -7194,13 +7636,13 @@ _UPL_MARKERS = re.compile(
 def rule_UPL001(ctx):
     """Uploads accepted/saved with no file-type validation in the file."""
     text = "\n".join(ctx.lines)
-    if _UPL_MARKERS.search(text):
+    if _gated_search(_UPL_MARKERS, text):
         return []
     out = []
     if ctx.lang == "js":
         for i, line in enumerate(ctx.lines, 1):
-            if re.search(r"\bmulter\s*\(", line) \
-                    or re.search(r"\.single\s*\(|\.array\s*\(", line):
+            if _gated_search(r"\bmulter\s*\(", line) \
+                    or _gated_search(r"\.single\s*\(|\.array\s*\(", line):
                 out.append(ctx.hit(
                     "UPL001", "high",
                     "File upload (multer) without type validation", i,
@@ -7949,27 +8391,30 @@ _LOG_SENSITIVE = re.compile(
     r"apikey|authorization|credential|private[_-]?key)(?![\w])")  # loophalt: skip=SEC005
 
 
+# Complete and unterminated string literals, for _strip_strings.
+# `\\[\s\S]` lets an escape swallow any character (including a
+# newline, as in a Go line continuation); `[^"\\]` matches newlines
+# too, so a literal spanning lines is one match, like the old
+# character walk. The unterminated arm ends at \Z (end of text) with
+# an optional trailing backslash, which the old walk skipped past.
+_STRIP_STR_RE = re.compile(
+    r"""(?P<complete>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)|(?P<unterminated>"(?:\\[\s\S]|[^"\\])*(?:\\)?\Z|'(?:\\[\s\S]|[^'\\])*(?:\\)?\Z|`(?:\\[\s\S]|[^`\\])*(?:\\)?\Z)""")
+
+
 def _strip_strings(line):
-    """Line with quoted-literal contents removed (code left behind)."""
-    out = []
-    i = 0
-    in_str = None
-    while i < len(line):
-        ch = line[i]
-        if in_str:
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == in_str:
-                in_str = None
-                out.append(ch)
-        elif ch in "\"'`":
-            in_str = ch
-            out.append(ch)
-        else:
-            out.append(ch)
-        i += 1
-    return "".join(out)
+    """Line with quoted-literal contents removed (code left behind).
+
+    One regex pass instead of a per-character walk (issue #141: a
+    minified line costs O(length) either way, but the regex runs in C
+    with one Python call per literal instead of one per character).
+    A complete literal keeps only its quotes; an unterminated one
+    keeps only its opening quote and drops the rest of the text.
+    """
+    def repl(m):
+        quote = m.group(0)[0]
+        return quote * 2 if m.group("complete") is not None else quote
+
+    return _STRIP_STR_RE.sub(repl, line)
 
 
 def _interpolated(line):
@@ -8072,7 +8517,7 @@ def rule_LDAP001(ctx):
     sink = _LDAP_SINKS.get(ctx.lang)
     if not sink:
         return out
-    gated = _LDAP_GATE.search("\n".join(ctx.lines)) is not None
+    gated = _gated_search(_LDAP_GATE, "\n".join(ctx.lines)) is not None
     if ctx.lang == "rb":
         return _ldap001_rb(ctx, gated)
     for i, line in enumerate(ctx.lines, 1):
@@ -8238,11 +8683,11 @@ _HDR_MARKERS = re.compile(
 def rule_HDR001(ctx):
     """Web app with no security-header protection anywhere in the file."""
     text = "\n".join(ctx.lines)
-    if _HDR_MARKERS.search(text):
+    if _gated_search(_HDR_MARKERS, text):
         return []
     out = []
     if ctx.lang == "js":
-        if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
+        if not _gated_search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
         if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
             return out
@@ -9203,9 +9648,9 @@ def rule_CMP001(ctx):
     """Secret/token compared with == or === instead of constant-time."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
-        if _CMP_SAFE.search(line):
+        if _gated_search(_CMP_SAFE, line):
             continue
-        m = re.search(r"(?<![=!<>])={2,3}(?![=])", line)
+        m = _gated_search(r"(?<![=!<>])={2,3}(?![=])", line)
         if not m:
             continue
         left = _operand_left(line[:m.start()])
@@ -9933,7 +10378,7 @@ def rule_DOS001(ctx):
         recv = _DOS001_BODY.search(args)
         if not recv:
             continue  # not a request body (e.g. ReadAll of a file)
-        if _DOS001_GUARD.search(args):
+        if _gated_search(_DOS001_GUARD, args):
             continue  # bounded inline: MaxBytesReader/LimitReader wrap
         if recv.group(0) in guarded_receivers:
             continue  # body reassigned to a bounded reader above
