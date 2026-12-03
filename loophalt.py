@@ -78,7 +78,16 @@ VERSION = "1.4.0"
 # v9: ERR001 now checks Ruby files, so previous caches need rescanning.
 # v10: C# support added five new rules, so previous caches need rescanning.
 # v11: DOS001 is a new rule, so previous caches need rescanning.
-CACHE_VERSION = 14
+# v13: CMD002 learned shlex.quote() (issue #385), so previously
+# flagged sanitised commands are now silent and caches need rescanning.
+# v14: ZIP001 was ported to Go (issue #158), and CMD002 now reports
+# every sink call on a line (issue #386), so previously missed second
+# sinks are now reported and caches need rescanning.
+# v15: review fixes for #386 — CMD001 reports every JS sink on a line
+# too, nested sinks are reported, sink-shaped text in strings/comments
+# stays silent, and distinct same-line sinks keep separate findings —
+# so caches written before these changes are rescanned.
+CACHE_VERSION = 15
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -101,10 +110,11 @@ class Finding:
     """One detected loophalt."""
 
     __slots__ = ("rule_id", "severity", "title", "path", "line", "snippet",
-                 "why", "fix", "taint", "trace", "cwe", "_threshold_severity")
+                 "why", "fix", "taint", "trace", "cwe", "_threshold_severity",
+                 "call")
 
     def __init__(self, rule_id, severity, title, path, line, snippet,
-                 why, fix, taint=None, cwe=None, trace=None):
+                 why, fix, taint=None, cwe=None, trace=None, call=None):
         self.rule_id = rule_id
         self.severity = severity
         self.title = title
@@ -115,6 +125,13 @@ class Finding:
         self.fix = fix              # how to fix it
         self.taint = taint          # e.g. "req.query.q -> query" or None
         self.trace = trace          # [(line, label), ...] taint hops or None
+        # Argument text of the sink call that produced this finding
+        # (issue #386): two findings from one rule on one line share
+        # the snippet, so without it _dedupe_findings collapses
+        # distinct same-line sinks with the same taint note into one.
+        # Only the CMD rules set it; None keeps every other rule's
+        # dedupe behaviour exactly as before.
+        self.call = call
         self._threshold_severity = severity
         # CWE id: usually the rule's CWE (RULE_CWE), but a rule may
         # override it per finding when one rule reports distinct
@@ -177,6 +194,8 @@ class Finding:
         if self.trace:
             d["taint_trace"] = [{"line": ln, "step": label}
                                 for ln, label in self.trace]
+        if self.call is not None:
+            d["call"] = self.call
         return d
 
 
@@ -1938,15 +1957,59 @@ def _flow_in(args, tainted, lang):
     return None, None
 
 
-def call_args(line, func_pat):
-    """Extract the argument text of the first func_pat( ... ) call on a line.
+def _py_comment_at(line):
+    """Index where a `#` comment starts on a Python line, or None.
 
-    Handles one level of nested parens. Returns None if no call found.
+    The `#` must lie outside a string literal: a `#` inside quotes
+    (``"#tag"``, ``f"{x}#y"``) is text, not a comment. No other
+    language is handled here — `_in_string` already treats `//`
+    comments as non-code for js/go/php/cs/rs.
     """
-    m = re.search(func_pat + r"\s*\(", line)
-    if not m:
-        return None
-    i = m.end()
+    in_str = None
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch in "\"'`":
+            in_str = ch
+        elif ch == "#":
+            return i
+        i += 1
+    return None
+
+
+def _call_args_at(line, func_pat, pos=0, lang=None):
+    """Argument text of the first func_pat( ... ) call at or after pos.
+
+    Returns (args, next_pos), where next_pos is the index just past
+    the call's closing paren, or (None, None) if no call is found.
+    Handles nested parens and skips quoted strings, so a `)` inside a
+    string literal does not end the call. An unterminated call returns
+    the rest of the line with next_pos at its end, as call_args did.
+
+    A match that starts inside a string literal or a comment is not
+    a call at all — sink-shaped text that does not run (``# os.system(b)``,
+    ``x = "os.system(b)"``) must not be reported (issue #386). When
+    `lang` is given, `_in_string` also treats `//` comments as
+    non-code for js/go/php/cs/rs, and a `#` comment ends the code
+    for py; without it only string literals are skipped.
+    """
+    comment_at = _py_comment_at(line) if lang == "py" else None
+    for m in re.finditer(func_pat + r"\s*\(", line[pos:]):
+        start = pos + m.start()
+        if comment_at is not None and start >= comment_at:
+            return None, None
+        if _in_string(line, start, lang):
+            continue
+        break
+    else:
+        return None, None
+    i = pos + m.end()
     depth = 1
     start = i
     in_str = None
@@ -1965,9 +2028,50 @@ def call_args(line, func_pat):
         elif ch == ")":
             depth -= 1
             if depth == 0:
-                return line[start:i]
+                return line[start:i], i + 1
         i += 1
-    return line[start:]  # unterminated; return what we have
+    return line[start:], len(line)  # unterminated; return what we have
+
+
+def call_args(line, func_pat, lang=None):
+    """Extract the argument text of the first func_pat( ... ) call on a line.
+
+    Handles one level of nested parens. Returns None if no call found.
+    """
+    args, _ = _call_args_at(line, func_pat, lang=lang)
+    return args
+
+
+def call_args_all(line, func_pat, lang=None):
+    """Extract the argument text of every func_pat( ... ) call on a line.
+
+    Same paren/string handling as call_args, applied to each call in
+    turn (issue #386): a second sink on the same line, e.g.
+    ``os.system(a); os.system(b)``, must be reported too. Returns []
+    when the line holds no call; an unterminated call ends the scan.
+
+    A call nested inside another call's arguments is reported too:
+    ``os.popen(shlex.quote(os.popen(cmd).read()))`` hides the inner
+    sink from a scan that only advances past the outer call — the
+    outer call is sanitised away, so without the nested scan the
+    inner sink is missed entirely. Nested calls are found by
+    rescanning each call's argument text; matches inside strings
+    and comments stay excluded, so quoted sink-shaped text is not
+    mistaken for a call.
+    """
+    out = []
+    pos = 0
+    while True:
+        args, nxt = _call_args_at(line, func_pat, pos, lang=lang)
+        if args is None:
+            return out
+        out.append(args)
+        # Nested sink calls inside this call's arguments.
+        out.extend(call_args_all(args, func_pat, lang=lang))
+        if nxt >= len(line):
+            return out
+        pos = nxt
+    return out
 
 
 def _first_arg(args):
@@ -2275,11 +2379,11 @@ class Ctx:
         return set(self.formatted)
 
     def hit(self, rule_id, severity, title, lineno, why, fix, taint=None,
-            cwe=None):
+            cwe=None, call=None):
         trace = self._taint_trace(taint, lineno) if taint else None
         return Finding(rule_id, severity, title, self.path, lineno,
                        snippet_of(self.lines, lineno), why, fix, taint,
-                       cwe=cwe, trace=trace)
+                       cwe=cwe, trace=trace, call=call)
 
     def _assignment_line(self, var, before):
         """Last line < `before` (1-based) that assigns to `var`, or None."""
@@ -3257,25 +3361,29 @@ def rule_CMD001(ctx):
     for i, line in enumerate(ctx.lines, 1):
         for func in (r"(?:child_process\.|cp\.)?(exec|execSync)\b",
                      r"(?:child_process\.|cp\.)?(spawn|spawnSync)\b"):
-            if not re.search(func + r"\s*\(", line):
-                continue
-            args = call_args(line, func)
-            if args is None:
-                continue
-            first = _first_arg(args).strip()
-            taint_var, taint_src = ctx.flow(args, i)
-            shell_true = re.search(r"shell\s*:\s*true", args) is not None
-            # the *command* (first arg) must be dynamic to be injectable;
-            # execFile("ls") with a literal is safe
-            dynamic = (not is_string_literal(first)
-                       or "${" in first
-                       or taint_var is not None)
-            if dynamic or (shell_true and taint_var):
-                out.append(ctx.hit(
-                    "CMD001", "critical",
-                    "Command injection via child_process (JS/TS)", i,
-                    CMD_WHY, CMD_FIX,
-                    taint=_taint_note(taint_var, taint_src, "exec")))
+            # Every call on the line, not just the first (issue #386):
+            # exec(a); exec(b) is two sinks, not one — the same
+            # all-calls loop CMD002 uses, so the JavaScript half of
+            # the issue is covered too.
+            fired = False
+            for args in call_args_all(line, func, ctx.lang):
+                first = _first_arg(args).strip()
+                taint_var, taint_src = ctx.flow(args, i)
+                shell_true = re.search(r"shell\s*:\s*true", args) is not None
+                # the *command* (first arg) must be dynamic to be injectable;
+                # execFile("ls") with a literal is safe
+                dynamic = (not is_string_literal(first)
+                           or "${" in first
+                           or taint_var is not None)
+                if dynamic or (shell_true and taint_var):
+                    out.append(ctx.hit(
+                        "CMD001", "critical",
+                        "Command injection via child_process (JS/TS)", i,
+                        CMD_WHY, CMD_FIX,
+                        taint=_taint_note(taint_var, taint_src, "exec"),
+                        call=args))
+                    fired = True
+            if fired:
                 break
     return out
 
@@ -3377,47 +3485,46 @@ def rule_CMD002(ctx):
     for i, line in enumerate(ctx.lines, 1):
         for func in (r"os\.system", r"os\.popen",
                      r"subprocess\.(call|run|Popen|check_output)"):
-            args = call_args(line, func)
-            if args is None:
-                continue
-            if "subprocess" in func and not re.search(
-                    r"shell\s*=\s*True", args):
-                continue  # list-form subprocess without shell: safe
-            # shlex.quote() sanitises what it wraps, so strip those
-            # calls before judging the arguments (issue #385),
-            # mirroring the escapeshellarg() handling in rule_CMD004
-            # (issue #263). Judge taint on the cleaned arguments so a
-            # partially sanitised command still names the tainted part.
-            clean_args = _strip_py_shell_sanitizers(args)
-            if clean_args != args and _py_args_literal_only(clean_args):
-                continue  # fully sanitised: nothing dynamic left
-            first = _first_arg(clean_args).strip()
-            bare = re.fullmatch(r"([A-Za-z_]\w*)", first)
-            if bare and _py_var_shell_safe(ctx, bare.group(1), i):
-                continue  # built only from literals + shlex.quote()
-            args = clean_args
-            asof = ctx.taint_asof(i)
-            dyn, taint_var = _cmd_dynamic(args, asof)
-            if dyn:
-                if taint_var:
-                    taint = (f"{ctx.tainted[taint_var] if taint_var in ctx.tainted else asof[taint_var]}"
-                             f" -> {func.split('.')[-1]}")
-                else:
-                    # Direct source, e.g. os.system(sys.argv[1]): no
-                    # tainted variable, so _cmd_dynamic gives no note
-                    # and the finding ranks P2. Consult ctx.flow(),
-                    # as CMD001/CMD003 do, to surface the source.
-                    _flow_var, flow_src = ctx.flow(args, i)
-                    taint = _taint_note(_flow_var, flow_src,
-                                        func.split('.')[-1])
-                out.append(ctx.hit(
-                    "CMD002", "critical",
-                    "Command injection via shell (Python)", i,
-                    CMD_WHY,
-                    "Use subprocess.run([...]) with an argument list and "
-                    "shell=False (the default).",
-                    taint=taint))
-                break
+            # Every call on the line, not just the first (issue #386):
+            # os.system(a); os.system(b) is two sinks, not one.
+            for args in call_args_all(line, func, ctx.lang):
+                if "subprocess" in func and not re.search(
+                        r"shell\s*=\s*True", args):
+                    continue  # list-form subprocess without shell: safe
+                # shlex.quote() sanitises what it wraps, so strip those
+                # calls before judging the arguments (issue #385),
+                # mirroring the escapeshellarg() handling in rule_CMD004
+                # (issue #263). Judge taint on the cleaned arguments so a
+                # partially sanitised command still names the tainted part.
+                clean_args = _strip_py_shell_sanitizers(args)
+                if clean_args != args and _py_args_literal_only(clean_args):
+                    continue  # fully sanitised: nothing dynamic left
+                first = _first_arg(clean_args).strip()
+                bare = re.fullmatch(r"([A-Za-z_]\w*)", first)
+                if bare and _py_var_shell_safe(ctx, bare.group(1), i):
+                    continue  # built only from literals + shlex.quote()
+                args = clean_args
+                asof = ctx.taint_asof(i)
+                dyn, taint_var = _cmd_dynamic(args, asof)
+                if dyn:
+                    if taint_var:
+                        taint = (f"{ctx.tainted[taint_var] if taint_var in ctx.tainted else asof[taint_var]}"
+                                 f" -> {func.split('.')[-1]}")
+                    else:
+                        # Direct source, e.g. os.system(sys.argv[1]): no
+                        # tainted variable, so _cmd_dynamic gives no note
+                        # and the finding ranks P2. Consult ctx.flow(),
+                        # as CMD001/CMD003 do, to surface the source.
+                        _flow_var, flow_src = ctx.flow(args, i)
+                        taint = _taint_note(_flow_var, flow_src,
+                                            func.split('.')[-1])
+                    out.append(ctx.hit(
+                        "CMD002", "critical",
+                        "Command injection via shell (Python)", i,
+                        CMD_WHY,
+                        "Use subprocess.run([...]) with an argument list and "
+                        "shell=False (the default).",
+                        taint=taint, call=args))
     return out
 
 
@@ -10690,9 +10797,16 @@ def _finding_from_dict(d):
                         and isinstance(hop.get("step"), str):
                     hops.append((hop["line"], hop["step"]))
             trace = hops or None
+        # Restore the sink-call identity (issue #386) so findings
+        # rebuilt from a cache entry dedupe exactly like fresh ones;
+        # anything but a string falls back to None, so a tampered
+        # cache cannot inject a bogus identity.
+        call = d.get("call")
+        if not isinstance(call, str):
+            call = None
         return Finding(d["rule_id"], d["severity"], d["title"], d["path"],
                        d["line"], d["snippet"], d["why"], d["fix"],
-                       d.get("taint_flow"), cwe=cwe, trace=trace)
+                       d.get("taint_flow"), cwe=cwe, trace=trace, call=call)
     except (KeyError, TypeError):
         return None
 
@@ -10781,13 +10895,17 @@ def _dedupe_findings(findings):
 
     Two rules — or a pattern check and a taint check inside one rule —
     can flag the same construct, so the same finding may be emitted
-    twice. The key is (path, line, rule_id, title, snippet, taint, cwe):
-    identical findings collapse to one, while two genuinely different
-    messages from the same rule on the same line are kept — including
-    one rule reporting distinct weaknesses on one line (CRY004: a CBC
-    IV is CWE-329, a GCM nonce is CWE-323). Baseline
-    keys are (rule_id, path, snippet), so non-duplicate findings keep
-    exactly the same keys as before.
+    twice. The key is (path, line, rule_id, title, snippet, taint, cwe,
+    call): identical findings collapse to one, while two genuinely
+    different messages from the same rule on the same line are kept —
+    including one rule reporting distinct weaknesses on one line
+    (CRY004: a CBC IV is CWE-329, a GCM nonce is CWE-323) and two
+    distinct same-line sinks with the same taint note (issue #386:
+    ``os.system(a); os.system("echo " + a)`` is two findings, while
+    ``os.system(a); os.system(a)`` still collapses to one — the call
+    is None for every other rule, so their dedupe is unchanged).
+    Baseline keys are (rule_id, path, snippet), so non-duplicate
+    findings keep exactly the same keys as before.
     """
     seen = {}
     deduped = []
@@ -10797,7 +10915,7 @@ def _dedupe_findings(findings):
         # and the absolute path match. Symlinks are not resolved: a file
         # and a symlink to it in one root stay distinct, as before.
         key = (os.path.abspath(f.path), f.line, f.rule_id, f.title,
-               f.snippet, f.taint, f.cwe)
+               f.snippet, f.taint, f.cwe, f.call)
         if key in seen:
             # Issue #198: keep the threshold severity in sync with the
             # displayed severity. The copy kept is the first occurrence,

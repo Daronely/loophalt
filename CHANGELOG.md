@@ -179,6 +179,29 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Bug fixes
 
+- **CMD002 reports every sink on a line (fixes #386)** — only the
+  first `os.system()` / `os.popen()` / `subprocess` sink call on a
+  line was reported, so `os.system(a); os.system(b)` produced one
+  finding instead of two. The rule now examines every sink call on
+  the line (a shared paren/string-aware extractor backs both the
+  single- and multi-call forms), so each tainted sink fires with
+  its own taint note; an identical sink repeated on the line still
+  collapses to one finding, and a literal or fully `shlex.quote()`-
+  sanitised second sink stays silent. Review fixes: CMD001 reports
+  every `exec` / `spawn` sink on a line too (`exec(a); exec(b)` is
+  two CMD001 findings, completing the JavaScript half of the
+  issue); a sink nested inside another call's arguments is reported
+  (`os.popen(shlex.quote(os.popen(cmd).read()))` still flags the
+  inner sink); sink-shaped text in a string or comment stays silent;
+  and distinct same-line sinks with the same taint note keep
+  separate findings (each finding carries its call's argument text,
+  which the dedupe key now includes). `CACHE_VERSION` is bumped
+  14 → 15 so caches written before these fixes are rescanned. Known
+  limitation, unchanged: baselines still key on (rule, path,
+  snippet), so a pre-fix baseline for a line hides a newly reported
+  second sink on that same line — the same pre-existing behaviour
+  as any other rule reporting twice on one line.
+
 - **CMD002 honours shlex.quote() (fixes #385)** — `os.system()` /
   `os.popen()` / `subprocess` with `shell=True` no longer flag a
   command built solely from `shlex.quote()`-wrapped values, e.g.
