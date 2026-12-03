@@ -39,6 +39,20 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `--gitlab` writers behave exactly as for a file scan, with the same
   exit-code contract. `-` cannot be combined with file paths, and the
   `--max-size` cap applies to the piped bytes.
+- **Rust support (fixes #43)** — `.rs` files are now scanned: taint
+  sources for `std::env::args`, `std::io::stdin` and axum / actix-web
+  extractors (`Query` / `Json` / `Form` / `Path`); new rules CMD007
+  (`Command::new("sh")` with `-c` and tainted input, or a tainted
+  program/argument) and SQLI007 (`format!`-built or tainted queries to
+  `.query()` / `.execute()` / `sqlx::query`); TLS001 (reqwest
+  `danger_accept_invalid_certs(true)`), CRY001/CRY002/CRY006 (`md5` /
+  `sha1` / `sha2` crates for password hashing), SEC001–SEC006,
+  PATH001/PATH002 (`fs::read` / `File::open`), REDOS001
+  (`Regex::new` with nested quantifiers), PERM001 (`set_mode(0o777)`)
+  and BIND001 (`TcpListener::bind("0.0.0.0:…")`) extended to Rust.
+  Fixtures `rs_vuln.rs` / `rs_clean.rs` and `test_issue43_rust`
+  cover the new shapes; parameterized queries (`?` / `$1`), literal
+  commands and literal paths stay silent. 111 rules total, `CACHE_VERSION` 12.
 
 - **DESER003 extended to Oj.load (fixes #310)** — `Oj.load` /
   `Oj.object_load` in `:auto` / `:object` mode on dynamic or
