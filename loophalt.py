@@ -65,6 +65,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12153,15 +12154,26 @@ def read_text(path):
 def skip_reason(path, max_size_kb=None):
     """Why a file must not be scanned, or None when it should be.
 
-    A file is skipped when its first 8 KB contain a NUL byte that is
-    not UTF-16 text (binary) or when it is larger than max_size_kb
-    kilobytes. max_size_kb of None means the default (1024 KB); 0
-    disables the size cap. Binary files are always skipped. Unreadable
-    files are not skipped here — scan_file() already returns no
-    findings for those.
+    A file is skipped when it is not a regular file, when its first
+    8 KB contain a NUL byte that is not UTF-16 text (binary), or when
+    it is larger than max_size_kb kilobytes. max_size_kb of None means
+    the default (1024 KB); 0 disables the size cap. Binary files are
+    always skipped. Unreadable files are not skipped here — scan_file()
+    already returns no findings for those.
+
+    A FIFO, a socket or a device node is not a regular file, and open()
+    on one of them blocks: a tree holding `fifo.py` used to hang the
+    scan for ever (issue #491). A symlink is judged by what it points
+    at, so a symlink to a regular file is still scanned.
     """
     if max_size_kb is None:
         max_size_kb = DEFAULT_MAX_SIZE_KB
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return None
+    if not stat.S_ISREG(mode):
+        return "not a regular file"
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -14158,7 +14170,8 @@ def main(argv=None):
     if ignored:
         print(color.dim(f"{ignored} file(s) skipped by .loophaltignore"))
     if skipped:
-        print(color.dim(f"{skipped} file(s) skipped (binary or oversized)"))
+        print(color.dim(f"{skipped} file(s) skipped "
+                          "(not a regular file, binary or oversized)"))
     if args.cache:
         print(color.dim(f"{cached} file(s) served from cache "
                         f"({args.cache})"))

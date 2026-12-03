@@ -2232,8 +2232,8 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(data["summary"]["files_scanned"], 0)
             self.assertEqual(data["summary"]["skipped"], 2)
             self.assertEqual(data["summary"]["ignored"], 0)
-            self.assertIn("2 file(s) skipped (binary or oversized)",
-                          proc.stdout)
+            self.assertIn("2 file(s) skipped (not a regular file, "
+                          "binary or oversized)", proc.stdout)
             # With the default cap only the binary file is skipped;
             # the oversized-under-default file is scanned and flagged.
             code, data = scan_json(tmp)
@@ -2242,6 +2242,37 @@ class TestFixtures(unittest.TestCase):
             self.assertTrue(data["findings"])
             self.assertEqual(data["summary"]["files_scanned"], 1)
             self.assertEqual(data["summary"]["skipped"], 1)
+
+    def test_issue491_a_fifo_is_skipped_instead_of_hanging(self):
+        """Issue #491: a FIFO whose extension maps to a language made the
+        scan hang for ever. skip_reason() opened the file to sniff it, and
+        open() on a FIFO blocks until a writer appears. It is skipped and
+        counted, and a regular file beside it is still scanned."""
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("mkfifo is not available on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            os.mkfifo(os.path.join(tmp, "fifo.py"))
+            with open(os.path.join(tmp, "plain.py"), "w") as fh:
+                fh.write("x = 1\n")
+            with tempfile.NamedTemporaryFile(suffix=".json",
+                                             delete=False) as fh:
+                out = fh.name
+            try:
+                proc = subprocess.run(
+                    [sys.executable, SCANNER, "scan", tmp,
+                     "--json", out, "--no-color"],
+                    capture_output=True, text=True, cwd=ROOT, timeout=60)
+                with open(out) as fh:
+                    data = json.load(fh)
+            finally:
+                os.unlink(out)
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("1 file(s) skipped (not a regular file, "
+                          "binary or oversized)", proc.stdout)
+            self.assertEqual(data["summary"]["files_scanned"], 1,
+                             "the regular file beside the FIFO is scanned")
+            self.assertEqual(data["summary"]["skipped"], 1)
+            self.assertEqual(data["findings"], [])
 
     def test_utf16_source_is_scanned_not_skipped(self):
         """Issue #227: UTF-16 source is NUL-dense, so the binary sniff
