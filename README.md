@@ -764,6 +764,15 @@ writers all behave exactly as for a file scan, and the exit-code
 contract is the same. `-` cannot be combined with file paths, and the
 `--max-size` cap applies to the piped bytes as it does to a file.
 
+`--stdin-filename` also decides the baseline key, the `--exclude` and
+`.loophaltignore` match, and the app-entrypoint filename heuristic
+(HDR001/CSRF001 fire on `app.py`/`server.js` and friends): give the
+piped code its real filename whenever those matter. `--diff` and
+`--history` cannot scan stdin and exit 2, and binary or oversized
+piped input is skipped like a binary or oversized file. In SARIF the
+report path is the valid URI `stdin` when no `--stdin-filename` is
+given.
+
 ## Baseline
 
 Adopting a scanner on an existing codebase usually means a wall of
