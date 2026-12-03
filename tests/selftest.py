@@ -7162,6 +7162,67 @@ class TestShellCompletions(unittest.TestCase):
                          f"zsh -n failed: {proc.stderr}")
 
 
+class TestDocstringUsage(unittest.TestCase):
+    """The module docstring usage block must show a valid invocation
+    (issue #154).
+
+    `--severity` takes a single choice, so the docstring must never
+    advertise a comma-separated list (argparse rejects it with exit
+    code 2). The docstring and README examples must agree with the
+    choices `scan --help` reports.
+    """
+
+    def _docstring(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        return loophalt.__doc__ or ""
+
+    def _help_severity_choices(self):
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--help"],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 0,
+                         "loophalt scan --help must exit 0")
+        match = re.search(r"--severity \{([^}]+)\}", proc.stdout)
+        self.assertIsNotNone(match, "--help must list --severity choices")
+        return match.group(1).split(",")
+
+    def _assert_single_valid_choice(self, values, where):
+        choices = self._help_severity_choices()
+        self.assertTrue(values, f"{where} must show a --severity value")
+        for value in values:
+            self.assertNotIn(
+                ",", value,
+                f"{where} shows --severity {value!r}: a comma-separated "
+                "list is rejected by argparse")
+            self.assertIn(
+                value, choices,
+                f"{where} --severity {value!r} is not one of the "
+                f"--help choices {choices}")
+
+    def test_docstring_severity_is_a_single_valid_choice(self):
+        values = re.findall(r"--severity\s+([^\s\]]+)",
+                            self._docstring())
+        self._assert_single_valid_choice(values, "docstring usage block")
+
+    def test_readme_severity_examples_are_single_valid_choices(self):
+        with open(os.path.join(ROOT, "README.md"),
+                  encoding="utf-8") as fh:
+            readme = fh.read()
+        values = re.findall(r"--severity\s+([^\s`'\"]+)", readme)
+        self._assert_single_valid_choice(values, "README")
+
+    def test_severity_comma_list_is_rejected(self):
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", ".", "--severity",
+             "critical,high", "--no-color"],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 2,
+                         "a comma-separated --severity list must be "
+                         "rejected by argparse")
+        self.assertIn("invalid choice", proc.stderr)
+
+
 class TestVersionMetadata(unittest.TestCase):
     """The self-reported version must match the newest CHANGELOG release."""
 
