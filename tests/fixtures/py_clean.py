@@ -1,5 +1,6 @@
 # Fixture: clean Python — the scanner must report ZERO findings here.
 import os
+import shlex
 import subprocess
 import hashlib
 import secrets
@@ -46,6 +47,17 @@ def get_order(oid):
 @app.route('/run')
 def run():
     subprocess.run(["/usr/bin/ping", "-c1", "example.com"], shell=False)
+    return "ok"
+
+
+@app.route('/run-quoted')
+def run_quoted():
+    # shlex.quote() sanitises the user value (issue #385): no CMD002.
+    user = request.args.get("name", "")
+    os.system(shlex.quote(user))
+    subprocess.run("ls " + shlex.quote(user), shell=True)
+    cmd = "ls " + shlex.quote(user)
+    os.system(cmd)
     return "ok"
 
 
