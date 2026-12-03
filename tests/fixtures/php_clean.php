@@ -92,3 +92,10 @@ $svc->save(); // DISP001-safe: fixed method name
 $safe = 'name';
 $$safe = 'x'; // DISP001-safe: literal-assigned variable name
 call_user_func([$svc, 'save'], $name); // DISP001-safe: array callable, literal method
+
+// --- Issue #363: ASSERT001-safe (real validation / internal invariants) ---
+if (!$user->isAdmin()) {
+    throw new ForbiddenException();
+}
+assert($count > 0); // ASSERT001-safe: internal invariant, no request/auth data
+assert(is_string($name)); // ASSERT001-safe: type check on a local value

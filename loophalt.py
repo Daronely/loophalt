@@ -89,7 +89,7 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 17
+CACHE_VERSION = 18
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -10064,8 +10064,30 @@ def rule_EXC001(ctx):
 
 
 def rule_ASSERT001(ctx):
-    """Python assert used as runtime input validation."""
+    """Assert used as runtime input validation (Python and PHP)."""
     out = []
+    if ctx.lang == "php":
+        pat = re.compile(
+            r"^\s*assert\s*\(.*\b(\$_GET|\$_POST|\$_REQUEST|\$_COOKIE|"
+            r"\$_SESSION|\$_SERVER|\$user\b|auth|isAdmin|isAuthenticated|"
+            r"permission|role\b|token|password|session\b|request\b)",
+            re.I)
+        for i, line in enumerate(ctx.lines, 1):
+            code = _strip_line_comment(line, ("//", "#"))
+            m = pat.search(code)
+            if not m or _in_string(code, m.start(), "php"):
+                continue
+            out.append(ctx.hit(
+                "ASSERT001", "medium",
+                "assert used as runtime validation", i,
+                "PHP compiles out assert() calls when zend.assertions "
+                "is -1 in the production php.ini, so a check guarding "
+                "user input, auth or permissions silently disappears "
+                "in production.",
+                "Validate with a real if/throw: if (!...) throw ... . "
+                "Keep assert for internal invariants that must never "
+                "fail."))
+        return out
     pat = re.compile(
         r"^\s*assert\b.*\b(req\.|request\.|input\b|params?\b|args\b|"
         r"headers\b|cookies?\b|session\b|user\b|auth|token)", re.I)
@@ -10607,7 +10629,7 @@ RULES = [
     ("TIMEOUT001", ("py",), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
     ("EXC001", ("py", "js", "php"), rule_EXC001),
-    ("ASSERT001", ("py",), rule_ASSERT001),
+    ("ASSERT001", ("py", "php"), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),
     ("DOCK002", ("docker",), rule_DOCK002),

@@ -6,6 +6,15 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **ASSERT001 ported to PHP (fixes #363)** — `assert()` calls guarding
+  user input, auth or permissions (`assert($user->isAdmin())`,
+  `assert($_GET['token'] === $expected)`) now fire ASSERT001 (medium,
+  CWE-617), because PHP compiles out `assert()` when `zend.assertions`
+  is `-1` in the production `php.ini`. A real `if (!...) throw ...`
+  check, internal-invariant asserts (`assert($count > 0)`),
+  `assert_options()`, and assert-shaped text in strings or comments
+  stay silent. PHP fixtures extended and covered by selftest;
+  `scan --rules` lists ASSERT001 with `php`; `CACHE_VERSION` 18.
 - **DISP001 ported to PHP (fixes #360)** — `call_user_func()` /
   `call_user_func_array()` with a tainted callable (variable, direct
   superglobal, concatenation with user input, or an array callable
