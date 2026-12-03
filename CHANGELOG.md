@@ -125,6 +125,14 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   (the Go analogue of `re.escape()`). Go fixtures extended and
   covered by selftest.
 
+- **REDOS002 ported to PHP (fixes #301)** — `preg_match` /
+  `preg_replace` / `preg_split` / `preg_grep` now fire REDOS002 (high)
+  when the pattern is built from user input — a tainted variable, a
+  request parameter used directly, concatenation, or double-quoted
+  interpolation. A fixed literal pattern stays clean, as does input
+  wrapped in `preg_quote()` (the PHP analogue of `re.escape()`). PHP
+  fixtures extended and covered by selftest.
+
 - **GitHub Action inputs for eight more scan flags (fixes #383)** —
   `action.yml` now exposes `jobs`, `max-size`, `cache`, `diff`,
   `write-baseline`, `html`, `junit` and `gitlab`, so a diff-only PR

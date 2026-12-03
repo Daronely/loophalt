@@ -6059,7 +6059,7 @@ _REDOS_PY_FUNCS = r"\bre\.(compile|match|search|fullmatch|findall|sub)"
 
 
 def rule_REDOS002(ctx):
-    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python); regexp.Compile/MustCompile (Go)."""
+    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python); regexp.Compile/MustCompile (Go); preg_*() (PHP)."""
     out = []
     if ctx.lang == "py":
         for i, line in enumerate(ctx.lines, 1):
@@ -6152,6 +6152,53 @@ def rule_REDOS002(ctx):
                 "regexp.MustCompile().",
                 taint=_taint_note(taint_var, taint_src,
                                  f"regexp.{m.group(1)}()")))
+        return out
+    if ctx.lang == "php":
+        # preg_match / preg_replace / preg_split / preg_grep with a
+        # user-built pattern (issue #301): mirror the Python branch —
+        # a literal pattern is clean, and preg_quote() is the safe
+        # idiom (the PHP analogue of re.escape()).
+        for i, line in enumerate(ctx.lines, 1):
+            m = re.search(r"\bpreg_(match|replace|split|grep)\s*\(", line)
+            if not m:
+                continue
+            args = call_args(line, r"preg_" + m.group(1))
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            f = first.strip()
+            if not f:
+                continue
+            if re.search(r"\bpreg_quote\s*\(", f):
+                continue  # preg_quote-wrapped: the safe idiom
+            # PHP double-quoted strings interpolate $vars, so a
+            # "...$user..." literal is dynamic even though the literal
+            # checks say otherwise (same idiom as rule_XPATH001).
+            php_interp = (f.startswith('"')
+                          and re.search(r"\$[A-Za-z_{]", f) is not None)
+            if not php_interp and is_single_string_literal(f):
+                continue
+            taint_var, taint_src = ctx.flow(f)
+            dynamic = (
+                taint_var is not None or taint_src is not None
+                or php_interp
+                or _PHP_CONCAT_RE.search(f) is not None
+            )
+            if not dynamic:
+                continue
+            out.append(ctx.hit(
+                "REDOS002", "high", "RegExp built from user input", i,
+                "Building a regular expression out of request data hands the "
+                "attacker control of a program that runs against server-side "
+                "strings: a crafted pattern can cause catastrophic backtracking "
+                "(ReDoS) or match far more than intended.",
+                "Validate the input against an allowlist, or escape it with "
+                "preg_quote() before passing it to preg_match() / "
+                "preg_replace() and friends.",
+                taint=_taint_note(taint_var, taint_src,
+                                 f"preg_{m.group(1)}()")))
         return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\bnew\s+RegExp\s*\(", line)
@@ -9134,7 +9181,7 @@ RULES = [
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
-    ("REDOS002", ("js", "py", "go"), rule_REDOS002),
+    ("REDOS002", ("js", "py", "go", "php"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),

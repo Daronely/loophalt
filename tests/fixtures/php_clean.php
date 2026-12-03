@@ -77,3 +77,8 @@ $doc = new DOMDocument();
 $doc->load('users.xml');
 $xpath = new DOMXPath($doc);
 $safe = $xpath->query("//user[username='alice']/email");
+
+// --- Issue #301: REDOS002-safe (preg_* with literal or preg_quote-wrapped pattern) ---
+$re = $_GET['re'] ?? '';
+preg_match('/^abc$/', $s); // REDOS002-safe (literal)
+preg_match('/^' . preg_quote($re, '/') . '$/', $s); // REDOS002-safe (escaped)
