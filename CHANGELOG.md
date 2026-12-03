@@ -242,6 +242,44 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   fix text (build-tag / flag-gate the debug server, or serve it on a
   separate localhost-only listener). Go fixture coverage added to
   `go_vuln.go`; clean Go fixtures stay silent.
+### Bug fixes
+
+- **Ruby `%Q{}` interpolated strings are tracked as formatted
+  strings (fixes #202)** — the formatted-string detection and
+  `Ctx.formatted_asof()` only recognised the double-quoted and
+  backtick forms, so `q = %Q{...#{...}}` followed by `User.where(q)`
+  was missed even though the identical double-quoted version fired
+  SQLI005. Both now reuse `_rb_interp_present()`, which already
+  knows `%Q` (any delimiter) and stays silent for `%q`, `%w` and
+  `%i`; `%x` and bare `%()` interpolate too, so they are tracked as
+  well. Fixtures and a dedicated selftest cover `%Q{}`, `%Q()`,
+  `%Q[]`, `%q{}` silence, and reassignment to a constant.
+  **Bot review on PR #250:** `_rb_statements()` now splits on `;`
+  and newlines outside string spans, so a `;` inside a `%Q`
+  literal (or a `;` delimiter) no longer splits the assignment
+  and a multi-line `%Q` assignment is one statement; a `#` on a
+  continuation line is string content, not a comment
+  (`_rb_code_text()`); `#{` preceded by an even run of backslashes
+  is live interpolation; `||=`/`&&=` follow Ruby truthiness —
+  `nil`/`false` lets `||=` assign, a truthy value lets `&&=`
+  assign, an unknown prior value is treated conservatively;
+  `=>` and `==` are not assignments; assignment text inside a
+  string literal (e.g. `puts 'q = "safe"'`) never clears state;
+  `@q`/`@@q`/`$q` are distinct from the bare local `q` (the taint
+  replay's destructuring skip no longer swallows the Ruby sigil
+  pattern, which used to clear the wrong variable); hash-literal
+  values are bound parameters, so a variable holding a hash stays
+  silent at `where()` even when tainted — but only when the hash
+  assignment sits at or above the sink's indent, and
+  `{...}[:key]` returns the stored value, not the hash; formatted
+  state is computed only through statements before the sink call
+  on its own line, and identical `where()` calls on one line are
+  deduped by call position, not argument text; `CACHE_VERSION`
+  bumped 15 → 16 so pre-fix caches are rescanned. Not fixed: a `%Q` (or `"..."`) interpolation whose
+  value is used as a non-string (e.g. `.length`) still flags —
+  that needs type knowledge the scanner does not have, and the
+  double-quoted form behaves the same way today.
+
 ## 1.4.0 — 2026-12-01
 
 ### Renamed
