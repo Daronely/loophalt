@@ -53,6 +53,11 @@ Loophalt found 3 issue(s): 1 critical, 2 high
 sink — with the misses published too. Full method and numbers:
 [BENCHMARK.md](BENCHMARK.md).
 
+**Also from Loophalt:** [MergeGate](https://github.com/loophalt/mergegate) —
+free, open-source PR triage for maintainers: AI-slop scoring and
+duplicate/competing-PR detection in one GitHub Action. (This repo runs it
+on its own PRs.)
+
 ## Why another scanner?
 
 Most scanners are either heavyweight SaaS products or regex grep-scripts with
