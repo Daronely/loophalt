@@ -1,0 +1,16 @@
+# MergeGate configuration for loophalt/loophalt.
+# MergeGate is Loophalt's sister project (PR triage: slop scoring,
+# duplicate/competing-PR detection, AI-policy enforcement):
+# https://github.com/loophalt/mergegate
+# Full reference: https://github.com/loophalt/mergegate/blob/main/docs/CONFIG.md
+
+thresholds:
+  warn: 35        # score >= warn -> check run is "neutral", band = medium
+                  # no fail threshold: the check never fails a PR
+
+labels:
+  enabled: true   # apply mergegate:* labels suggested by the analysis
+
+ai_disclosure:
+  required: false # not enforced for now
+  label: ai-generated

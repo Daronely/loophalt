@@ -1,0 +1,20 @@
+# MergeGate — PR triage (slop scoring + duplicate detection) on this repo's
+# own pull requests. MergeGate is Loophalt's sister project:
+# https://github.com/loophalt/mergegate
+name: MergeGate
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  checks: write
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: loophalt/mergegate@v0.1.0
