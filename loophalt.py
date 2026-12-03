@@ -5671,6 +5671,12 @@ def rule_SSRF001(ctx):
                r"http\.NewRequest\s*\("],
         "php": [r"curl_init\s*\(",
                 r"file_get_contents\s*\(\s*['\"]https?://"],
+        "rb": [r"Net::HTTP\.(get|post|put|delete|head|request)\s*\(",
+               r"URI\.open\s*\(",
+               r"URI\.parse\s*\(",
+               r"HTTParty\.(get|post|put|delete|patch|head)\s*\(",
+               r"RestClient\.(get|post|put|delete|patch)\s*\(",
+               r"Faraday\.(get|post|put|delete|patch)\s*\("],
     }
     pats = list(sinks[ctx.lang])
     # Client-object sinks, gated on the client library being imported so a
@@ -5691,17 +5697,36 @@ def rule_SSRF001(ctx):
         # named `http` is an http.Client field; the package-level `http.Get`
         # is already a sink, and the loop reports one finding per line.
         pats.append(r"\b(client|http)\.(Get|Post|Do)\s*\(")
+    if ctx.lang == "rb" and any(
+            re.search(r"require\s+['\"]open-uri['\"]", l)
+            for l in ctx.lines):
+        # Kernel#open fetches a URL only with open-uri loaded; without it
+        # a bare open() is a plain file open (PATH001's territory), so the
+        # bare form is gated on the require like the Python aiohttp gate
+        # above. The lookbehind keeps File.open / URI.open out (they have
+        # their own patterns or are file opens).
+        pats.append(r"(?<![\w.])open\s*\(")
     out = []
     for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "rb":
+            line = _code_line(line, "rb")  # a sink named in a comment is silent
         for pat in pats:
             m = re.search(pat, line)
             if not m:
                 continue
             fname = re.sub(r"\s*\($", "", m.group(0))
+            if fname == "URI.parse" and not re.search(
+                    r"\)\s*\.open\b", line[m.end():]):
+                # URI.parse alone fetches nothing; only parse(...).open does.
+                continue
             args = call_args(line, re.escape(fname))
             if args is None:
                 continue
-            if is_string_literal(args):
+            if is_string_literal(args) and not (
+                    ctx.lang == "rb" and _rb_interp_present(args)):
+                # A double-quoted string only counts as a fixed literal
+                # when it has no live #{...}: "https://x/#{params[:id]}"
+                # is dynamic, not fixed.
                 continue  # fixed URL: safe
             taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var is not None or taint_src is not None
@@ -10580,7 +10605,7 @@ RULES = [
     ("EVAL004", ("rb",), rule_EVAL004),
     ("EVAL005", ("js",), rule_EVAL005),
     ("EVAL006", ("py",), rule_EVAL006),
-    ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
+    ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
