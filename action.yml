@@ -80,7 +80,7 @@ outputs:
     description: "Path of the generated SARIF report"
     value: ${{ steps.scan.outputs.sarif_file }}
   exit-code:
-    description: "Scanner exit code: 0 = no findings at the fail-on threshold, 1 = findings present"
+    description: "Scanner exit code: 0 = no findings at the fail-on threshold, 1 = findings present, 2 = usage or environment error"
     value: ${{ steps.scan.outputs.exit_code }}
 
 runs:
@@ -152,16 +152,20 @@ runs:
         echo "exit_code=$code" >> "$GITHUB_OUTPUT"
         echo "sarif_file=$SARIF_FILE" >> "$GITHUB_OUTPUT"
         echo "Loophalt exit code: $code"
+        if [ "$code" -gt 1 ]; then
+          echo "::error::Loophalt scan failed (exit $code). See the scanner error above."
+          exit "$code"
+        fi
 
     - name: Upload SARIF to code scanning
-      if: ${{ inputs.upload-sarif == 'true' }}
+      if: ${{ inputs.upload-sarif == 'true' && (steps.scan.outputs.exit_code == '0' || steps.scan.outputs.exit_code == '1') }}
       uses: github/codeql-action/upload-sarif@v3
       with:
         sarif_file: loophalt-results.sarif
         category: loophalt
 
     - name: Fail on findings
-      if: ${{ inputs.fail-on-findings == 'true' && steps.scan.outputs.exit_code != '0' }}
+      if: ${{ inputs.fail-on-findings == 'true' && steps.scan.outputs.exit_code == '1' }}
       shell: bash
       run: |
         echo "::error::Loophalt found security issues at or above the fail-on threshold. See the Security tab (code scanning) for details."
