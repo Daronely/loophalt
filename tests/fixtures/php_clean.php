@@ -1,5 +1,11 @@
 <?php
 // Fixture: clean PHP — the scanner must report ZERO findings here.
+// Issue #300: baseline security headers sent on every response.
+header("Content-Security-Policy: default-src 'self'");
+header("X-Frame-Options: DENY");
+header("X-Content-Type-Options: nosniff");
+header("Strict-Transport-Security: max-age=31536000; includeSubDomains");
+
 $api_key = getenv('API_KEY');
 
 $stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");

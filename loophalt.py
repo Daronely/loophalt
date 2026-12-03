@@ -8757,6 +8757,35 @@ def rule_HDR001(ctx):
                 "Wrap handlers in middleware setting CSP, "
                 "X-Frame-Options, X-Content-Type-Options and HSTS — "
                 "or use github.com/unrolled/secure."))
+    elif ctx.lang == "php":
+        # PHP sets none of the baseline headers by default either: a
+        # file that handles requests (superglobal use, a redirect, or
+        # output) with no header-setting call anywhere in the file is
+        # missing the same protections. Report once, at the first
+        # request-handling line (issue #300).
+        req_re = re.compile(
+            r"\$_(GET|POST|REQUEST|COOKIE|SERVER|FILES|SESSION)\b|"
+            r"header\s*\(\s*['\"]Location:|"
+            r"(?<![A-Za-z0-9_])(echo|print)\b")
+        if not req_re.search(text):
+            return out
+        for i, line in enumerate(ctx.lines, 1):
+            if req_re.search(line):
+                out.append(ctx.hit(
+                    "HDR001", "medium",
+                    "No security headers configured (PHP)", i,
+                    "No Content-Security-Policy / X-Frame-Options / "
+                    "X-Content-Type-Options / HSTS headers (or a headers "
+                    "middleware) anywhere in the file — the PHP app "
+                    "misses the baseline browser protections against "
+                    "clickjacking and MIME sniffing. PHP sets none of "
+                    "these by default. (Heuristic.)",
+                    "Send the baseline headers on every response — e.g. "
+                    "a shared bootstrap that calls header() with "
+                    "Content-Security-Policy, X-Frame-Options, "
+                    "X-Content-Type-Options and Strict-Transport-Security "
+                    "before any output."))
+                break
     return out
 
 
@@ -11072,7 +11101,7 @@ RULES = [
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php", "rb"), rule_LOG001),
     ("LDAP001", ("js", "py", "php", "rb"), rule_LDAP001),
-    ("HDR001", ("js", "py", "go"), rule_HDR001),
+    ("HDR001", ("js", "py", "go", "php"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),

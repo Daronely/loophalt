@@ -46,6 +46,15 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   URL and `URI.parse` without `.open` stay silent, as does a sink named
   only in a comment. Ruby fixtures extended and covered by selftest;
   `scan --rules` lists SSRF001 with `rb`.
+
+- **HDR001 ported to PHP (fixes #300)** — a PHP file that handles
+  requests (superglobal use, a `header("Location: ...")` redirect, or
+  output) with no Content-Security-Policy / X-Frame-Options /
+  X-Content-Type-Options / HSTS header anywhere in the file now fires
+  HDR001 (medium) once, at the first request-handling line. A file
+  that sends the baseline headers, or that handles no requests, stays
+  silent. PHP fixtures extended and covered by selftest; `scan
+  --rules` lists HDR001 with `php`.
 - **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
   FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
   UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|

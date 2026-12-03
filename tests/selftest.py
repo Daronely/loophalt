@@ -314,7 +314,7 @@ EXPECTED = {
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
                      "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006",
-                     "DISP001", "ASSERT001"},
+                     "DISP001", "ASSERT001", "HDR001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -322,7 +322,7 @@ EXPECTED = {
     "v2_vuln.py": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                    "CMP001", "DESER002"},
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
-                    "CMP001", "RAND004"},
+                    "CMP001", "RAND004", "HDR001"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
@@ -1650,6 +1650,55 @@ class TestFixtures(unittest.TestCase):
                 os.unlink(path)
                 if name is not None:
                     os.rmdir(os.path.dirname(path))
+
+    def test_issue300_hdr001_php(self):
+        """Issue #300: HDR001 ports to PHP — a file that handles
+        requests (superglobal use, a redirect, or output) with no
+        security headers anywhere fires HDR001 exactly once, at the
+        first request-handling line; a file that sends the baseline
+        headers, or that handles no requests at all, stays silent."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def hdr001(source):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".php", mode="w", delete=False) as tmp:
+                tmp.write(source)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "HDR001"]
+            finally:
+                os.unlink(path)
+
+        headers = (
+            "header(\"Content-Security-Policy: default-src 'self'\");\n"
+            "header(\"X-Frame-Options: DENY\");\n"
+            "header(\"X-Content-Type-Options: nosniff\");\n"
+            "header(\"Strict-Transport-Security: max-age=31536000\");\n")
+        bare = ("<?php\n"
+                "$id = $_GET['id'];\n"
+                "echo \"Hello, \" . $id;\n")
+        hits = hdr001(bare)
+        self.assertEqual(len(hits), 1,
+                         "bare PHP handler must fire HDR001 exactly once")
+        self.assertEqual(hits[0].line, 2,
+                         "HDR001 must report at the request-handling line")
+        self.assertEqual(hits[0].severity, "medium")
+        # Baseline headers anywhere in the file silence the rule.
+        self.assertEqual(hdr001("<?php\n" + headers + bare[6:]), [],
+                         "PHP handler sending the baseline headers must "
+                         "stay silent")
+        # A redirect alone counts as handling requests.
+        hits = hdr001("<?php\nheader('Location: /dashboard');\n")
+        self.assertEqual(len(hits), 1,
+                         "redirect-only PHP file must fire HDR001 once")
+        # Pure code with no request handling stays silent.
+        self.assertEqual(hdr001("<?php\n"
+                                "function add($a, $b) {\n"
+                                "    return $a + $b;\n"
+                                "}\n"), [],
+                         "PHP file handling no requests must stay silent")
 
     def test_issue368_dos001_unbounded_body_read(self):
         """Issue #368: DOS001 — io.ReadAll / ioutil.ReadAll on a
