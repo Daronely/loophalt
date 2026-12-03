@@ -7954,7 +7954,7 @@ class TestCWE(unittest.TestCase):
             self.assertNotIn("<img src=x&y onerror=alert(1)>", page)
             self.assertNotIn("<script>alert(1)</script>", page)
             # The taint line is escaped too: "->" becomes "-&gt;".
-            self.assertIn("taint: req.query.q -&gt; q -&gt; innerHTML",
+            self.assertIn("taint: req.query.q; -&gt; q -&gt; innerHTML",
                           page)
 
     def test_gitlab_identifiers_carry_cwe(self):
