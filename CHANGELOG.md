@@ -6,6 +6,18 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **DISP001 ported to PHP (fixes #360)** — `call_user_func()` /
+  `call_user_func_array()` with a tainted callable (variable, direct
+  superglobal, concatenation with user input, or an array callable
+  holding a tainted method name), variable method calls
+  (`$obj->$method()` / `$obj->{$method}()`) and variable variables
+  (`$$var` / `${$var}`, read or write) now fire DISP001 (high,
+  CWE-470) when the name is user-controlled. Literal callables
+  (`'strtolower'`), literal-assigned names, fixed method names
+  (`$obj->save()`), method calls (`$obj->call_user_func()`), and
+  sink-shaped text in strings or comments stay silent. PHP fixtures
+  extended and covered by selftest; `scan --rules` lists DISP001
+  with `php`; `CACHE_VERSION` 17.
 - **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
   FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
   UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|
