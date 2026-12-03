@@ -1,3 +1,5 @@
+<p align="center"><img src=".github/logo.png" width="160" alt="Loophalt logo"></p>
+
 # 🕳️ Loophalt
 
 [![CI](https://github.com/loophalt/loophalt/actions/workflows/ci.yml/badge.svg)](https://github.com/loophalt/loophalt/actions/workflows/ci.yml)
