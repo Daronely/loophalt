@@ -201,6 +201,7 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Bug fixes
 
+- **GitLab vulnerability ids are stable across path spellings (fixes #380)** — the id is a hash of rule + file + snippet, but the file was folded in exactly as the scan was invoked, so the same code scanned by a relative, absolute or `./`-prefixed path got disjoint id sets and GitLab treated every vulnerability as new on each differently-spelled scan. The file is now folded in root-relative to the working directory (the same normalisation the baseline uses), falling back to the supplied spelling for files outside the working directory, so the three spellings produce identical id sets while the common relative-path spelling keeps its existing ids; duplicate findings still get unique ids.
 - **CMD002 reports every sink on a line (fixes #386)** — only the
   first `os.system()` / `os.popen()` / `subprocess` sink call on a
   line was reported, so `os.system(a); os.system(b)` produced one
