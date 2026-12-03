@@ -1373,6 +1373,55 @@ class TestFixtures(unittest.TestCase):
         self.assertIn('jobs: "4"', readme,
                       "README has no parallel cached scan example")
 
+    @unittest.skipUnless(shutil.which("bash"), "GitHub Action requires bash")
+    def test_action_scan_distinguishes_errors_from_findings(self):
+        """Execute the action's scan script: usage errors stop it, findings do not."""
+        with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
+            action = fh.read()
+        block = re.search(r"(?m)^      run: \|\n((?:        .*\n|\n)+)", action)
+        self.assertIsNotNone(block)
+        script = "\n".join(line[8:] for line in block.group(1).splitlines())
+        script = script.replace("${{ github.action_path }}", "$LOOPHALT_ACTION_PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            clean = os.path.join(tmp, "clean with spaces $(touch injected).py")
+            with open(clean, "w", encoding="utf-8") as fh:
+                fh.write("value = 1\n")
+            rows = (("missing", os.path.join(tmp, "missing"), 2),
+                    ("clean", clean, 0),
+                    ("findings", os.path.join(FIX, "py_vuln.py"), 1),
+                    ("no-python", clean, 127))
+            bash = shutil.which("bash")
+            for name, path, scanner_code in rows:
+                with self.subTest(name=name):
+                    work = os.path.join(tmp, name + "-run")
+                    os.mkdir(work)
+                    output = os.path.join(work, "outputs")
+                    env = dict(os.environ)
+                    env.update({key: "" for key in re.findall(
+                        r"(?m)^        (SCAN_[A-Z_]+):", action)})
+                    env.update(SCAN_PATH=path, SCAN_SEVERITY="medium",
+                               SCAN_FAIL_ON="high", GITHUB_OUTPUT=output,
+                               LOOPHALT_ACTION_PATH=ROOT)
+                    if name == "no-python":
+                        env["PATH"] = work
+                    proc = subprocess.run(
+                        [bash, "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script],
+                        cwd=work, env=env, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, scanner_code if scanner_code > 1 else 0,
+                                     proc.stdout + proc.stderr)
+                    with open(output, encoding="utf-8") as fh:
+                        outputs = fh.read()
+                    self.assertIn(f"exit_code={scanner_code}\n", outputs)
+                    self.assertEqual(os.path.isfile(os.path.join(work, "loophalt-results.sarif")),
+                                     scanner_code in (0, 1))
+                    self.assertFalse(os.path.exists(os.path.join(work, "injected")))
+                    if scanner_code > 1:
+                        self.assertIn(f"::error::Loophalt scan failed (exit {scanner_code})", proc.stdout)
+                        self.assertTrue(proc.stderr)
+                        self.assertNotIn("found security issues", proc.stdout)
+                    if scanner_code == 2:
+                        self.assertIn("no such file or directory", proc.stderr)
+
     def test_explain_every_rule(self):
         """--explain works for every ID from --rules: non-empty
         description and fix text for each, exit 0."""
