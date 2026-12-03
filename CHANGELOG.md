@@ -18,6 +18,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   sink-shaped text in strings or comments stay silent. PHP fixtures
   extended and covered by selftest; `scan --rules` lists DISP001
   with `php`; `CACHE_VERSION` 17.
+
+- **LOG001 ported to Ruby (fixes #285)** — `Rails.logger.*` / `logger.*`
+  calls (parentheses optional in Ruby), `STDOUT.puts` / `$stdout.puts`
+  and plain `puts` now fire LOG001 (medium, CWE-532) when the logged
+  value names a password/token/secret — as a bare variable, a
+  `params[...]` value, or interpolated (`#{...}`, `#@var` / `#$var`).
+  Logging a user id or a redacted value stays clean. Ruby fixtures
+  extended and covered by selftest; `scan --rules` lists LOG001
+  with `rb`.
+
 - **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
   FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
   UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|
