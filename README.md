@@ -868,8 +868,10 @@ python3 loophalt.py scan ./src --gitlab gl-sast-report.json
 
 Produces a GitLab SAST report (schema 15.x) for the Security
 Dashboard and the merge request widget: one `vulnerability` per
-finding, with a stable `id` (a hash of rule + file + snippet, so the
-same finding keeps the same id across scans; when the same construct
+finding, with a stable `id` (a hash of rule + file + snippet, the
+file folded in relative to the working directory, so the same
+finding keeps the same id across scans whatever path spelling the
+scan was invoked with; when the same construct
 is flagged on two lines, the later findings hash in their occurrence
 rank among the identical findings, so every id in the report stays
 unique and survives line shifts), `category: "sast"`,

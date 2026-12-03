@@ -12311,15 +12311,43 @@ _GITLAB_SCHEMA_URL = (
     "security-report-schemas/-/raw/v15.0.0/dist/sast-report-format.json")
 
 
-def _gitlab_vuln_id(f):
+def _gitlab_id_path(path, root=None):
+    """Path folded into a GitLab vulnerability id (issue #380).
+
+    With a root, a finding under the root is identified by its
+    root-relative path — the same normalisation the baseline uses
+    (`_baseline_path`) — so the same code keeps the same id whatever
+    spelling the scan was invoked with (relative, absolute or
+    `./`-prefixed), and GitLab keeps the vulnerability's dismissal
+    and tracking history across local and CI runs. A finding outside
+    the root has no root-relative spelling, so it keeps its supplied
+    spelling (normalised) and its id does not change; without a root
+    every finding keeps its supplied spelling.
+    """
+    if root is not None:
+        try:
+            abs_path = os.path.abspath(path)
+            abs_root = os.path.abspath(root)
+            if os.path.commonpath((abs_path, abs_root)) == abs_root:
+                return _baseline_path(path, root)
+        except ValueError:  # paths on different drives (Windows)
+            pass
+    return os.path.normpath(path).replace(os.sep, "/")
+
+
+def _gitlab_vuln_id(f, root=None):
     """Stable vulnerability id: sha256 of the baseline key
     (rule id, path, snippet) — so the same finding keeps the same id
-    across scans, and a finding survives small line shifts."""
-    key = "|".join((f.rule_id, f.path, f.snippet))
+    across scans, and a finding survives small line shifts. The path
+    is the GitLab id path (issue #380): root-relative when the
+    finding sits under the scan root, the supplied spelling
+    otherwise, so the id does not change with the path spelling the
+    scan was invoked with."""
+    key = "|".join((f.rule_id, _gitlab_id_path(f.path, root), f.snippet))
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def _gitlab_vuln_ids(findings):
+def _gitlab_vuln_ids(findings, root=None):
     """One unique vulnerability id per finding, in findings order.
 
     The schema requires each vulnerability `id` to be unique within
@@ -12332,25 +12360,28 @@ def _gitlab_vuln_ids(findings):
     Ids therefore depend neither on report order nor on absolute
     line numbers — shifting every occurrence by the same number of
     lines keeps each id, so GitLab's vulnerability history and
-    triage state survive small edits."""
+    triage state survive small edits. The path in the key is the
+    GitLab id path (issue #380), so ids also do not depend on the
+    path spelling the scan was invoked with."""
     findings = list(findings)
     groups = {}
     for idx, f in enumerate(findings):
-        key = "|".join((f.rule_id, f.path, f.snippet))
+        key = "|".join((f.rule_id, _gitlab_id_path(f.path, root),
+                        f.snippet))
         groups.setdefault(key, []).append(idx)
     ids = [None] * len(findings)
     for key, idxs in groups.items():
         idxs.sort(key=lambda i: (findings[i].line, i))
         for rank, idx in enumerate(idxs, start=1):
             if rank == 1:
-                ids[idx] = _gitlab_vuln_id(findings[idx])
+                ids[idx] = _gitlab_vuln_id(findings[idx], root)
             else:
                 ids[idx] = hashlib.sha256(
                     f"{key}|{rank}".encode("utf-8")).hexdigest()
     return ids
 
 
-def write_gitlab(findings, out_path):
+def write_gitlab(findings, out_path, root=None):
     """GitLab SAST report (schema 15.x).
 
     One vulnerability entry per finding: `id` is the stable hash of
@@ -12363,6 +12394,10 @@ def write_gitlab(findings, out_path):
     link to the MITRE CWE page). `confidence` is High for
     taint-tracked findings and Medium otherwise. A clean scan emits
     an empty `vulnerabilities` list with the same `scan` block.
+    `root` is the directory the scan runs from (issue #380): finding
+    paths under it are folded into vulnerability ids root-relative,
+    so the same code keeps the same id across path spellings;
+    without a root the supplied path spelling is used, as before.
     """
     # Materialize once: _gitlab_vuln_ids iterates the findings and
     # the zip below iterates them again, so a one-shot iterable
@@ -12372,7 +12407,7 @@ def write_gitlab(findings, out_path):
     # ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$ (UTC, no "Z" suffix and
     # no numeric offset), so format the UTC time without either.
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    vuln_ids = _gitlab_vuln_ids(findings)
+    vuln_ids = _gitlab_vuln_ids(findings, root)
     vulns = [{
         "id": vid,
         "category": "sast",
@@ -13302,8 +13337,14 @@ def main(argv=None):
                 args.junit_out, "JUnit report"):
             return 2
     if args.gitlab_out:
+        # Vulnerability ids are root-relative (issue #380): the scan
+        # runs from the working directory, so the same code keeps the
+        # same id whether it was scanned by a relative, absolute or
+        # `./`-prefixed path.
+        gitlab_root = os.getcwd()
         if not _write_report(
-                lambda: write_gitlab(findings, args.gitlab_out),
+                lambda: write_gitlab(findings, args.gitlab_out,
+                                     gitlab_root),
                 args.gitlab_out, "GitLab SAST report"):
             return 2
     if args.fix_dry:

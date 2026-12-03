@@ -5898,8 +5898,13 @@ class TestFixtures(unittest.TestCase):
                                  "severity mapping is wrong")
                 self.assertTrue(vuln["name"].strip())
                 self.assertTrue(vuln["message"].strip())
-                # id is the stable hash of rule|path|snippet
-                key = "|".join((f["rule_id"], f["path"], f["snippet"]))
+                # id is the stable hash of rule|path|snippet, with
+                # the path root-relative to the working directory
+                # (issue #380): the scan runs from ROOT, so an
+                # absolute target still hashes its relative path
+                key = "|".join((f["rule_id"],
+                                os.path.relpath(f["path"], ROOT),
+                                f["snippet"]))
                 self.assertEqual(
                     vuln["id"],
                     hashlib.sha256(key.encode("utf-8")).hexdigest())
@@ -5957,6 +5962,47 @@ class TestFixtures(unittest.TestCase):
                 {v["location"]["start_line"]: v["id"]
                  for v in report2["vulnerabilities"]},
                 by_line)
+
+    def test_gitlab_ids_stable_across_path_spellings(self):
+        """GitLab vulnerability ids do not change with the path
+        spelling the scan was invoked with (issue #380): the same
+        file scanned by a relative, absolute or `./`-prefixed path
+        gets identical ids, and the relative spelling keeps the ids
+        it had before the fix (hash of rule|supplied path|snippet),
+        so existing GitLab-tracked vulnerabilities survive."""
+        rel = os.path.join("tests", "fixtures", "py_vuln.py")
+        target = os.path.join(FIX, "py_vuln.py")
+        code_rel, report_rel = scan_gitlab(rel)
+        code_abs, report_abs = scan_gitlab(target)
+        code_dot, report_dot = scan_gitlab("./" + rel)
+        self.assertEqual(code_rel, 1)
+        self.assertEqual(code_abs, 1)
+        self.assertEqual(code_dot, 1)
+        ids_rel = {v["id"] for v in report_rel["vulnerabilities"]}
+        ids_abs = {v["id"] for v in report_abs["vulnerabilities"]}
+        ids_dot = {v["id"] for v in report_dot["vulnerabilities"]}
+        self.assertEqual(len(ids_rel), len(report_rel["vulnerabilities"]),
+                         "relative-spelling ids are not unique")
+        self.assertEqual(ids_rel, ids_abs,
+                         "relative and absolute spellings give "
+                         "different GitLab ids")
+        self.assertEqual(ids_rel, ids_dot,
+                         "relative and ./-prefixed spellings give "
+                         "different GitLab ids")
+        # the relative spelling keeps its pre-fix ids: the id is the
+        # hash of rule|supplied path|snippet
+        _, findings = scan(rel)
+        by_key = {(f["rule_id"], f["path"], f["line"]): f
+                  for f in findings}
+        for vuln in report_rel["vulnerabilities"]:
+            loc = vuln["location"]
+            f = by_key[(vuln["identifiers"][0]["value"],
+                        loc["file"], loc["start_line"])]
+            key = "|".join((f["rule_id"], f["path"], f["snippet"]))
+            self.assertEqual(
+                vuln["id"],
+                hashlib.sha256(key.encode("utf-8")).hexdigest(),
+                "relative-spelling GitLab id changed")
 
     def test_gitlab_writer_accepts_one_shot_iterable(self):
         """write_gitlab materializes findings once: a generator
