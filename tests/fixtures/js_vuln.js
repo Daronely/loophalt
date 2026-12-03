@@ -2,6 +2,7 @@
 const express = require('express');
 const { exec } = require('child_process');
 const jwt = require('jsonwebtoken');
+const vm = require('vm');
 
 const API_KEY = "sk-live-9f2k4m7q8w3e5r6t7y2u9i4o6p1"; // SEC001
 const password = "s3cr3t-p@ssw0rd-2024"; // SEC002
@@ -140,6 +141,16 @@ app.get('/timer', (req, res) => {
   const x = req.query.code;
   setTimeout(req.query.code, 100); // EVAL002 (tainted)
   setTimeout("run(" + x + ")", 10); // EVAL002 (dynamic)
+  res.send('ok');
+});
+
+// --- Issue #365: Node vm module executes user-controlled code (EVAL005) ---
+app.get('/sandbox', (req, res) => {
+  const code = req.query.code;
+  vm.runInNewContext(code, {}); // EVAL005 (tainted)
+  vm.runInThisContext('return ' + req.query.expr); // EVAL005 (dynamic)
+  vm.runInContext(`console.log(${req.query.msg})`, vm.createContext({})); // EVAL005 (interpolated)
+  vm.compileFunction(code, [], {}); // EVAL005 (tainted)
   res.send('ok');
 });
 
