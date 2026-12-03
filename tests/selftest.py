@@ -5978,14 +5978,19 @@ class TestCache(unittest.TestCase):
         support landed (issue #42), and to 11 when DOS001 was added
         (issue #368), and to 12 when Rust support landed (issue #43),
         and to 13 when CMD002 learned shlex.quote() (issue #385),
-        and to 14 when ZIP001 was ported to Go (issue #158);
+        and to 14 when ZIP001 was ported to Go (issue #158) and
+        CMD002 started reporting every sink on a line (issue #386),
+        and to 15 for the #386 review fixes (CMD001 reports every
+        JS sink on a line too, nested sinks are reported, sink-shaped
+        text in strings/comments stays silent, distinct same-line
+        sinks keep separate findings);
         the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 14,
-                         "CACHE_VERSION must be 14 after the issue #158 "
-                         "ZIP001 Go port")
+        self.assertEqual(loophalt.CACHE_VERSION, 15,
+                         "CACHE_VERSION must be 15 after the issue #386 "
+                         "review fixes")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -7768,6 +7773,200 @@ class TestIssue385Cmd002ShlexQuote(unittest.TestCase):
                     self.assertEqual(hits[0].get("taint_flow"),
                                      expected_taint)
                     self.assertEqual(hits[0].get("priority_band"), "P1")
+
+
+class TestIssue386Cmd002SecondSinkSameLine(unittest.TestCase):
+    """Issue #386: only the first sink call on a line was reported,
+    so ``os.system(a); os.system(b)`` produced one CMD002 finding
+    instead of two. Every sink on the line must fire with its own
+    taint note; an identical sink repeated on the line still
+    collapses to one finding, and a literal or fully quoted second
+    sink stays silent."""
+
+    def _scan(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "t.py"), "w") as fh:
+                fh.write(body)
+            _code, data = scan_json(tmp)
+            return [f for f in data["findings"]
+                    if f["rule_id"] == "CMD002"]
+
+    def test_two_sinks_same_line_both_fire(self):
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\nb = sys.argv[2]\n"
+            "os.system(a); os.system(b)\n")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(
+            sorted(h.get("taint_flow") for h in hits),
+            ["sys.argv[1] -> system", "sys.argv[2] -> system"])
+        self.assertTrue(all(h["severity"] == "critical" for h in hits))
+        self.assertTrue(all(h.get("priority_band") == "P1" for h in hits))
+
+    def test_mixed_sinks_same_line_both_fire(self):
+        # os.system + os.popen: a subprocess.run second sink would
+        # also fire, but its taint note carries the pre-existing
+        # "(call|run|Popen|check_output)" wart from the func pattern
+        # (see the note in the prepared work) — out of scope here.
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\n"
+            "b = sys.argv[2]\n"
+            "os.system(a); os.popen(b)\n")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(
+            sorted(h.get("taint_flow") for h in hits),
+            ["sys.argv[1] -> system", "sys.argv[2] -> popen"])
+
+    def test_identical_sink_twice_collapses_to_one(self):
+        # The collapse must come from dedupe, not from a first-call-only
+        # extractor: both calls have to be extracted first (Sourcery).
+        sys.path.insert(0, ROOT)
+        import loophalt
+        self.assertEqual(
+            loophalt.call_args_all("os.system(a); os.system(a)",
+                                   r"os\.system", lang="py"),
+            ["a", "a"])
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\n"
+            "os.system(a); os.system(a)\n")
+        self.assertEqual(len(hits), 1)
+
+    def test_literal_and_quoted_second_sink_stay_silent(self):
+        # Both calls are extracted (see above); the second one is
+        # judged on its own and stays silent, so the count of one
+        # proves suppression, not a missed extraction (Sourcery).
+        sys.path.insert(0, ROOT)
+        import loophalt
+        self.assertEqual(
+            loophalt.call_args_all('os.system(a); os.system("ls")',
+                                   r"os\.system", lang="py"),
+            ["a", '"ls"'])
+        self.assertEqual(
+            loophalt.call_args_all(
+                "os.system(a); os.system(shlex.quote(b))",
+                r"os\.system", lang="py"),
+            ["a", "shlex.quote(b)"])
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\n"
+            'os.system(a); os.system("ls")\n')
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].get("taint_flow"),
+                         "sys.argv[1] -> system")
+        hits = self._scan(
+            "import os, sys, shlex\na = sys.argv[1]\n"
+            "b = sys.argv[2]\n"
+            "os.system(a); os.system(shlex.quote(b))\n")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].get("taint_flow"),
+                         "sys.argv[1] -> system")
+
+    def test_distinct_sinks_same_taint_note_stay_separate(self):
+        # CodeRabbit: os.system(a) and os.system("echo " + a) share
+        # the taint note "sys.argv[1] -> system", so _dedupe_findings
+        # collapsed them to one finding. The per-call identity keeps
+        # distinct sinks separate.
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\n"
+            "os.system(a); os.system(\"echo \" + a)\n")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(sorted(h.get("call") for h in hits),
+                         ['"echo " + a', "a"])
+        self.assertTrue(all(h.get("taint_flow") == "sys.argv[1] -> system"
+                            for h in hits))
+
+    def test_nested_sink_inside_shlex_quote_still_fires(self):
+        # CodeRabbit Major: the outer call is sanitised away, so
+        # without a nested scan the inner sink is missed entirely.
+        hits = self._scan(
+            "import os, sys, shlex\ncmd = sys.argv[1]\n"
+            "x = os.popen(shlex.quote(os.popen(cmd).read()))\n")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].get("taint_flow"),
+                         "sys.argv[1] -> popen")
+        self.assertEqual(hits[0].get("call"), "cmd")
+
+    def test_nested_sink_plain_nesting_both_fire(self):
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\n"
+            "os.system(os.system(a))\n")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(sorted(h.get("call") for h in hits),
+                         ["a", "os.system(a)"])
+
+    def test_sink_shaped_text_in_comment_and_string_stays_silent(self):
+        # Sourcery: a second sink named only in a comment or a string
+        # is text that does not run.
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\n"
+            "b = sys.argv[2]\n"
+            "os.system(a)  # os.system(b)\n")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].get("taint_flow"),
+                         "sys.argv[1] -> system")
+        hits = self._scan(
+            "import os, sys\na = sys.argv[1]\n"
+            "b = sys.argv[2]\n"
+            'os.system(a); x = "os.system(b)"\n')
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].get("taint_flow"),
+                         "sys.argv[1] -> system")
+        # A sink named only in a comment line never fires.
+        hits = self._scan(
+            "import os, sys\nb = sys.argv[2]\n"
+            "# os.system(b)\n")
+        self.assertEqual(hits, [])
+
+
+class TestIssue386Cmd001SecondSinkSameLine(unittest.TestCase):
+    """Issue #386: the JavaScript half — only the first exec/spawn
+    call on a line was reported, so ``exec(a); exec(b)`` produced one
+    CMD001 finding instead of two. CMD001 now uses the same all-calls
+    loop as CMD002, with its own taint note per call.
+    """
+
+    def _scan(self, body):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "t.js"), "w") as fh:
+                fh.write(body)
+            _code, data = scan_json(tmp)
+            return [f for f in data["findings"]
+                    if f["rule_id"] == "CMD001"]
+
+    def test_two_exec_sinks_same_line_both_fire(self):
+        hits = self._scan(
+            "const { exec } = require('child_process');\n"
+            "const a = process.argv[2];\n"
+            "const b = process.argv[3];\n"
+            "exec(a); exec(b);\n")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(sorted(h.get("call") for h in hits), ["a", "b"])
+        self.assertTrue(all(h["severity"] == "critical" for h in hits))
+        self.assertTrue(all(h.get("priority_band") == "P1" for h in hits))
+
+    def test_distinct_exec_sinks_same_taint_stay_separate(self):
+        hits = self._scan(
+            "const { exec } = require('child_process');\n"
+            "const a = process.argv[2];\n"
+            'exec(a); exec("ls " + a);\n')
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(sorted(h.get("call") for h in hits),
+                         ['"ls " + a', "a"])
+
+    def test_literal_second_exec_stays_silent(self):
+        hits = self._scan(
+            "const { exec } = require('child_process');\n"
+            "const a = process.argv[2];\n"
+            'exec(a); exec("ls");\n')
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0].get("call"), "a")
+
+    def test_two_spawn_sinks_same_line_both_fire(self):
+        hits = self._scan(
+            "const { spawn } = require('child_process');\n"
+            "const a = process.argv[2];\n"
+            "const b = process.argv[3];\n"
+            "spawn(a); spawn(b);\n")
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(sorted(h.get("call") for h in hits), ["a", "b"])
 
 
 class TestIssue384Cmd003DirectSource(unittest.TestCase):
