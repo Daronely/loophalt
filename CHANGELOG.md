@@ -295,6 +295,21 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   that needs type knowledge the scanner does not have, and the
   double-quoted form behaves the same way today.
 
+### Fixes
+
+- **CMD003 allowlist recognition (Go)** — the high-severity
+  tainted-arg variant no longer fires when the argument was first
+  validated against an explicit allowlist: a map-membership check
+  with early exit (`if !allowed[mode]`, comma-ok form, or
+  `slices.Contains`) or a `switch` over the value (fixes #264).
+  The check must come before the sink; routing the value through
+  `sh -c` still fires at critical. The guard is now strict: its
+  rejection branch (or the switch's `default:`) must exit, the guard
+  must be in the same function as the sink, the value must not be
+  reassigned between guard and sink, and every tainted argument must
+  be allowlisted. The allowlist patterns are precompiled literals,
+  so the scanner no longer flags itself with REDOS002.
+
 ## 1.4.0 — 2026-12-01
 
 ### Renamed
