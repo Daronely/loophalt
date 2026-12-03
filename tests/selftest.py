@@ -314,7 +314,7 @@ EXPECTED = {
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
                      "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006",
-                     "DISP001"},
+                     "DISP001", "ASSERT001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -4343,6 +4343,49 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_assert001_php(self):
+        """ASSERT001 (issue #363): PHP assert() guarding auth / request
+        data fires; a real if/throw check, internal-invariant asserts,
+        assert_options(), and assert-shaped text in strings or comments
+        stay silent."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        src = (
+            "assert($user->isAdmin());\n"                       # 1 ASSERT001
+            "assert($_GET['token'] === $expected);\n"          # 2 ASSERT001
+            "$token = $_GET['token'];\n"                        # 3
+            "assert($token === $expected);\n"                   # 4 ASSERT001
+            "assert($_POST['password'] === $stored);\n"         # 5 ASSERT001
+            "if (!$user->isAdmin()) {\n"                        # 6 silent
+            "    throw new ForbiddenException();\n"             # 7 silent
+            "}\n"                                               # 8 silent
+            "assert($count > 0);\n"                             # 9 silent
+            "assert(is_string($name));\n"                       # 10 silent
+            "// assert($user->isAdmin());\n"                    # 11 silent
+            "$s = \"assert($user->isAdmin())\";\n"             # 12 silent
+            "assert_options(ASSERT_ACTIVE, 1);\n"              # 13 silent
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".php", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophalt.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for ln in (1, 2, 4, 5):
+                self.assertIn(("ASSERT001", ln), by_key,
+                              f"ASSERT001 line {ln} missing")
+                self.assertEqual(by_key[("ASSERT001", ln)].severity,
+                                 "medium")
+            self.assertEqual(
+                [f.rule_id for f in findings if f.line == 1],
+                ["ASSERT001"])
+            for ln in (9, 10, 11, 12, 13):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+        finally:
+            os.unlink(path)
+
     def test_ruby_pctq_strings(self):
         """Ruby %Q{} interpolated strings (issue #202): %Q with any
         delimiter is tracked as a formatted variable exactly like the
@@ -6827,13 +6870,14 @@ class TestCache(unittest.TestCase):
         text in strings/comments stays silent, distinct same-line
         sinks keep separate findings), and to 16 when %Q interpolated
         strings started counting as formatted strings (issue #202),
-        and to 17 when DISP001 was ported to PHP (issue #360);
+        and to 17 when DISP001 was ported to PHP (issue #360),
+        and to 18 when ASSERT001 was ported to PHP (issue #363);
         the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 17,
-                         "CACHE_VERSION must be 17 after the DISP001 PHP port")
+        self.assertEqual(loophalt.CACHE_VERSION, 18,
+                         "CACHE_VERSION must be 18 after the ASSERT001 PHP port")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
