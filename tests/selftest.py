@@ -2006,6 +2006,7 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(proc.returncode, 0,
                              proc.stdout + proc.stderr)
             self.assertEqual(data["findings"], [])
+            self.assertEqual(data["summary"]["files_scanned"], 0)
             self.assertEqual(data["summary"]["skipped"], 2)
             self.assertEqual(data["summary"]["ignored"], 0)
             self.assertIn("2 file(s) skipped (binary or oversized)",
@@ -2016,6 +2017,7 @@ class TestFixtures(unittest.TestCase):
             self.assertEqual(code, 1,
                              "SEC001 must be flagged when scanned")
             self.assertTrue(data["findings"])
+            self.assertEqual(data["summary"]["files_scanned"], 1)
             self.assertEqual(data["summary"]["skipped"], 1)
 
     def test_utf16_source_is_scanned_not_skipped(self):
@@ -4683,6 +4685,7 @@ class TestFixtures(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1)
                 with open(out) as fh:
                     data = json.load(fh)
+                self.assertEqual(data["summary"]["files_scanned"], 1)
                 self.assertEqual(data["summary"]["ignored"], 3,
                                  "JSON summary should count the 3 "
                                  "ignored files")
@@ -4690,7 +4693,10 @@ class TestFixtures(unittest.TestCase):
                 os.unlink(out)
 
             # --exclude combines with the ignore file
-            code, findings = scan(d, "--exclude", "app.py")
+            proc, data = run_scan_full(d, "--exclude", "app.py")
+            findings = data["findings"]
+            self.assertEqual(data["summary"]["files_scanned"], 0)
+            self.assertIn("scanned 0", proc.stderr)
             self.assertEqual(findings, [],
                              "--exclude did not combine with "
                              ".loophaltignore")
@@ -5874,6 +5880,7 @@ class TestCache(unittest.TestCase):
             code1, data1 = scan_json(d, "--cache", cache)
             self.assertEqual(data1["summary"]["cached"], 0,
                              "cold cache should serve nothing")
+            self.assertEqual(data1["summary"]["files_scanned"], 2)
             self.assertTrue(os.path.isfile(cache),
                             "first --cache run should write the cache")
             sys.path.insert(0, ROOT)
@@ -5882,7 +5889,10 @@ class TestCache(unittest.TestCase):
                 stored = json.load(fh)
             self.assertEqual(stored["version"], loophalt.VERSION,
                              "cache must record the ruleset version")
-            code2, data2 = scan_json(d, "--cache", cache)
+            proc, data2 = run_scan_full(d, "--cache", cache)
+            code2 = proc.returncode
+            self.assertEqual(data2["summary"]["files_scanned"], 2)
+            self.assertIn("2 file(s) served from cache", proc.stdout)
             self.assertEqual(data2["summary"]["cached"], 2,
                              "warm cache should serve both files")
             self.assertEqual(data1["findings"], data2["findings"],
@@ -6823,6 +6833,7 @@ class TestScanTargetValidation(unittest.TestCase):
             self.assertEqual(proc.returncode, 0)
             self.assertIsNotNone(report)
             self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["files_scanned"], 0)
             self.assertIn("scanned 0", proc.stderr)
         finally:
             shutil.rmtree(empty)
@@ -6836,6 +6847,7 @@ class TestScanTargetValidation(unittest.TestCase):
             proc, report = run_scan_full(d)
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["files_scanned"], 0)
             self.assertIn("scanned 0", proc.stderr)
         finally:
             shutil.rmtree(d)
@@ -6849,6 +6861,7 @@ class TestScanTargetValidation(unittest.TestCase):
             proc, report = run_scan_full(d)
             self.assertEqual(proc.returncode, 0)
             self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["files_scanned"], 1)
             self.assertNotIn("scanned 0", proc.stderr)
         finally:
             shutil.rmtree(d)
@@ -6873,6 +6886,7 @@ class TestStdinScan(unittest.TestCase):
         proc, report = run_scan_stdin("x = 1\n", "--stdin-lang", "py")
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(report["findings"], [])
+        self.assertEqual(report["summary"]["files_scanned"], 1)
         self.assertIn("No loophalts found", proc.stdout)
 
     def test_stdin_filename_guesses_language_and_path(self):
