@@ -4,6 +4,7 @@ package main
 import (
 	"archive/tar"
 	"archive/zip"
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/des"
@@ -329,4 +330,17 @@ func extractZipNamed(archive, dest string) {
 		data, _ := io.ReadAll(rc)
 		_ = os.WriteFile(filepath.Join(dest, name), data, 0644) // ZIP001
 	}
+}
+
+// --- Issue #157: NOSQL001 Go port — mongo-driver queries from input ---
+func nosqlGoLogin(w http.ResponseWriter, r *http.Request) {
+	username := r.FormValue("username") // tainted
+	password := r.FormValue("password") // tainted
+	filter := bson.M{"username": username, "password": password}
+	users.FindOne(context.Background(), filter) // NOSQL001: filter built from input
+}
+
+func nosqlGoSearch(w http.ResponseWriter, r *http.Request) {
+	q := r.FormValue("q") // tainted
+	users.Find(context.Background(), bson.M{"name": q}) // NOSQL001: inline tainted filter
 }
