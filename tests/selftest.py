@@ -316,7 +316,7 @@ EXPECTED = {
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
                      "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006",
-                     "DISP001", "ASSERT001", "HDR001", "CLEAR001"},
+                     "DISP001", "ASSERT001", "HDR001", "CLEAR001", "AUTH001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -353,14 +353,14 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (277 of 302 supported pairs).
+# 2026-12-04 against current main (278 of 303 supported pairs).
 # EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
 # fails and names it.
 PINNED_MATRIX = {
-    ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "py"),
+    ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"),
     ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
     ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
@@ -2104,6 +2104,115 @@ class TestFixtures(unittest.TestCase):
                     want, hit_line,
                     "CSRF001 hit the wrong line "
                     f"(want {want!r} on {hit_line!r}):\n{source}")
+
+    def test_auth001_php(self):
+        """Issue #164: AUTH001 PHP port — Laravel ``Route::`` routes and
+        Symfony ``#[Route]`` attributes under a sensitive path fire
+        (medium) when no auth middleware / ``#[IsGranted]`` covers them:
+        chain and group middleware (fluent and group-array forms),
+        prefix groups, class-level prefixes, named ``path:`` arguments
+        and invokable controllers all resolve, while commented-out or
+        quoted route text, non-auth middleware, and plain PHP files
+        stay silent."""
+        # (source, AUTH001 hit lines; [] = silent)
+        cases = [
+            # the issue's reproduction: two unprotected routes fire,
+            # the ->middleware("auth") control stays silent
+            ("<?php\n"
+             "Route::get(\"/admin/users\", [AdminController::class, \"users\"]);\n"
+             "Route::post(\"/admin/settings\", [AdminController::class, \"updateSettings\"]);\n"
+             "Route::get(\"/admin/reports\", [AdminController::class, \"reports\"])->middleware(\"auth\");\n",
+             [2, 3]),
+            # multiline chain and array middleware forms stay silent
+            ("<?php\n"
+             "Route::get('/admin/users', [C::class, 'u'])\n"
+             "    ->middleware('auth');\n"
+             "Route::get('/admin/audit', [C::class, 'a'])->middleware(['auth:sanctum', 'verified']);\n"
+             "Route::middleware('auth')->get('/admin/logs', [C::class, 'l']);\n",
+             []),
+            # non-auth middleware does not cover the route
+            ("<?php\n"
+             "Route::get('/admin/users', [C::class, 'u'])->middleware('throttle:60,1');\n",
+             [2]),
+            # prefix group fires; middleware groups (fluent and
+            # group-array) cover their routes
+            ("<?php\n"
+             "Route::prefix('admin')->group(function () {\n"
+             "    Route::get('/users', [C::class, 'u']);\n"
+             "});\n"
+             "Route::middleware('auth')->group(function () {\n"
+             "    Route::get('/admin/audit', [C::class, 'a']);\n"
+             "});\n"
+             "Route::group(['middleware' => 'auth', 'prefix' => 'admin'], function () {\n"
+             "    Route::get('/logs', [C::class, 'l']);\n"
+             "});\n",
+             [3]),
+            # no leading slash, resource and match registrations fire;
+            # a public route stays silent
+            ("<?php\n"
+             "Route::get('admin/users', [C::class, 'u']);\n"
+             "Route::resource('/admin/posts', C::class);\n"
+             "Route::match(['get', 'post'], '/admin/search', [C::class, 's']);\n"
+             "Route::get('/home', [C::class, 'h']);\n",
+             [2, 3, 4]),
+            # commented-out and quoted route text is not a route; a
+            # trailing comment naming auth is not middleware
+            ("<?php\n"
+             "// Route::get('/admin/users', [C::class, 'u']);\n"
+             "$s = \"Route::get('/admin/audit', x)\";\n"
+             "Route::get('/admin/logs', [C::class, 'l']); // AUTH001 auth\n",
+             [4]),
+            # plain PHP with no Route:: / #[Route] is never swept in
+            ("<?php\n$x = $_GET['a'];\necho $x;\n",
+             []),
+            # Symfony: unprotected method fires; method-level
+            # IsGranted covers it
+            ("<?php\n"
+             "class C {\n"
+             "    #[Route('/admin/users')]\n"
+             "    public function users() {}\n"
+             "    #[Route('/admin/audit')]\n"
+             "    #[IsGranted('ROLE_ADMIN')]\n"
+             "    public function audit() {}\n"
+             "}\n",
+             [3]),
+            # Symfony: class prefix joins the method path; class-level
+            # IsGranted covers the whole controller
+            ("<?php\n"
+             "#[Route('/admin')]\n"
+             "class C {\n"
+             "    #[Route('/users')]\n"
+             "    public function users() {}\n"
+             "}\n"
+             "#[Route('/admin')]\n"
+             "#[IsGranted('ROLE_ADMIN')]\n"
+             "class D {\n"
+             "    #[Route('/users')]\n"
+             "    public function users() {}\n"
+             "}\n",
+             [4]),
+            # Symfony: named path: argument and invokable controller
+            # routed by the class attribute alone
+            ("<?php\n"
+             "class C {\n"
+             "    #[Route(path: '/admin/users', name: 'u')]\n"
+             "    public function users() {}\n"
+             "}\n"
+             "#[Route('/admin')]\n"
+             "class D {\n"
+             "    public function __invoke() {}\n"
+             "}\n",
+             [3, 6]),
+        ]
+        for source, want in cases:
+            findings = self._scan_source(source, ".php")
+            hits = [f for f in findings if f["rule_id"] == "AUTH001"]
+            got = [f["line"] for f in hits]
+            self.assertEqual(
+                got, want,
+                f"AUTH001 hit lines {got}, want {want}:\n{source}")
+            for hit in hits:
+                self.assertEqual(hit["severity"], "medium")
 
     def test_zip001_go(self):
         """Issue #158: ZIP001 Go port — os.Create / os.OpenFile /
@@ -7975,12 +8084,13 @@ class TestCache(unittest.TestCase):
         literals and escape()-wrapped values and gained fixture
         coverage (issue #216), and to 21 for comma-separated Python
         imports in PATH003/SQLI002 (issue #524), and to 22 when
-        REDOS002 was ported to Ruby (issue #294); the version-3
+        REDOS002 was ported to Ruby (issue #294), and to 23 when
+        AUTH001 was ported to PHP (issue #164); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 22,
-                         "CACHE_VERSION must be 22 after the REDOS002 Ruby port (issue #294)")
+        self.assertEqual(loophalt.CACHE_VERSION, 23,
+                         "CACHE_VERSION must be 23 after the AUTH001 PHP port (issue #164)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

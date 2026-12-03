@@ -64,6 +64,23 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `assert_options()`, and assert-shaped text in strings or comments
   stay silent. PHP fixtures extended and covered by selftest;
   `scan --rules` lists ASSERT001 with `php`; `CACHE_VERSION` 18.
+- **AUTH001 ported to PHP (fixes #164)** — Laravel `Route::`
+  registrations (`get`/`post`/`put`/`patch`/`delete`/`any`/`view`/
+  `resource`/`apiResource`/`match`) and Symfony `#[Route]` attributes
+  under a sensitive path (`/admin`, `/dashboard`, `/settings`, …) now
+  fire AUTH001 (medium, CWE-306) when no auth covers them. Laravel
+  coverage resolves chain middleware (`->middleware('auth')`,
+  `'auth:sanctum'`, array forms, multiline chains), `->prefix(...)`
+  and enclosing `->group(...)` prefixes and middleware in both the
+  fluent and group-array (`['middleware' => 'auth']`) forms; Symfony
+  coverage joins class-level `#[Route]` prefixes and honours
+  `#[IsGranted]` / `#[Security]` on the method or its class,
+  including invokable controllers routed by the class attribute
+  alone. Commented-out or quoted route text, non-auth middleware
+  (`throttle`), public routes, and plain PHP files with no
+  `Route::` / `#[Route]` stay silent. PHP fixtures extended and
+  covered by selftest; `scan --rules` lists AUTH001 with `php`;
+  `CACHE_VERSION` 23.
 - **DISP001 ported to PHP (fixes #360)** — `call_user_func()` /
   `call_user_func_array()` with a tainted callable (variable, direct
   superglobal, concatenation with user input, or an array callable
