@@ -8729,6 +8729,46 @@ class TestCWE(unittest.TestCase):
         finally:
             os.unlink(out)
 
+    def test_html_report_escapes_markup_in_snippets(self):
+        """Issue #373: a finding snippet carrying HTML markup must be
+        escaped in the HTML report, or the report itself becomes a
+        stored-XSS vector when opened in a browser."""
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "markup.js")
+            out = os.path.join(d, "report.html")
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "const q = req.query.q;\n"
+                    "document.getElementById(\"x\").innerHTML = "
+                    "\"<img src=x&y onerror=alert(1)>\" + q;\n"
+                    "document.getElementById(\"y\").innerHTML = "
+                    "\"<script>alert(1)</script>\" + q;\n")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--html", out, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 1)
+            with open(out) as fh:
+                page = fh.read()
+            # Snippets are rendered escaped: angle brackets, quotes and
+            # ampersands become entities ...
+            self.assertIn(
+                "document.getElementById(&quot;x&quot;).innerHTML = "
+                "&quot;&lt;img src=x&amp;y "
+                "onerror=alert(1)&gt;&quot; + q;",
+                page)
+            self.assertIn(
+                "document.getElementById(&quot;y&quot;).innerHTML = "
+                "&quot;&lt;script&gt;alert(1)&lt;/script&gt;&quot; + q;",
+                page)
+            # ... and the raw markup never appears as a live tag, in any
+            # field (snippet, title, why/fix, taint line).
+            self.assertNotIn("<img src=x&y onerror=alert(1)>", page)
+            self.assertNotIn("<script>alert(1)</script>", page)
+            # The taint line is escaped too: "->" becomes "-&gt;".
+            self.assertIn("taint: req.query.q; -&gt; q -&gt; innerHTML",
+                          page)
+
     def test_gitlab_identifiers_carry_cwe(self):
         _code, report = scan_gitlab(os.path.join(FIX, "py_vuln.py"))
         vulns = report["vulnerabilities"]
