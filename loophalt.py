@@ -1712,6 +1712,14 @@ _FUNC_DECL = {
     "rs": re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+"
                      r"([A-Za-z_]\w*)\s*\("),
 }
+# JS class / object methods have no `function` keyword: `run(cmd) { ... }`.
+# A line starting with a name followed by `(...) {` is a method definition
+# unless the name is a control keyword (issue #387).
+_JS_METHOD_DECL = re.compile(
+    r"^\s*(?:(?:static|async|get|set|private|public|protected|readonly|"
+    r"override)\s+)*\*?\s*([A-Za-z_$][\w$]*)\s*\(")
+_JS_CTRL_KEYWORDS = {"if", "for", "while", "switch", "catch", "with",
+                     "do", "else", "try", "return", "class", "function"}
 _FUNC_HEAD = {
     "py": r"\bdef\s+",
     "js": r"\bfunction\s*\*?\s*",
@@ -1739,11 +1747,30 @@ def _function_spans(lines, lang):
     """
     spans = []
     for i, line in enumerate(lines):
-        m = _FUNC_DECL[lang].match(_code_line(line, lang))
+        code = _code_line(line, lang)
+        m = _FUNC_DECL[lang].match(code)
+        args = None
+        if m:
+            args = call_args(line, _FUNC_HEAD[lang] + re.escape(m.group(1)))
+        elif lang == "js":
+            # Class / object methods have no `function` keyword:
+            # `run(cmd) { ... }` (issue #387). A bare call `run(cmd);`
+            # must not become a span, so the declaration must open a
+            # block — `)` followed by `{`, allowing a TS return type.
+            mm = _JS_METHOD_DECL.match(code)
+            if mm and mm.group(1) not in _JS_CTRL_KEYWORDS:
+                m = mm
+                args, nxt = _call_args_at(
+                    line, r"(?<![\w$])" + re.escape(mm.group(1)))
+                if (args is None or nxt is None
+                        or not re.match(r"(?::[^;{]*)?\{",
+                                        line[nxt:].lstrip())):
+                    m = None
         if not m:
             continue
         name = m.group(1)
-        args = call_args(line, _FUNC_HEAD[lang] + re.escape(name))
+        if args is None:
+            args = call_args(line, _FUNC_HEAD[lang] + re.escape(name))
         params = []
         if args and args.strip():
             for part in _split_top_level_args(args):
@@ -1782,13 +1809,17 @@ def _brace_end(lines, idx, lang):
     return len(lines) - 1
 
 
-def _call_sites(lines, lang, name):
-    """Argument lists (top-level split) of each plain call `name(...)`.
+def _call_sites(lines, lang, name, method=False):
+    """Argument lists (top-level split) of each call `name(...)`.
 
     Declarations are skipped; `obj.name(...)` is not a call of a
-    file-level helper and is ignored.
+    file-level helper and is ignored — unless method=True, which
+    collects exactly those `obj.name(...)` calls (issue #387).
     """
-    pat = r"(?<![\w.$])" + re.escape(name)
+    if method:
+        pat = r"\." + re.escape(name)
+    else:
+        pat = r"(?<![\w.$])" + re.escape(name)
     sites = []
     for i, line in enumerate(lines):
         code = _code_line(line, lang)
@@ -1800,9 +1831,17 @@ def _call_sites(lines, lang, name):
 
 
 def _returner_desc(text, returners):
-    """Source description if text calls a tainted-return helper, else None."""
+    """Source description if text calls a tainted-return helper, else None.
+
+    Plain helpers match `name(`; a helper recorded under "method:name"
+    (issue #387) matches `obj.name(` instead, so a plain `get(` call is
+    never tainted by a method returner of the same name.
+    """
     for name, desc in returners.items():
-        if re.search(r"(?<![\w.$])" + re.escape(name) + r"\s*\(", text):
+        if name.startswith("method:"):
+            if re.search(r"\." + re.escape(name[7:]) + r"\s*\(", text):
+                return desc
+        elif re.search(r"(?<![\w.$])" + re.escape(name) + r"\s*\(", text):
             return desc
     return None
 
@@ -1817,6 +1856,58 @@ def _flow_desc(text, tainted, lang, returners):
     return _returner_desc(text, returners)
 
 
+def _span_is_method(lines, lang, start, name, params):
+    """True if the function span starting at `start` is a method.
+
+    py: a `def` indented inside a `class` block; go: a `func` with a
+    receiver `(...)` before the name; js: a span matched as a class /
+    object method rather than a `function` declaration; rs: a first
+    parameter that is `self` (issue #387).
+    """
+    decl = _code_line(lines[start], lang)
+    if lang == "go":
+        return bool(re.match(r"^\s*func\s+\(", decl))
+    if lang == "js":
+        return not _FUNC_DECL["js"].match(decl)
+    if lang == "rs":
+        args = call_args(lines[start], _FUNC_HEAD["rs"] + re.escape(name))
+        if args:
+            first = _split_top_level_args(args)[0].strip()
+            return bool(re.match(r"^&?\s*(?:mut\s+)?self\b", first))
+        return False
+    if lang == "py":
+        ind = _indent(lines[start])
+        if ind == 0:
+            return False
+        for j in range(start - 1, -1, -1):
+            if not lines[j].strip():
+                continue
+            if _indent(lines[j]) < ind:
+                return bool(re.match(r"^\s*class\s+[A-Za-z_]", lines[j]))
+        return False
+    return False
+
+
+def _method_arg_offset(lines, lang, start, name, params):
+    """Call-arg index of the first real parameter of a method span.
+
+    Python methods carry their receiver (`self`/`cls`) as params[0]
+    while call sites pass no receiver, so their arguments start at
+    params[1]. Go receivers are already stripped by _FUNC_DECL and
+    JS methods have none, so both use 0 (issue #387).
+    """
+    if lang == "py":
+        return 1 if params and params[0] in ("self", "cls") else 0
+    if lang == "rs":
+        args = call_args(lines[start], _FUNC_HEAD["rs"] + re.escape(name))
+        if args:
+            first = _split_top_level_args(args)[0].strip()
+            if re.match(r"^&?\s*(?:mut\s+)?self\b", first):
+                return 1
+        return 0
+    return 0
+
+
 def _interproc_facts(lines, lang):
     """(scoped, returners) for helpers defined and called in this file.
 
@@ -1827,6 +1918,11 @@ def _interproc_facts(lines, lang):
     returns tainted data on some path. Functions with no call sites keep
     clean parameters, and so does a parameter passed clean on any call,
     to avoid false positives. Iterated to a fixpoint, bounded.
+
+    Methods are matched by name to `obj.method(...)` call sites, with
+    the receiver skipped when mapping arguments to parameters, and a
+    method that returns tainted data is recorded under "method:name"
+    so it only taints `obj.name(` calls (issue #387).
     """
     returners = {}
     if lang not in _FUNC_DECL:
@@ -1856,25 +1952,36 @@ def _interproc_facts(lines, lang):
         tainted = find_tainted_vars(lines, lang, returners, flat)
         new_rets = dict(returners)
         for name, start, end, _params in funcs:
-            if name in new_rets:
+            # Method returners are keyed "method:name" so _returner_desc
+            # only matches them as `obj.name(` calls (issue #387).
+            key = ("method:" + name if _span_is_method(
+                lines, lang, start, name, _params) else name)
+            if key in new_rets:
                 continue
             for idx in range(start, end + 1):
                 m = re.search(r"\breturn\b(.*)", _code_line(lines[idx], lang))
                 if m:
                     desc = _flow_desc(m.group(1), tainted, lang, returners)
                     if desc:
-                        new_rets[name] = desc
+                        new_rets[key] = desc
                         break
         new_seeded = dict(seeded)
-        for fi, (name, _start, _end, params) in enumerate(funcs):
-            sites = _call_sites(lines, lang, name)
+        for fi, (name, start, _end, params) in enumerate(funcs):
+            is_method = _span_is_method(lines, lang, start, name, params)
+            sites = _call_sites(lines, lang, name, method=is_method)
             if not sites:
                 continue
+            # Method call sites pass no receiver: their arguments start
+            # at params[offset] (issue #387).
+            offset = (_method_arg_offset(lines, lang, start, name, params)
+                      if is_method else 0)
             for k, pname in enumerate(params):
-                if not pname or (fi, k) in new_seeded:
+                if not pname or (fi, k) in new_seeded or k < offset:
                     continue
-                descs = [_flow_desc(args[k], tainted, lang, returners)
-                         if k < len(args) else None for args in sites]
+                descs = [_flow_desc(args[k - offset], tainted, lang,
+                                    returners)
+                         if k - offset < len(args) else None
+                         for args in sites]
                 if all(descs):
                     new_seeded[(fi, k)] = descs[0]
         if new_rets == returners and new_seeded == seeded:

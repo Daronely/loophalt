@@ -4929,6 +4929,202 @@ class TestFixtures(unittest.TestCase):
             finally:
                 os.unlink(path)
 
+    def test_taint_crosses_method_parameters_and_returns(self):
+        """Issue #387: interprocedural taint crosses method calls too.
+
+        A method parameter that every `obj.method(...)` call passes
+        tainted data is tainted inside the method (the receiver `self`
+        is skipped when mapping arguments), and a method returning
+        tainted data taints its callers' variables. A method also
+        called with clean data keeps its parameter clean, and the
+        issue's CMD002 examples upgrade from P2 to P1 with a taint
+        note, matching their plain-function twins."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        src = (
+            "class A:\n"
+            "    def show(self, p):\n"
+            "        open(p)\n"
+            "\n"
+            "a = A()\n"
+            "a.show(input())\n"
+            "\n"
+            "class B:\n"
+            "    def getq(self):\n"
+            "        return input()\n"
+            "\n"
+            "b = B()\n"
+            "r = b.getq()\n"
+            "open(r)\n"
+            "\n"
+            "class C:\n"
+            "    def mixed(self, p):\n"
+            "        open(p)\n"
+            "\n"
+            "c = C()\n"
+            "c.mixed('a.txt')\n"
+            "c.mixed(input())\n"
+            "\n"
+            "class D:\n"
+            "    def clean(self, p):\n"
+            "        open(p)\n"
+            "\n"
+            "d = D()\n"
+            "d.clean('a.txt')\n"
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "PATH001"]
+            self.assertEqual(sorted(f.line for f in findings), [3, 14],
+                             "method param and method return must taint "
+                             "their callers' sinks (lines 3 and 14); a "
+                             "method also called with clean data stays "
+                             "silent (lines 18 and 26)")
+            self.assertIn("input", findings[0].taint,
+                          "taint note should name the original source")
+        finally:
+            os.unlink(path)
+        # The issue's CMD002 examples: P1 with a taint note, like the
+        # plain-function twins.
+        for src, line in [
+                ("import os, sys\n"
+                 "class A:\n"
+                 "    def run(self, cmd):\n"
+                 "        os.system(cmd)\n"
+                 "a = A()\n"
+                 "a.run(sys.argv[1])\n", 4),
+                ("import os, sys\n"
+                 "class A:\n"
+                 "    def get(self):\n"
+                 "        return sys.argv[1]\n"
+                 "a = A()\n"
+                 "x = a.get()\n"
+                 "os.system(x)\n", 7)]:
+            with tempfile.NamedTemporaryFile(
+                    suffix=".py", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = [f for f in loophalt.scan_file(path)
+                            if f.rule_id == "CMD002"]
+                self.assertEqual([f.line for f in findings], [line])
+                self.assertEqual(findings[0].priority_band(), "P1",
+                                 "method taint must upgrade CMD002 to P1")
+                self.assertIn("sys.argv", findings[0].taint)
+            finally:
+                os.unlink(path)
+
+    def test_taint_method_js_and_go_triggers(self):
+        """Issue #387: the JS class-method and Go receiver-method
+        triggers fire PATH001 with a taint note, for both parameter
+        flow and return-value flow — and the issue's CMD001/CMD003
+        examples upgrade to P1 like their plain-function twins."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            (".js",
+             "const fs = require('fs');\n"
+             "class A {\n"
+             "  show(p) {\n"
+             "    fs.readFile(p);\n"
+             "  }\n"
+             "}\n"
+             "const a = new A();\n"
+             "a.show(req.query.f);\n", [4]),
+            (".js",
+             "const fs = require('fs');\n"
+             "class B {\n"
+             "  getQ() {\n"
+             "    return req.query.q;\n"
+             "  }\n"
+             "}\n"
+             "const b = new B();\n"
+             "const q = b.getQ();\n"
+             "fs.readFile(q);\n", [9]),
+            (".go",
+             "package main\n"
+             "func (a A) Show(p string) {\n"
+             "\tos.ReadFile(p)\n"
+             "}\n"
+             "type A struct{}\n"
+             "func handler(w http.ResponseWriter, r *http.Request) {\n"
+             "\ta := A{}\n"
+             "\ta.Show(r.URL.Query().Get(\"f\"))\n"
+             "}\n", [3]),
+            (".go",
+             "package main\n"
+             "func (a A) GetQ(r *http.Request) string {\n"
+             "\treturn r.URL.Query().Get(\"f\")\n"
+             "}\n"
+             "type A struct{}\n"
+             "func handler(w http.ResponseWriter, r *http.Request) {\n"
+             "\ta := A{}\n"
+             "\tq := a.GetQ(r)\n"
+             "\tos.ReadFile(q)\n"
+             "}\n", [9]),
+        ]
+        for suffix, src, expected in cases:
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = [f for f in loophalt.scan_file(path)
+                            if f.rule_id == "PATH001"]
+                self.assertEqual(sorted(f.line for f in findings),
+                                 expected, f"{suffix} case:\n{src}")
+                self.assertTrue(all(f.taint for f in findings),
+                                "PATH001 from a method must carry a "
+                                "taint note")
+            finally:
+                os.unlink(path)
+        for suffix, src, rule, line, note in [
+                (".js",
+                 "const { exec } = require('child_process');\n"
+                 "class A {\n"
+                 "  run(cmd) { exec(cmd); }\n"
+                 "}\n"
+                 "const a = new A();\n"
+                 "a.run(process.argv[2]);\n",
+                 "CMD001", 3, "process.argv -> cmd -> exec"),
+                (".go",
+                 "package main\n"
+                 "\n"
+                 "import (\n"
+                 "\t\"os\"\n"
+                 "\t\"os/exec\"\n"
+                 ")\n"
+                 "\n"
+                 "type A struct{}\n"
+                 "\n"
+                 "func (a A) Run(cmd string) {\n"
+                 "\texec.Command(\"sh\", \"-c\", cmd)\n"
+                 "}\n"
+                 "\n"
+                 "func main() {\n"
+                 "\ta := A{}\n"
+                 "\ta.Run(os.Args[1])\n"
+                 "}\n",
+                 "CMD003", 11, "os.Args -> cmd -> exec.Command")]:
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = [f for f in loophalt.scan_file(path)
+                            if f.rule_id == rule]
+                self.assertEqual([f.line for f in findings], [line],
+                                 f"{suffix} case:\n{src}")
+                self.assertEqual(findings[0].priority_band(), "P1",
+                                 "method taint must upgrade the sink to P1")
+                self.assertEqual(findings[0].taint, note)
+            finally:
+                os.unlink(path)
+
     def test_helper_param_does_not_erase_top_level_taint(self):
         """Issue #223 review: a helper parameter that shares a name with a
         tainted top-level variable must not clear that variable when the
