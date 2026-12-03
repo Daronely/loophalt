@@ -701,6 +701,13 @@ legacy.py
   except for `keep.py`.
 - Blank lines and `#` comments are ignored.
 
+JSON reports include `summary.files_scanned`, the number of files
+admitted to scanning after excludes, ignores, and binary/oversize
+checks. Cache hits count toward this total; files reused across roots
+with the same config are not counted again. Standard input counts as
+one file when accepted for scanning. An empty or fully excluded scan
+reports `0`, using the same counter as the terminal's zero-file warning.
+
 Ignored files are skipped during the walk exactly like excluded
 directories, and the count appears as `ignored` in the JSON summary
 (`summary.ignored`) and on the terminal. A file passed directly on

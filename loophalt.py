@@ -11032,7 +11032,15 @@ def print_annotations(findings, min_sev="medium"):
 # ---------------------------------------------------------------------------
 
 def write_json(findings, out_path, ignored=0, cached=0, skipped=0,
-               rule_errors=0):
+               rule_errors=0, files_scanned=0):
+    """Write findings and scan counters, including summary.files_scanned.
+
+    files_scanned is the scanner's admitted-file count: it excludes
+    ignored/excluded, binary and oversized files, but includes cache
+    hits. Overlapping roots reuse the existing scanner's counting
+    policy; a file reused under the same config is not counted again.
+    The CLI passes the same counter its zero-file warning reads.
+    """
     data = {
         "tool": "loophalt",
         "version": VERSION,
@@ -11046,6 +11054,7 @@ def write_json(findings, out_path, ignored=0, cached=0, skipped=0,
     data["summary"]["cached"] = cached
     data["summary"]["skipped"] = skipped
     data["summary"]["rule_errors"] = rule_errors
+    data["summary"]["files_scanned"] = files_scanned
     with open(out_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
     return out_path
@@ -12242,7 +12251,8 @@ def main(argv=None):
         if not _write_report(
                 lambda: write_json(findings, args.json_out, ignored,
                                    cached=cached, skipped=skipped,
-                                   rule_errors=len(_rule_errors)),
+                                   rule_errors=len(_rule_errors),
+                                   files_scanned=stats.get("scanned", 0)),
                 args.json_out, "JSON report"):
             return 2
     if args.sarif_out:
