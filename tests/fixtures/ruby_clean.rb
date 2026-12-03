@@ -165,3 +165,10 @@ secret_key = ENV.fetch("XK9fQ2mV7pL4tR8wB3nF6yH1cJ5dG0sA")
 PHONE_RE = /\A\d{3}-\d{4}\z/
 WORD_RE = %r{\A\w+\z}
 input.match?(/\A[a-z]+\z/) # safe: no repeated group at all
+
+# Logging ordinary values stays clean (LOG001).
+Rails.logger.info("user #{user.id} signed in") # safe: user id only
+masked = "****" + token[-4..]
+Rails.logger.info("token=#{masked}") # safe: redacted value
+logger.debug("user #{current_user.email} logged in") # safe: identity only
+puts "action: #{action}" # safe: plain action name

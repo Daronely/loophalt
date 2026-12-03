@@ -7556,6 +7556,12 @@ _LOG_SINKS = {
                      r"\bfmt\.(Print|Printf|Println)\s*\("),
     "php": re.compile(r"\berror_log\s*\(|\bvar_dump\s*\(|"
                       r"\bprint_r\s*\("),
+    # Ruby: Rails.logger / bare logger calls (parens optional in Ruby),
+    # STDOUT puts, and plain puts (Kernel#puts writes to $stdout).
+    "rb": re.compile(r"\bRails\.logger\.(info|debug|warn|error|fatal)\b|"
+                     r"(?<![\w.])logger\.(info|debug|warn|error|fatal)\b|"
+                     r"\b(?:STDOUT|\$stdout)\.puts\b|"
+                     r"(?<![\w.])puts\b"),
 }
 _LOG_SENSITIVE = re.compile(
     r"(?i)(?<![\w])(password|passwd|pwd|token|secret|api[_-]?key|"
@@ -7589,6 +7595,12 @@ def _interpolated(line):
     """Names interpolated into template/f-strings on the line."""
     names = re.findall(r"\$\{\s*([A-Za-z_$][\w$.]*)", line)
     names += re.findall(r"\{\s*([A-Za-z_][\w.]*)\s*\}", line)
+    # Ruby #{...} interpolation: capture the expression head so a
+    # sensitive name inside it (params[:password], token) is visible
+    # even though _strip_strings blanks the string literal. The
+    # shorthand #@var / #$var forms interpolate a single name.
+    names += re.findall(r"#\{\s*([A-Za-z_][\w.\[\]:]*)", line)
+    names += re.findall(r"#[@$]([A-Za-z_]\w*)", line)
     return " ".join(names)
 
 
@@ -10210,7 +10222,7 @@ RULES = [
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
-    ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
+    ("LOG001", ("js", "py", "go", "php", "rb"), rule_LOG001),
     ("LDAP001", ("js", "py", "php", "rb"), rule_LDAP001),
     ("HDR001", ("js", "py", "go"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),

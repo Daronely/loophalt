@@ -216,3 +216,12 @@ evil_re3 = Regexp.new("(a*)*") # REDOS001 (Regexp.new)
 input.match?(/(\d+)+/) # REDOS001 (match? call)
 simple_re = /(a|b)+$/ # safe: group repeats but holds no quantifier
 bounded_re = /\A\d{1,3}\z/ # safe: bounded pattern, no repeated group
+
+# Live credentials written to logs (LOG001).
+Rails.logger.info("login #{params[:password]}") # LOG001 (interpolated source)
+Rails.logger.debug("token=#{token}") # LOG001 (interpolated variable)
+logger.warn(password) # LOG001 (bare variable)
+Rails.logger.warn(params[:password]) # LOG001 (direct source)
+logger.error("auth #@token") # LOG001 (shorthand interpolation)
+STDOUT.puts("secret=#{secret}") # LOG001 (STDOUT)
+puts "api_key=#{api_key}" # LOG001 (puts)
