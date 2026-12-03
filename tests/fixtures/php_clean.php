@@ -82,3 +82,13 @@ $safe = $xpath->query("//user[username='alice']/email");
 $re = $_GET['re'] ?? '';
 preg_match('/^abc$/', $s); // REDOS002-safe (literal)
 preg_match('/^' . preg_quote($re, '/') . '$/', $s); // REDOS002-safe (escaped)
+
+// --- Issue #360: DISP001-safe (literal callables / fixed names / literal-assigned) ---
+call_user_func('strtolower', $name); // DISP001-safe: literal callable
+call_user_func_array('trim', [$name]); // DISP001-safe: literal callable
+$handler = 'strtolower';
+call_user_func($handler, $name); // DISP001-safe: literal-assigned callable
+$svc->save(); // DISP001-safe: fixed method name
+$safe = 'name';
+$$safe = 'x'; // DISP001-safe: literal-assigned variable name
+call_user_func([$svc, 'save'], $name); // DISP001-safe: array callable, literal method

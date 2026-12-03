@@ -313,7 +313,8 @@ EXPECTED = {
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
-                     "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006"},
+                     "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006",
+                     "DISP001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -4111,6 +4112,66 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_disp001_php_dynamic_dispatch(self):
+        """DISP001 (issue #360): call_user_func / call_user_func_array
+        with a tainted callable, variable method calls and variable
+        variables on tainted input fire; literal callables, fixed
+        method names, literal-assigned names, method calls, string
+        mentions and comments stay silent."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        src = (
+            "$fn = $_GET['fn'];\n"                             # 1
+            "call_user_func($fn, $_GET['x']);\n"               # 2 DISP001
+            "call_user_func($_GET['fn'], $_GET['x']);\n"       # 3 DISP001
+            "call_user_func_array($fn, [$_GET['x']]);\n"       # 4 DISP001
+            "$method = $_GET['method'];\n"                     # 5
+            "$svc->$method();\n"                               # 6 DISP001
+            "$svc->{$method}();\n"                             # 7 DISP001
+            "$varname = $_GET['name'];\n"                      # 8
+            "$$varname = 'x';\n"                               # 9 DISP001
+            "${$varname} = 'y';\n"                             # 10 DISP001
+            "$x = $$varname;\n"                                # 11 DISP001
+            "call_user_func('del_' . $_GET['suffix'], $x);\n"  # 12 DISP001
+            "call_user_func([$svc, $method], $x);\n"           # 13 DISP001
+            "call_user_func('strtolower', $name);\n"           # 14 silent
+            "$handler = 'strtolower';\n"                       # 15
+            "call_user_func($handler, $name);\n"               # 16 silent
+            "$svc->save();\n"                                  # 17 silent
+            "$safe = 'name';\n"                                # 18
+            "$$safe = 'x';\n"                                  # 19 silent
+            "// call_user_func($fn, $_GET['x']);\n"            # 20 silent
+            "$s = \"call_user_func($fn)\";\n"                  # 21 silent
+            "$obj->call_user_func($fn);\n"                     # 22 silent
+            "$clean = 'strtolower';\n"                         # 23
+            "call_user_func($clean, $name);\n"                 # 24 silent
+            "$method2 = 'save';\n"                             # 25
+            "$svc->$method2();\n"                              # 26 silent
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".php", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophalt.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for ln in (2, 3, 4, 6, 7, 9, 10, 11, 12, 13):
+                self.assertIn(("DISP001", ln), by_key,
+                              f"DISP001 line {ln} missing")
+                self.assertEqual(by_key[("DISP001", ln)].severity, "high")
+            self.assertIn("$fn", by_key[("DISP001", 2)].taint)
+            self.assertIn("$method", by_key[("DISP001", 6)].taint)
+            self.assertIn("$varname", by_key[("DISP001", 9)].taint)
+            for ln in (14, 16, 17, 19, 20, 21, 22, 24, 26):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            # only DISP001 flags on the variable-variable line
+            self.assertEqual(
+                [f.rule_id for f in findings if f.line == 9],
+                ["DISP001"])
+        finally:
+            os.unlink(path)
+
     def test_ruby_pctq_strings(self):
         """Ruby %Q{} interpolated strings (issue #202): %Q with any
         delimiter is tracked as a formatted variable exactly like the
@@ -6548,13 +6609,14 @@ class TestCache(unittest.TestCase):
         JS sink on a line too, nested sinks are reported, sink-shaped
         text in strings/comments stays silent, distinct same-line
         sinks keep separate findings), and to 16 when %Q interpolated
-        strings started counting as formatted strings (issue #202);
+        strings started counting as formatted strings (issue #202),
+        and to 17 when DISP001 was ported to PHP (issue #360);
         the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 16,
-                         "CACHE_VERSION must be 16 after the %Q fix")
+        self.assertEqual(loophalt.CACHE_VERSION, 17,
+                         "CACHE_VERSION must be 17 after the DISP001 PHP port")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
