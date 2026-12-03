@@ -32,41 +32,58 @@ as per-language helpers `_sqli_js`, `_sqli_py`, `_sqli_go`, `_sqli_php`,
 
 Rule IDs are grouped by family:
 
-| Prefix  | Family                                          |
-|---------|-------------------------------------------------|
-| `AUTH`  | missing authentication on sensitive routes      |
-| `CMD`   | command injection                               |
-| `CMP`   | timing-unsafe secret/token comparison           |
-| `COOKIE`| insecure cookies                                |
-| `CORS`  | CORS misconfiguration                           |
-| `CRLF`  | user input written into response headers        |
-| `CRY`   | weak cryptography                               |
-| `CSRF`  | cross-site request forgery                      |
-| `DBG`   | debug mode / endpoints exposed                  |
-| `DESER` | insecure deserialization                        |
-| `ERR`   | stack traces / exception details sent to clients|
-| `EVAL`  | dynamic code evaluation                         |
-| `HDR`   | missing security headers                        |
-| `JWT`   | JWT validation flaws                            |
-| `LDAP`  | LDAP injection                                  |
-| `LOG`   | secrets passed to logging calls                 |
-| `NOSQL` | NoSQL injection                                 |
-| `PATH`  | path traversal / file handling                  |
-| `PROTO` | prototype pollution                             |
-| `RAND`  | insecure randomness                             |
-| `REDIR` | open redirect                                   |
-| `REDOS` | regular-expression denial of service            |
-| `SEC`   | secrets, credentials, general security          |
-| `SQLI`  | SQL injection                                   |
-| `SSRF`  | server-side request forgery                     |
-| `SSTI`  | server-side template injection                  |
-| `TLS`   | TLS verification flaws                          |
-| `TMO`   | Go HTTP server started with no timeouts         |
-| `UPL`   | insecure file upload                            |
-| `XPATH` | XPath injection                               |
-| `XSS`   | cross-site scripting                            |
-| `XXE`   | XML external entities                           |
-| `ZIP`   | unsafe archive extraction (Zip Slip)            |
+| Prefix  | Family                                                       |
+|---------|--------------------------------------------------------------|
+| `ASSERT`  | assert used for runtime input validation                     |
+| `AUTH`    | missing authentication on sensitive routes                   |
+| `BIND`    | services bound to all network interfaces (0.0.0.0)           |
+| `CLEAR`   | cleartext protocols (FTP/Telnet)                             |
+| `CMD`     | command injection                                            |
+| `CMP`     | timing-unsafe secret/token comparison                        |
+| `COOKIE`  | insecure cookies                                             |
+| `CORS`    | CORS misconfiguration                                        |
+| `CRLF`    | user input written into response headers                     |
+| `CRY`     | weak cryptography                                            |
+| `CSRF`    | cross-site request forgery                                   |
+| `DBG`     | debug mode / endpoints exposed                               |
+| `DESER`   | insecure deserialization                                     |
+| `DISP`    | dynamic dispatch on user-controlled input (Ruby send)        |
+| `DOCK`    | Dockerfile misconfiguration (root user, unpinned images)     |
+| `DOS`     | unbounded reads on request bodies                            |
+| `ERR`     | stack traces / exception details sent to clients             |
+| `EVAL`    | dynamic code evaluation                                      |
+| `EXC`     | silently swallowed exceptions                                |
+| `EXTRACT` | unsafe archive extraction                                    |
+| `HDR`     | missing security headers                                     |
+| `JWT`     | JWT validation flaws                                         |
+| `KUB`     | Kubernetes manifest misconfiguration                         |
+| `LDAP`    | LDAP injection                                               |
+| `LOG`     | secrets passed to logging calls                              |
+| `LS`      | secrets stored in browser storage                            |
+| `MASS`    | mass assignment with raw params                              |
+| `MSG`     | postMessage sent without a target origin                     |
+| `NOSQL`   | NoSQL injection                                              |
+| `PATH`    | path traversal / file handling                               |
+| `PERM`    | world-writable file permissions                              |
+| `PPROF`   | Go pprof debug endpoints exposed                             |
+| `PROTO`   | prototype pollution                                          |
+| `RAND`    | insecure randomness                                          |
+| `REDIR`   | open redirect                                                |
+| `REDOS`   | regular-expression denial of service                         |
+| `SEC`     | secrets, credentials, general security                       |
+| `SQLI`    | SQL injection                                                |
+| `SSH`     | SSH host-key verification disabled                           |
+| `SSRF`    | server-side request forgery                                  |
+| `SSTI`    | server-side template injection                               |
+| `TF`      | Terraform misconfiguration (public S3, open security groups) |
+| `TIMEOUT` | HTTP requests with no timeout                                |
+| `TLS`     | TLS verification flaws                                       |
+| `TMO`     | Go HTTP server started with no timeouts                      |
+| `UPL`     | insecure file upload                                         |
+| `XPATH`   | XPath injection                                              |
+| `XSS`     | cross-site scripting                                         |
+| `XXE`     | XML external entities                                        |
+| `ZIP`     | unsafe archive extraction (Zip Slip)                         |
 
 Run `python3 loophalt.py scan --rules` for the authoritative list of rules
 and families — it always reflects the scanner, even if this table lags.
