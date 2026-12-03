@@ -87,7 +87,9 @@ VERSION = "1.4.0"
 # too, nested sinks are reported, sink-shaped text in strings/comments
 # stays silent, and distinct same-line sinks keep separate findings —
 # so caches written before these changes are rescanned.
-CACHE_VERSION = 16
+# v16: %Q interpolated strings count as formatted strings (issue #202).
+# v17: DISP001 now checks PHP files, so previous caches need rescanning.
+CACHE_VERSION = 17
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -2024,6 +2026,10 @@ def _php_tainted_asof(lines, upto_line):
         code = _strip_line_comment(line, ("//", "#"))
         m = re.search(pat, code)
         if not m:
+            continue
+        if m.start() > 0 and code[m.start() - 1] == "$":
+            # $$var = ... writes through a variable variable, not to
+            # $var itself (issue #360): it must not untaint $var.
             continue
         lhs, rhs = m.group(1), m.group(2)
         # avoid `==`, `!=`, `<=`, `>=` false matches
@@ -5056,7 +5062,98 @@ def _disp_flow(ctx, expr, lineno):
 def rule_DISP001(ctx):
     """Ruby dynamic dispatch on user-controlled input: send /
     public_send / __send__ with a tainted method name, and
-    String#constantize on a tainted class name."""
+    String#constantize on a tainted class name. PHP: call_user_func /
+    call_user_func_array with a tainted callable, variable method calls
+    ($obj->$method()), and variable variables ($$var / ${$var})."""
+    if ctx.lang == "php":
+        out = []
+        for i, line in enumerate(ctx.lines, 1):
+            # Comment stripping comes first, so a sink named only in a
+            # comment stays silent.
+            code = _strip_line_comment(line, ("//", "#"))
+            # call_user_func / call_user_func_array with a tainted
+            # callable. A literal callable ('strtolower',
+            # "Class::method") is safe; a tainted variable, a direct
+            # superglobal, a concatenation with user input, or an array
+            # callable holding a tainted method name is not.
+            # Method/static calls ($obj->call_user_func(),
+            # Foo::call_user_func()) are not the global function and
+            # are skipped by the lookbehind, as in EVAL003.
+            cuf = [m for m in re.finditer(
+                r"(?<![\w>:])call_user_func(?:_array)?\s*\(", code)
+                if not _in_string(code, m.start(), "php")]
+            if cuf:
+                for args in _iter_call_args(
+                        ctx.lines, i,
+                        r"(?<![\w>:])call_user_func(?:_array)?"):
+                    parts = _split_top_level_args(args)
+                    first = parts[0].strip() if parts else ""
+                    if not first or _is_constant_payload(first):
+                        continue
+                    tainted_here = _php_tainted_asof(ctx.lines, i)
+                    taint_var, taint_src = _flow_in(
+                        first, tainted_here, "php")
+                    if taint_var is None and taint_src is None:
+                        continue
+                    out.append(ctx.hit(
+                        "DISP001", "high",
+                        "call_user_func() with user-controlled callable", i,
+                        "call_user_func() turns a string into a function "
+                        "call, so a user-controlled callable hands the "
+                        "attacker every function in scope.",
+                        "Only dispatch callables from an allowlist, or map "
+                        "the input to a fixed set of callables.",
+                        taint=_taint_note(taint_var, taint_src,
+                                         "call_user_func()")))
+            # Variable method calls: $obj->$method() / $obj->{$method}()
+            # with a tainted method name. A fixed name ($obj->save())
+            # never matches: the pattern requires $ after ->.
+            for m in re.finditer(
+                    r"->\s*(?:\$([A-Za-z_]\w*)"
+                    r"|\{\s*([^}]+?)\s*\})\s*\(",
+                    code):
+                if _in_string(code, m.start(), "php"):
+                    continue
+                expr = ("$" + m.group(1)) if m.group(1) else m.group(2)
+                tainted_here = _php_tainted_asof(ctx.lines, i)
+                taint_var, taint_src = _flow_in(
+                    expr, tainted_here, "php")
+                if taint_var is None and taint_src is None:
+                    continue
+                out.append(ctx.hit(
+                    "DISP001", "high",
+                    "variable method call with user-controlled name", i,
+                    "$obj->$method() turns a string into a method call, "
+                    "so a user-controlled method name hands the attacker "
+                    "every method on the object.",
+                    "Only dispatch method names from an allowlist, or map "
+                    "the input to a fixed set of methods.",
+                    taint=_taint_note(taint_var, taint_src,
+                                     "variable method call")))
+            # Variable variables: $$var / ${$var} on tainted input —
+            # the attacker picks which variable is read or overwritten.
+            for m in re.finditer(
+                    r"\$\{\s*([^}]+?)\s*\}|\$\$([A-Za-z_]\w*)",
+                    code):
+                if _in_string(code, m.start(), "php"):
+                    continue
+                inner = m.group(1) or ("$" + m.group(2))
+                tainted_here = _php_tainted_asof(ctx.lines, i)
+                taint_var, taint_src = _flow_in(
+                    inner, tainted_here, "php")
+                if taint_var is None and taint_src is None:
+                    continue
+                out.append(ctx.hit(
+                    "DISP001", "high",
+                    "variable variable with user-controlled name", i,
+                    "$$var turns a string into a variable name, so a "
+                    "user-controlled name hands the attacker any "
+                    "variable in scope.",
+                    "Never build variable names from user input; read "
+                    "named keys explicitly.",
+                    taint=_taint_note(taint_var, taint_src,
+                                     "variable variable")))
+        return out
     if ctx.lang != "rb":
         return []
     out = []
@@ -10134,7 +10231,7 @@ RULES = [
     ("DESER003", ("rb",), rule_DESER003),
     ("DESER004", ("cs",), rule_DESER004),
     ("MASS001", ("rb",), rule_MASS001),
-    ("DISP001", ("rb",), rule_DISP001),
+    ("DISP001", ("rb", "php"), rule_DISP001),
     ("SEC006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_SEC006),
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
