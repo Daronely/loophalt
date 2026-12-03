@@ -1514,6 +1514,84 @@ def _rb_statements(code):
     return [stmt for _, stmt in _rb_statement_spans(code)]
 
 
+_RB_ASSIGN_PAT = (r"([@$]{0,2}[A-Za-z_]\w*)\s*"
+                  r"(\|\|=|&&=|=(?![=>]))\s*(.+)")
+
+
+def _rb_assign_match(stmt, spans=None, base=0):
+    """(var, op, rhs) for the first assignment in a Ruby statement.
+
+    The variable token keeps its sigil — `@q`, `@@q` and `$q` are
+    distinct from the bare local `q` — and a match whose variable
+    starts inside a string span is skipped in favour of a later real
+    assignment in the same statement, so printed text such as
+    `puts 'q = "safe"'` never clears formatted state. `spans` (from
+    `_rb_string_spans` on the whole text, with `base` the statement's
+    offset) avoids recomputing spans per statement.
+    """
+    if spans is None:
+        spans = _rb_string_spans(stmt)
+    for m in re.finditer(_RB_ASSIGN_PAT, stmt, re.DOTALL):
+        pos = base + m.start()
+        if any(a <= pos < b for a, b, _ in spans):
+            continue
+        return m.group(1), m.group(2), m.group(3)
+    return None
+
+
+def _rb_hash_literal(rhs):
+    """True if rhs is (only) a hash literal, possibly unterminated.
+
+    `{name: x}` is a hash; `{sql: x}[:sql]` hands back the stored
+    value, not the hash, so it must not earn the hash exemption. An
+    unterminated `{` counts as a hash: the literal was cut by
+    statement splitting and continues in a later statement.
+    """
+    s = rhs.strip()
+    if not s.startswith("{"):
+        return False
+    spans = _rb_string_spans(s)
+    depth, i, p = 0, 0, 0
+    while i < len(s):
+        while p < len(spans) and spans[p][1] <= i:
+            p += 1
+        if p < len(spans) and spans[p][0] <= i < spans[p][1]:
+            i = spans[p][1]
+            continue
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return not s[i + 1:].strip()
+        i += 1
+    return True
+
+
+def _rb_truthiness(rhs, truthy):
+    """True/False if rhs is known truthy / nil-or-false, else None.
+
+    Only nil and false are falsy in Ruby. A string, number, symbol,
+    regex, hash or array literal is truthy; a bare variable copies
+    its known truthiness. Anything else (a call, an expression) is
+    unknown.
+    """
+    s = rhs.strip()
+    while s.startswith("(") and s.endswith(")"):
+        s = s[1:-1].strip()
+    if s in ("nil", "false"):
+        return False
+    if s == "true":
+        return True
+    if s and (s[0] in "\"'`%[{/" or s[0] == ":"
+            or s[0].isdigit()
+            or (s[0] in "+-" and len(s) > 1 and s[1].isdigit())):
+        return True
+    if re.fullmatch(r"[@$]{0,2}[A-Za-z_]\w*", s):
+        return truthy.get(s)
+    return None
+
+
 def _copy_assign(code, lang):
     """(lhs, rhs_var) if `code` is a plain copy `lhs = var`, else None.
 
@@ -1525,8 +1603,12 @@ def _copy_assign(code, lang):
     stmts = _rb_statements(code) if lang == "rb" else [code]
     for stmt in stmts:
         for pat in ASSIGN_PATTERNS[lang]:
-            if "{" in pat:
-                continue
+            if lang == "js" and "{" in pat:
+                continue  # JS destructuring: group(1) is a name list,
+                # not a single variable. The Ruby sigil pattern
+                # ([@$]{1,2}...) only has a `{1,2}` quantifier, so it
+                # must NOT be skipped: `@q = q` copies into @q, and
+                # skipping it would match the bare `q` inside `@q`.
             m = _assign_match(stmt, pat, lang)
             if not m:
                 continue
@@ -1858,7 +1940,11 @@ def _taint_step(tainted, origin, line, lang, clear=True, indent=None,
         return
     for pat in ASSIGN_PATTERNS[lang]:
         m = _assign_match(code, pat, lang)
-        if not m or "{" in pat:
+        if not m or (lang == "js" and "{" in pat):
+            # JS destructuring only: group(1) is a name list, not a
+            # single variable. The Ruby sigil pattern's `{1,2}`
+            # quantifier must not trigger this skip — it would match
+            # the bare `q` inside `@q` and clear the wrong variable.
             continue
         lhs, rhs = m.group(1), m.group(2)
         if re.match(r"[@$]{0,2}[A-Za-z_$\w]*\s*[=!<>]=\s*", code[m.start():]):
@@ -2243,14 +2329,13 @@ def _formatted_sites(lines, lang):
         for i, ch in enumerate(text):
             if ch == "\n":
                 line_starts.append(i + 1)
+        spans = _rb_string_spans(text)
         for off, stmt in _rb_statement_spans(text):
-            m = re.search(
-                r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=(?![=>]))\s*(.+)",
-                stmt, re.DOTALL)
+            m = _rb_assign_match(stmt, spans, off)
             if not m:
                 continue
-            var, op, rhs = m.group(1), m.group(2), m.group(3)
-            if op != "=" or rhs.strip().startswith("{"):
+            var, op, rhs = m
+            if op != "=" or _rb_hash_literal(rhs):
                 continue
             if _rb_interp_present(rhs):
                 ln = 1
@@ -2356,11 +2441,13 @@ class Ctx:
         self._seed_saved = {}    # scoped-seed index -> prior taint (or None)
         self._fmt_asof_line = 0  # lines replayed into _fmt_asof_state (rs)
         self._fmt_asof_state = set()
-        self._fmt_stmts = None  # [(lineno, col, stmt)] built once (rb)
+        self._fmt_stmts = None  # [(lineno, indent, col, off, stmt)] (rb)
+        self._fmt_spans = None  # string spans of the joined code text
         self._fmt_idx = 0       # statements replayed so far (rb)
         self._fmt_pos = (0, 0)  # sink position state is current for (rb)
         self._fmt_state = set()
-        self._fmt_hash_state = set()
+        self._fmt_hash_state = {}  # var -> indent of its hash assignment
+        self._fmt_truthy = {}   # var -> True/False (nil/false is False)
         self._loop_tail_cache = {}  # loop head -> whole-body back-edge taint
         self._rb_code_lines = None  # comment-stripped lines, built once
 
@@ -2371,15 +2458,19 @@ class Ctx:
                 if start <= idx <= end}
 
     def _fmt_statements(self):
-        """[(lineno, col, stmt)] for the file, built once.
+        """[(lineno, indent, col, off, stmt)] for the file, built once.
 
         Statements are split from the comment-stripped whole text
         (`_rb_code_text`), so a multi-line `%Q` assignment stays one
         statement and each statement knows where it starts — the
-        incremental replay below can stop at a sink position.
+        incremental replay below can stop at a sink position. `indent`
+        is the leading whitespace of the statement's physical line:
+        a hash assignment nested inside an if/else may not run, so the
+        replay records how deep it sits.
         """
         if self._fmt_stmts is None:
             code_text = _rb_code_text("\n".join(self.lines))
+            self._fmt_spans = _rb_string_spans(code_text)
             line_starts = [0]
             for i, ch in enumerate(code_text):
                 if ch == "\n":
@@ -2388,58 +2479,86 @@ class Ctx:
             for off, stmt in _rb_statement_spans(code_text):
                 while ln < len(line_starts) and line_starts[ln] <= off:
                     ln += 1
-                stmts.append((ln, off - line_starts[ln - 1], stmt))
+                start = line_starts[ln - 1]
+                line_indent = _indent(code_text[start:line_starts[ln]]
+                                      if ln < len(line_starts)
+                                      else code_text[start:])
+                stmts.append((ln, line_indent,
+                              off - line_starts[ln - 1], off, stmt))
             self._fmt_stmts = stmts
         return self._fmt_stmts
 
     def _ruby_state_asof(self, lineno, col=None):
-        """(formatted, hash-holding) Ruby vars as of a sink position.
+        """(formatted, {var: indent}) Ruby vars as of a sink position.
 
         `find_formatted_vars` is file-wide, so a variable interpolated
         later in the file — or reassigned to a constant before the sink
         — would wrongly flag an earlier or cleaned `where(q)`. Replay
-        assignments in order instead: an interpolated-string assignment
-        adds the name, a plain `=` reassignment to a non-interpolated
-        value removes it, and `||=`/`&&=` leave it alone (conditional).
-        A hash literal assignment marks the name as hash-holding (its
-        values are bound parameters at a where() sink) and clears the
-        formatted flag. A statement counts only when it starts before
+        assignments in order instead. A plain `=` assignment to an
+        interpolated string adds the name; a plain `=` to anything
+        else removes it (and the hash mark). `||=`/`&&=` assign only
+        when Ruby's truthiness says so — `nil`/`false` lets `||=`
+        assign, a truthy value lets `&&=` assign — so the replay
+        tracks each variable's known truthiness and treats an
+        unknown prior value conservatively (an interpolated RHS is
+        assumed to assign; a clean RHS is assumed not to). A hash
+        literal assignment records the name with its indent and does
+        NOT clear the formatted flag: a hash assignment nested inside
+        an if may not run, so the sink decides the exemption from the
+        recorded indent (only a hash at or above the sink's indent
+        exempts). A statement counts only when it starts before
         the sink (lineno, col); with col=None the whole sink line
         counts. Incremental like taint_asof (#228): only statements
         since the last call are replayed, restarting when a caller
         moves backwards. Other languages keep the file-wide set.
         """
         if self.lang != "rb":
-            return set(self.formatted), set()
+            return set(self.formatted), {}
         limit = (lineno, col if col is not None else float("inf"))
         if limit < self._fmt_pos:
             self._fmt_idx = 0
             self._fmt_state = set()
-            self._fmt_hash_state = set()
+            self._fmt_hash_state = {}
+            self._fmt_truthy = {}
         stmts = self._fmt_statements()
+        spans = self._fmt_spans
         while self._fmt_idx < len(stmts):
-            slineno, scol, stmt = stmts[self._fmt_idx]
+            slineno, sindent, scol, soff, stmt = stmts[self._fmt_idx]
             if (slineno, scol) >= limit:
                 break
-            m = re.search(
-                r"([A-Za-z_]\w*)\s*(\|\|=|&&=|=(?![=>]))\s*(.+)",
-                stmt, re.DOTALL)
+            m = _rb_assign_match(stmt, spans, soff)
             if m:
-                var, op, rhs = m.group(1), m.group(2), m.group(3)
-                if rhs.strip().startswith("{"):
-                    if op == "=":
+                var, op, rhs = m
+                truthy = self._fmt_truthy.get(var)
+                if op == "=":
+                    assigns = True
+                elif op == "||=":
+                    assigns = True if truthy is False \
+                        else False if truthy is True else None
+                else:  # "&&="
+                    assigns = True if truthy is True \
+                        else False if truthy is False else None
+                if assigns is not False:
+                    if _rb_hash_literal(rhs):
+                        if assigns is True:
+                            self._fmt_hash_state[var] = sindent
+                            self._fmt_truthy[var] = True
+                    elif _rb_interp_present(rhs):
+                        if assigns is True or assigns is None:
+                            self._fmt_state.add(var)
+                            self._fmt_hash_state.pop(var, None)
+                            self._fmt_truthy[var] = True
+                    elif assigns is True:
                         self._fmt_state.discard(var)
-                        self._fmt_hash_state.add(var)
-                elif _rb_interp_present(rhs):
-                    if op == "=":
-                        self._fmt_state.add(var)
-                        self._fmt_hash_state.discard(var)
-                elif op == "=":
-                    self._fmt_state.discard(var)
-                    self._fmt_hash_state.discard(var)
+                        self._fmt_hash_state.pop(var, None)
+                        t = _rb_truthiness(rhs, self._fmt_truthy)
+                        if t is None:
+                            self._fmt_truthy.pop(var, None)
+                        else:
+                            self._fmt_truthy[var] = t
             self._fmt_idx += 1
         self._fmt_pos = limit
-        return set(self._fmt_state), set(self._fmt_hash_state)
+        return set(self._fmt_state), dict(self._fmt_hash_state)
 
     def formatted_asof(self, lineno, col=None):
         """Formatted (interpolated-string) vars as of a sink line."""
@@ -2485,9 +2604,9 @@ class Ctx:
         return set(self.formatted)
 
     def hash_vars_asof(self, lineno, col=None):
-        """Vars holding a hash literal as of a sink line (Ruby)."""
+        """{var: indent} of hash-literal assignments (Ruby)."""
         if self.lang != "rb":
-            return set()
+            return {}
         return self._ruby_state_asof(lineno, col)[1]
 
 
@@ -3154,17 +3273,23 @@ def _sqli_rb(ctx):
         seen = set()
         for _m, args in _rb_call_args(
                 ctx, i, r"(?:\.(where|find_by_sql)|(?<![\w.])(where|find_by_sql))\b"):
-            if args in seen:
+            if (_m.start(), args) in seen:
                 continue  # same call found twice (paren + command-style)
-            seen.add(args)
+            seen.add((_m.start(), args))
             first = _first_arg(args).strip()
             taint_var, taint_src = ctx.flow(args, i)
             # State as of the sink call itself: statements after it on
             # the same line must not leak in (a later %Q assignment
             # cannot taint this call, a later clean reassignment
             # cannot hide it). A variable holding a hash literal is
-            # a bound condition, not SQL text, in either branch.
+            # a bound condition, not SQL text, in either branch — but
+            # only when the hash assignment sits at or above this
+            # sink's indent: a hash assigned inside an if may not
+            # have run, so the variable may still hold a string.
             formatted, hash_vars = ctx._ruby_state_asof(i, _m.start())
+            sink_indent = _indent(line)
+            hash_held = lambda v: v is not None and v in hash_vars \
+                and hash_vars[v] <= sink_indent
             if _rb_interp_present(first):
                 # "name = '#{name}'" / "id = #{params[:id]}": interpolation
                 # builds SQL from code — the variable may be user input.
@@ -3178,7 +3303,7 @@ def _sqli_rb(ctx):
                                    taint=_taint_note(
                                        *_rb_interp_flow(ctx, first, i),
                                        "where")))
-            elif first in formatted and first not in hash_vars:
+            elif first in formatted and not hash_held(first):
                 out.append(ctx.hit("SQLI005", "high",
                                    "SQL injection via interpolated string (Ruby)",
                                    i, SQLI_WHY, SQLI_FIX,
@@ -3186,7 +3311,7 @@ def _sqli_rb(ctx):
                                                      "where")))
             elif (taint_var or taint_src) and "?" not in args \
                     and not _rb_hash_condition(args) \
-                    and taint_var not in hash_vars:
+                    and not hash_held(taint_var):
                 # hash conditions (where(name: x)) are parameterized and
                 # safe; a bare tainted variable — or a direct source such
                 # as params[:query] with no variable — as the query is not.

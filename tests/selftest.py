@@ -4226,6 +4226,82 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_ruby_pctq_bot_review2(self):
+        """CodeRabbit round-2 review on PR #250 (issue #202): two
+        identical where() calls on one line are deduped by call
+        position, not argument text; assignment text inside a string
+        literal never clears state; @/@$ sigils are distinct variables
+        (and the taint replay's destructuring skip must not swallow
+        the Ruby sigil pattern); `{...}[:key]` returns the value, not
+        the hash; a hash assignment nested in an if does not exempt a
+        tainted variable, while a top-level one does; and `||=`/`&&=`
+        follow Ruby truthiness (nil/false lets `||=` assign, a truthy
+        value lets `&&=` assign)."""
+        sys.path.insert(0, ROOT)
+        import loophole
+        src = (
+            "q = \"safe\"; User.where(q); q = %Q{SELECT #{current_user.id}}; User.where(q)\n"  # 1 SQLI005 (2nd call)
+            "q2 = %Q{SELECT #{current_user.id}}\n"                     # 2
+            "puts 'q2 = \"safe\"'\n"                                   # 3
+            "User.where(q2)\n"                                         # 4 SQLI005
+            "q3 = params[:sql]\n"                                     # 5
+            "@q3 = {name: 1}\n"                                       # 6
+            "User.where(q3)\n"                                         # 7 SQLI005
+            "@q4 = %Q{SELECT #{current_user.id}}\n"                   # 8
+            "User.where(@q4)\n"                                        # 9 SQLI005
+            "@q5 = {name: %Q{#{current_user.id}}}\n"                  # 10
+            "User.where(@q5)\n"                                        # 11 silent (hash)
+            "q6 = {sql: params[:sql]}[:sql]\n"                        # 12
+            "User.where(q6)\n"                                         # 13 SQLI005
+            "q7 = params[:sql]\n"                                     # 14
+            "if use_bound_conditions\n"                               # 15
+            "  q7 = {name: \"safe\"}\n"                                   # 16
+            "end\n"                                                    # 17
+            "User.where(q7)\n"                                         # 18 SQLI005
+            "q8 = params[:sql]\n"                                     # 19
+            "q8 = {name: \"safe\"}\n"                                     # 20
+            "User.where(q8)\n"                                         # 21 silent (hash)
+            "q9 = nil\n"                                              # 22
+            "q9 ||= %Q{SELECT #{current_user.id}}\n"                  # 23
+            "User.where(q9)\n"                                         # 24 SQLI005
+            "q10 = false\n"                                           # 25
+            "q10 ||= %Q{SELECT #{current_user.id}}\n"                 # 26
+            "User.where(q10)\n"                                        # 27 SQLI005
+            "q11 = \"safe\"\n"                                            # 28
+            "q11 &&= %Q{SELECT #{current_user.id}}\n"                 # 29
+            "User.where(q11)\n"                                        # 30 SQLI005
+            "q12 = nil\n"                                             # 31
+            "q12 &&= %Q{SELECT #{current_user.id}}\n"                 # 32
+            "User.where(q12)\n"                                        # 33 silent (&&= blocked)
+            "q13 = %Q{SELECT #{current_user.id}}\n"                   # 34
+            "q13 &&= \"safe\"\n"                                          # 35
+            "User.where(q13)\n"                                        # 36 silent (reassigned)
+        )
+        with tempfile.NamedTemporaryFile(
+                suffix=".rb", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            findings = loophole.scan_file(path)
+            by_key = {(f.rule_id, f.line): f for f in findings}
+            for ln in (1, 4, 7, 9, 13, 18, 24, 27, 30):
+                self.assertIn(("SQLI005", ln), by_key,
+                              f"SQLI005 line {ln} missing")
+                self.assertEqual(by_key[("SQLI005", ln)].severity, "high")
+            # line 1 holds two where(q) calls: only the second flags
+            self.assertEqual(
+                len([f for f in findings if f.line == 1]), 1)
+            for ln in (11, 21, 33, 36):
+                self.assertNotIn(ln, {f.line for f in findings},
+                                 f"line {ln}: safe counterpart flagged")
+            # file-wide set keeps sigils and plain `=` interpolations
+            # only (`||=`/`&&=` and hash assignments are not in it)
+            self.assertEqual(
+                loophole.find_formatted_vars(src.splitlines(), "rb"),
+                {"q", "q2", "@q4", "q13"})
+        finally:
+            os.unlink(path)
+
     def test_taint_is_position_aware(self):
         """Taint is evaluated as of the sink line (issue #70): a sink above
         the tainted assignment, or after a reassignment to a literal, is
