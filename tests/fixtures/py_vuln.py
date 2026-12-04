@@ -321,3 +321,8 @@ ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # SSH001
 
 def check_login(user):
     assert user.is_authenticated  # ASSERT001
+
+# --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
+import ftplib
+
+ftp = ftplib.FTP('ftp.example.com')  # CLEAR001
