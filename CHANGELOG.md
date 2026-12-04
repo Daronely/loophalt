@@ -336,6 +336,11 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `.gitignore` and the git excludes ignore stay out, and the tracked
   change handling is unchanged.
 
+- **`--write-baseline` with `--diff` is now rejected (fixes #496)** — the
+  baseline only recorded findings on changed lines, so a later full scan
+  still reported every pre-existing one. The combination now exits 2 with
+  a clear message and writes nothing.
+
 - **`--exclude` takes a directory with a trailing slash or as a path (fixes #494)** — `--exclude generated/`, `--exclude src/generated` and `--exclude src/generated/` were silently ignored, so only the bare name `generated` excluded the directory. Each spelling now excludes the directory and everything under it, as `.loophaltignore` does: `generated/` matches a directory of that name at any depth, `src/generated` is a path from the scanned root and may contain a glob (`src/gen*`). Bare names and globs such as `*.min.js` behave as before. Covered by `test_exclude_directory_spellings` in selftest.
 
 - **A FIFO in the tree no longer hangs the scan (fixes #491)** — `skip_reason()` opened every scannable file to sniff its first 8 KB, and `open()` on a FIFO blocks until a writer appears, so a tree holding `fifo.py` made `scan` hang for ever, with no output and no way out but a kill. A file that is not a regular file is now skipped and counted in `summary.skipped` instead: `stat.S_ISREG` is read from `os.stat`, so a symlink is judged by what it points at and a symlink to a regular file is still scanned. Sockets and device nodes are skipped the same way, and the console line that counts the skipped files now says "not a regular file" beside binary and oversized, because a FIFO is neither.
