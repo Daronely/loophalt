@@ -44,4 +44,21 @@ public class Clean
         Console.WriteLine(input);
         Console.WriteLine(first);
     }
+
+    public void ConfigureApp(string[] args)
+    {
+        // HDR001-safe: HSTS plus middleware setting the baseline headers.
+        var builder = WebApplication.CreateBuilder(args);
+        var app = builder.Build();
+        app.UseHsts();
+        app.Use(async (context, next) =>
+        {
+            context.Response.Headers["Content-Security-Policy"] = "default-src 'self'";
+            context.Response.Headers["X-Frame-Options"] = "DENY";
+            context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            await next();
+        });
+        app.MapGet("/", () => "Hello World");
+        app.Run();
+    }
 }

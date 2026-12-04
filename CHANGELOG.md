@@ -6,6 +6,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **HDR001 ported to C# (fixes #467)** — a minimal-API ASP.NET Core
+  app (`WebApplication.CreateBuilder` / `Create` / `new
+  WebApplicationBuilder` plus `app.Run` / `RunAsync`) with no
+  security-header protection anywhere now fires HDR001 (medium) once,
+  at the builder line. `app.UseHsts()`, NWebsec's `UseSecurityHeaders`,
+  or middleware setting a baseline header (CSP / X-Frame-Options /
+  X-Content-Type-Options / HSTS) silences it, as does a file that only
+  defines controllers or never starts the app. C# fixtures extended
+  and covered by selftest; `scan --rules` lists HDR001 with `cs`;
+  `CACHE_VERSION` 23.
+
 - **REDOS002 ported to Ruby (fixes #294)** — `Regexp.new` /
   `Regexp.compile` now fire REDOS002 (high) when the pattern is
   built from user input — a tainted variable, a request parameter

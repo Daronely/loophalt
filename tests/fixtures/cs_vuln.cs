@@ -70,6 +70,14 @@ public class Vulnerable
         var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper")); // safe: SHA-256 of a static string, not a password
     }
 
+    public void ConfigureApp(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args); // HDR001: no headers set
+        var app = builder.Build();
+        app.MapGet("/", () => "Hello World");
+        app.Run();
+    }
+
     public static void Main(string[] args)
     {
         var input = Console.ReadLine(); // tainted

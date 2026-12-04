@@ -91,7 +91,7 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 22
+CACHE_VERSION = 23
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -9263,6 +9263,47 @@ def rule_HDR001(ctx):
                     "X-Content-Type-Options and Strict-Transport-Security "
                     "before any output."))
                 break
+    elif ctx.lang == "cs":
+        # ASP.NET Core sets none of the baseline headers by default
+        # either: a minimal-API Program.cs that builds the app
+        # (WebApplication.CreateBuilder / Create / new
+        # WebApplicationBuilder) and starts it (app.Run / RunAsync)
+        # with no header protection anywhere fires once, at the builder
+        # line (issue #467). app.UseHsts(), NWebsec's
+        # UseSecurityHeaders, or middleware setting a baseline header
+        # name counts as protection — the shared marker regex already
+        # sees the header names, while UseHsts / UseSecurityHeaders
+        # carry no header name, so they are checked here.
+        if not re.search(
+                r"WebApplication\s*\.\s*Create(?:Builder)?\s*\(|"
+                r"new\s+WebApplicationBuilder\b", text):
+            return out
+        if not _is_app_entrypoint(ctx, r"\.\s*Run(?:Async)?\s*\("):
+            return out
+        if _gated_search(
+                r"(?i)(UseHsts\s*\(|UseSecurityHeaders\s*\(|NWebsec)",
+                text):
+            return out
+        builder_re = re.compile(
+            r"WebApplication\s*\.\s*Create(?:Builder)?\s*\(|"
+            r"new\s+WebApplicationBuilder\b")
+        for i, line in enumerate(ctx.lines, 1):
+            if builder_re.search(line):
+                out.append(ctx.hit(
+                    "HDR001", "medium",
+                    "No security headers configured (ASP.NET Core)", i,
+                    "No app.UseHsts(), NWebsec UseSecurityHeaders, or "
+                    "middleware setting Content-Security-Policy / "
+                    "X-Frame-Options / X-Content-Type-Options / HSTS "
+                    "anywhere in the file — the ASP.NET Core app misses "
+                    "the baseline browser protections against "
+                    "clickjacking and MIME sniffing. ASP.NET Core sets "
+                    "none of these by default. (Heuristic; only "
+                    "reported for app entrypoints.)",
+                    "Add app.UseHsts() plus middleware setting CSP, "
+                    "X-Frame-Options and X-Content-Type-Options — or "
+                    "use the NWebsec.AspNetCore.Middleware package."))
+                break
     return out
 
 
@@ -11688,7 +11729,7 @@ RULES = [
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php", "rb"), rule_LOG001),
     ("LDAP001", ("js", "py", "php", "rb"), rule_LDAP001),
-    ("HDR001", ("js", "py", "go", "php"), rule_HDR001),
+    ("HDR001", ("js", "py", "go", "php", "cs"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
