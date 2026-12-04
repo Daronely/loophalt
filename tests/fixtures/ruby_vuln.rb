@@ -217,6 +217,14 @@ input.match?(/(\d+)+/) # REDOS001 (match? call)
 simple_re = /(a|b)+$/ # safe: group repeats but holds no quantifier
 bounded_re = /\A\d{1,3}\z/ # safe: bounded pattern, no repeated group
 
+# A regex built from user input hands the attacker the pattern (ReDoS).
+re_user = Regexp.new(params[:q]) # REDOS002 (direct source)
+pat = params[:pattern] # tainted
+re_tainted = Regexp.new(pat) # REDOS002 (tainted var)
+re_compiled = Regexp.compile(params[:q]) # REDOS002 (compile)
+re_concat = Regexp.new("prefix" + params[:q]) # REDOS002 (concatenation)
+re_interp = Regexp.new("prefix#{params[:q]}") # REDOS002 (interpolation)
+
 # Live credentials written to logs (LOG001).
 Rails.logger.info("login #{params[:password]}") # LOG001 (interpolated source)
 Rails.logger.debug("token=#{token}") # LOG001 (interpolated variable)
