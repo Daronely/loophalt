@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 import xml.etree.ElementTree as ET
@@ -10302,6 +10303,30 @@ class TestIssue141LongLines(unittest.TestCase):
             [("EVAL001", 3), ("SQLI001", 3), ("XSS001", 3)],
             "the planted sinks on the minified line must still fire, "
             "and the perf work must not add or drop findings")
+
+    def test_sqli_raw_extra_gate_fast_on_long_lines(self):
+        """Issue #522: _sqli_py's .raw/.extra receiver regex was
+        quadratic on long lines (a 50 KB line took ~8 s). The gate
+        must keep the scan fast and keep both sinks firing."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        long_line = 'x = "' + "a" * 50000 + '"\n'
+        ctx = loophalt.Ctx("t.py", "py", long_line.splitlines())
+        start = time.monotonic()
+        findings = loophalt._sqli_py(ctx)
+        self.assertLess(time.monotonic() - start, 5.0,
+                        "a 50 KB line with no .raw/.extra must scan fast")
+        self.assertEqual(findings, [])
+        # Same long line, with a real .raw sink at the end: still fires.
+        sink_line = ('x = "' + "a" * 50000 + '"; '
+                     'qs = User.objects.raw("SELECT * FROM u WHERE id = %s" % uid)\n')
+        ctx = loophalt.Ctx("t.py", "py", sink_line.splitlines())
+        start = time.monotonic()
+        findings = loophalt._sqli_py(ctx)
+        self.assertLess(time.monotonic() - start, 5.0,
+                        "a 50 KB line carrying a .raw sink must scan fast")
+        self.assertEqual([(f.rule_id, f.line) for f in findings],
+                         [("SQLI002", 1)])
 
     def test_required_literals_sound(self):
         """The DNF pre-filter must pass whenever the regex matches."""
