@@ -91,7 +91,7 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 21
+CACHE_VERSION = 22
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -8242,7 +8242,7 @@ _REDOS_PY_FUNCS = r"\bre\.(compile|match|search|fullmatch|findall|sub)"
 
 
 def rule_REDOS002(ctx):
-    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python); regexp.Compile/MustCompile (Go); preg_*() (PHP)."""
+    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python); regexp.Compile/MustCompile (Go); preg_*() (PHP); Regexp.new/compile (Ruby)."""
     out = []
     if ctx.lang == "py":
         for i, line in enumerate(ctx.lines, 1):
@@ -8382,6 +8382,57 @@ def rule_REDOS002(ctx):
                 "preg_replace() and friends.",
                 taint=_taint_note(taint_var, taint_src,
                                  f"preg_{m.group(1)}()")))
+        return out
+    if ctx.lang == "rb":
+        # Regexp.new / Regexp.compile built from user input (issue
+        # #294): mirror the Go/PHP branches — a literal pattern is
+        # clean, and Regexp.escape() is the safe idiom (the Ruby
+        # analogue of re.escape()).
+        for i, line in enumerate(ctx.lines, 1):
+            code = _code_line(line, "rb")
+            m = re.search(r"\bRegexp\.(new|compile)\s*\(", code)
+            if not m:
+                continue
+            args = call_args(code, r"Regexp\." + m.group(1))
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            f = first.strip()
+            if not f:
+                continue
+            if re.search(r"\bRegexp\.escape\s*\(", f):
+                continue  # Regexp.escape-wrapped: the safe idiom
+            # Ruby double-quoted strings interpolate #{...}, so a
+            # "...#{user}..." literal is dynamic even though the
+            # literal checks say otherwise (same idiom as
+            # rule_XPATH001).
+            rb_interp = _rb_interp_present(f)
+            if not rb_interp and is_single_string_literal(f):
+                continue
+            if rb_interp:
+                taint_var, taint_src = _rb_interp_flow(ctx, f, i)
+            else:
+                taint_var, taint_src = ctx.flow(f)
+            dynamic = (
+                taint_var is not None or taint_src is not None
+                or rb_interp
+                or re.search(r"\+\s*['\"`]|['\"`]\s*\+", f) is not None
+            )
+            if not dynamic:
+                continue
+            out.append(ctx.hit(
+                "REDOS002", "high", "RegExp built from user input", i,
+                "Building a regular expression out of request data hands the "
+                "attacker control of a program that runs against server-side "
+                "strings: a crafted pattern can cause catastrophic backtracking "
+                "(ReDoS) or match far more than intended.",
+                "Validate the input against an allowlist, or escape it with "
+                "Regexp.escape() before passing it to Regexp.new() / "
+                "Regexp.compile().",
+                taint=_taint_note(taint_var, taint_src,
+                                 f"Regexp.{m.group(1)}()")))
         return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\bnew\s+RegExp\s*\(", line)
@@ -11631,7 +11682,7 @@ RULES = [
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
-    ("REDOS002", ("js", "py", "go", "php"), rule_REDOS002),
+    ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),

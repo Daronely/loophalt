@@ -328,7 +328,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
@@ -403,7 +403,7 @@ PINNED_MATRIX = {
     ("REDIR001", "js"), ("REDIR001", "php"), ("REDIR001", "py"), ("REDIR001", "rb"),
     ("REDIR002", "js"), ("REDOS001", "go"), ("REDOS001", "js"), ("REDOS001", "php"),
     ("REDOS001", "py"), ("REDOS001", "rb"), ("REDOS001", "rs"), ("REDOS002", "go"),
-    ("REDOS002", "js"), ("REDOS002", "php"), ("REDOS002", "py"), ("SEC001", "cs"),
+    ("REDOS002", "js"), ("REDOS002", "php"), ("REDOS002", "py"), ("REDOS002", "rb"), ("SEC001", "cs"),
     ("SEC001", "go"), ("SEC001", "js"), ("SEC001", "php"), ("SEC001", "py"),
     ("SEC001", "rb"), ("SEC001", "rs"), ("SEC002", "cs"), ("SEC002", "go"),
     ("SEC002", "js"), ("SEC002", "php"), ("SEC002", "py"), ("SEC002", "rb"),
@@ -750,6 +750,51 @@ class TestFixtures(unittest.TestCase):
                           if f["rule_id"] == "PATH001"}, {"high"})
         self.assertEqual({f["line"] for f in findings}, path_lines,
                          "the snippet must produce no other findings")
+
+    def test_ruby_redos002_each_vulnerable_call(self):
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        redos_lines = {f["line"] for f in findings
+                       if f["rule_id"] == "REDOS002"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# REDOS002" in line
+        }
+        self.assertTrue(expected_lines.issubset(redos_lines),
+                        f"REDOS002 missing from fixture lines {sorted(expected_lines - redos_lines)}")
+        self.assertGreaterEqual(len(redos_lines), 5,
+                                "Ruby REDOS002 checks should catch each risky form")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "REDOS002"}, {"high"})
+
+    def test_ruby_redos002(self):
+        """REDOS002 (issue #294): Regexp.new / Regexp.compile built
+        from user input fires (direct source, tainted variable,
+        concatenation, #{...} interpolation) and stays silent on a
+        fixed literal pattern, a Regexp.escape()-wrapped value,
+        single-quoted '#{...}' (no interpolation), a comment, and a
+        sink named inside a string."""
+        code = (
+            "pat = params[:q]\n"                                  # 1
+            "Regexp.new(params[:q])\n"                            # 2 REDOS002 high
+            "Regexp.new(pat)\n"                                   # 3 REDOS002 high
+            "Regexp.compile(params[:q])\n"                        # 4 REDOS002 high
+            "Regexp.new(\"prefix\" + params[:q])\n"                # 5 REDOS002 high
+            "Regexp.new(\"prefix#{params[:q]}\")\n"                # 6 REDOS002 high
+            "Regexp.new(\"^abc$\")\n"                             # 7 silent (literal)
+            "Regexp.new(Regexp.escape(params[:q]))\n"             # 8 silent (escaped)
+            "Regexp.new('prefix#{params[:q]}')\n"                 # 9 silent (single quotes)
+            "# Regexp.new(params[:q])\n"                          # 10 silent (comment)
+            "example = \"Regexp.new(params[:q])\"\n"              # 11 silent (in string)
+        )
+        findings = self._scan_source(code, ".rb")
+        redos_lines = {f["line"] for f in findings
+                       if f["rule_id"] == "REDOS002"}
+        self.assertEqual(redos_lines, {2, 3, 4, 5, 6},
+                         "only user-built Regexp.new/compile calls fire")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "REDOS002"}, {"high"})
 
     def test_ruby_jwt002_interpolation_and_command_calls(self):
         code = (
@@ -7929,12 +7974,13 @@ class TestCache(unittest.TestCase):
         (issue #482), and to 20 when XSS007 stopped firing on static
         literals and escape()-wrapped values and gained fixture
         coverage (issue #216), and to 21 for comma-separated Python
-        imports in PATH003/SQLI002 (issue #524); the version-3
+        imports in PATH003/SQLI002 (issue #524), and to 22 when
+        REDOS002 was ported to Ruby (issue #294); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 21,
-                         "CACHE_VERSION must be 21 after the import-list gates change (issue #524)")
+        self.assertEqual(loophalt.CACHE_VERSION, 22,
+                         "CACHE_VERSION must be 22 after the REDOS002 Ruby port (issue #294)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

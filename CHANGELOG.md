@@ -6,6 +6,15 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **REDOS002 ported to Ruby (fixes #294)** — `Regexp.new` /
+  `Regexp.compile` now fire REDOS002 (high) when the pattern is
+  built from user input — a tainted variable, a request parameter
+  used directly, concatenation, or `#{...}` interpolation. A fixed
+  literal pattern stays clean, as does input wrapped in
+  `Regexp.escape()` (the Ruby analogue of `re.escape()`). Ruby
+  fixtures extended and covered by selftest; `scan --rules` lists
+  REDOS002 with `rb`; `CACHE_VERSION` 22.
+
 - **XPATH001 ported to Ruby (fixes #357)** — Nokogiri
   `.xpath()` / `.search()` / `.at_xpath()` / `.at()` with a user-controlled
   expression (tainted variable, direct source, `#{...}` interpolation, or

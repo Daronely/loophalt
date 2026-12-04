@@ -166,6 +166,12 @@ PHONE_RE = /\A\d{3}-\d{4}\z/
 WORD_RE = %r{\A\w+\z}
 input.match?(/\A[a-z]+\z/) # safe: no repeated group at all
 
+# Regexes built from fixed patterns stay clean (REDOS002).
+Regexp.new("^abc$") # safe: literal pattern
+Regexp.compile("^\\d+$") # safe: literal pattern
+Regexp.new(Regexp.escape(params[:q])) # safe: escaped input
+# Regexp.new(params[:q]) in a comment must stay silent
+
 # Logging ordinary values stays clean (LOG001).
 Rails.logger.info("user #{user.id} signed in") # safe: user id only
 masked = "****" + token[-4..]
