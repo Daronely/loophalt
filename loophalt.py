@@ -14472,7 +14472,8 @@ def build_parser():
     s.add_argument("--history", action="store_true",
                    help="scan the git HISTORY (all refs) of the target "
                         "repo instead of its working tree — catches "
-                        "secrets that were committed and later removed")
+                        "secrets that were committed and later removed; "
+                        "cannot be combined with --diff (issue #493)")
     s.add_argument("--stdin-lang", default=None, metavar="LANG",
                    choices=["cs", "docker", "go", "js", "php", "py", "rb",
                             "tf", "yaml"],
@@ -14703,6 +14704,18 @@ def main(argv=None):
         # A diff-filtered baseline looks complete but leaves every
         # pre-existing finding unsuppressed (issue #496).
         print("loophalt: --write-baseline cannot be combined with --diff",
+              file=sys.stderr)
+        return 2
+
+    if getattr(args, "history", False) and getattr(args, "diff", None):
+        # --history findings live under a temp tree, so the --diff
+        # changed-line filter can never match them (issue #493): the
+        # combined run reported "No loophalts found" (exit 0) even
+        # when the history held findings. The two flags also compare
+        # different line-number spaces — blob versions vs the ref's
+        # version — so there is no correct combined semantics to
+        # implement yet; reject loudly instead of reporting clean.
+        print("loophalt: --history cannot be combined with --diff",
               file=sys.stderr)
         return 2
 
