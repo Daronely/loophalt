@@ -3572,7 +3572,17 @@ def _sqli_py(ctx):
             # when the receiver looks like a Django manager/queryset (a
             # .objects. chain or a model class); .extra() is
             # Django-specific on its own.
-            m = re.search(r"([\w.]+)\.(raw|extra)\s*\(", line)
+            # Gate the unbounded receiver match on a cheap literal-anchored
+            # search, and bound the receiver itself: the unanchored
+            # ([\w.]+) pattern is quadratic on long lines (a 50 KB line
+            # took ~8 s) because the engine retries at every position.
+            # The gate fails in ~0.1 ms when .raw/.extra is absent; the
+            # {1,200} bound caps the cost when one is present (a real
+            # Django manager/queryset chain is far shorter) and the
+            # engine can still start the match later in the line, so
+            # captures are preserved (#522).
+            m = (re.search(r"([\w.]{1,200})\.(raw|extra)\s*\(", line)
+                 if re.search(r"\.(?:raw|extra)\s*\(", line) else None)
             if m:
                 receiver, method = m.group(1), m.group(2)
                 if (method == "extra" or ".objects" in receiver
