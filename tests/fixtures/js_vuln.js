@@ -251,3 +251,8 @@ app.listen(3000);
 const rows = await db.query(
   "SELECT * FROM users WHERE id = " + req.params.id
 ); // SQLI001 (wrapped call)
+
+// --- Issue #500: the EXTRACT001 JS branch ---
+const unzipper = require('unzipper');
+await unzipper.Extract({ path: '/tmp/out' }); // EXTRACT001 (no member-path check)
+archive.extractall('/tmp/out'); // EXTRACT001
