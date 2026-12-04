@@ -8888,6 +8888,35 @@ class TestStdinScan(unittest.TestCase):
         self.assertIn("cannot be combined", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
 
+    def test_write_baseline_rejects_stdin(self):
+        """Issue #495: stdin --write-baseline must not write a baseline
+        no later file scan can match."""
+        sample = "import os, sys\nos.system(sys.argv[1])\n"
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "stdin_base.json")
+            src = os.path.join(d, "stdin_real.py")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "-",
+                 "--stdin-filename", src,
+                 "--write-baseline", base, "--no-color"],
+                input=sample, capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("--write-baseline cannot be used with stdin",
+                          proc.stderr)
+            self.assertNotIn("Baseline written", proc.stdout)
+            self.assertNotIn("Traceback", proc.stderr)
+            self.assertFalse(os.path.exists(base))
+
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write(sample)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", src,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("Baseline written", proc.stdout)
+            self.assertTrue(os.path.isfile(base))
+
     def test_stdin_inline_suppression_is_honoured(self):
         code, findings = scan_stdin(
             "eval(x)  # loophalt:ignore EVAL001\n", "--stdin-lang", "py")

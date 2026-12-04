@@ -14646,6 +14646,12 @@ def main(argv=None):
             print("loophalt: --history cannot scan stdin",
                   file=sys.stderr)
             return 2
+        if args.write_baseline:
+            # The baseline root would be the literal path "-", so the
+            # stored keys can never match a later file scan (issue #495).
+            print("loophalt: --write-baseline cannot be used with stdin",
+                  file=sys.stderr)
+            return 2
 
     use_color = not args.no_color and sys.stdout.isatty()
     color = Color(use_color)

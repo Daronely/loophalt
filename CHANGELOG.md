@@ -329,6 +329,8 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Bug fixes
 
+- **`--write-baseline` is rejected on stdin (fixes #495)** — `scan - --write-baseline` stored paths relative to a directory named `-`, so a later scan of the real file still reported every finding and the command had printed "Baseline written". The combination now exits 2 with a clear message and writes nothing. File and directory scans are unchanged.
+
 - **`--diff` now sees untracked files** (fixes #490): `--diff REF`
   took its changed lines from `git diff REF`, which lists tracked files
   only, so a new file that was not `git add`ed yet was never scanned.
