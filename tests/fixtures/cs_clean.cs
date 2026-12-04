@@ -34,6 +34,7 @@ public class Clean
         handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, errors) => errors == SslPolicyErrors.None;
 
         var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper"));
+        var strongHash = BCrypt.Net.BCrypt.HashPassword(password, 12); // CRY007-safe: recommended cost
         var checksum = MD5.Create().ComputeHash(File.ReadAllBytes("logo.png"));
 
         var stream = Request.Body;
