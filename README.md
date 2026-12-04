@@ -764,6 +764,8 @@ the filename's directory (or the working directory), `--severity`,
 writers all behave exactly as for a file scan, and the exit-code
 contract is the same. `-` cannot be combined with file paths, and the
 `--max-size` cap applies to the piped bytes as it does to a file.
+`--write-baseline` is rejected: a baseline written from stdin is keyed
+against a path that no later file scan can match.
 
 ## Baseline
 
