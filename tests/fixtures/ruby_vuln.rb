@@ -260,3 +260,17 @@ Zip::File.open('uploads/archive.zip') do |zip|
       File.join('/tmp/out', entry.name))
   end
 end
+
+require 'nokogiri'
+
+doc = Nokogiri::XML(File.read('users.xml'))
+q = params[:q] # tainted
+results = doc.xpath("//user[name='#{q}']") # XPATH001 (interpolated tainted var)
+results = doc.xpath("//user[name='#{params[:q]}']") # XPATH001 (direct source interpolation)
+results = doc.xpath(q) # XPATH001 (tainted var)
+results = doc.xpath("//user[name='" + q + "']") # XPATH001 (concatenated)
+results = doc.search("//user[name='#{q}']") # XPATH001 (search)
+results = doc.at_xpath("//user[name='#{q}']") # XPATH001 (at_xpath)
+results = doc.at("//user[name='#{q}']") # XPATH001 (at)
+results = doc.xpath( # XPATH001 (multi-line call)
+  "//user[name='#{q}']")
