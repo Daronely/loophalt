@@ -25,6 +25,19 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   "fixing" an MD5/SHA-1 finding. SHA-256 on non-password data (file
   checksums, HMAC, cache keys) stays silent, as does `hash_hmac`.
 
+- **XSS007 rewritten taint-aware (fixes #216)** — the Rails
+  `raw()` / `html_safe` escaping-bypass rule was a bare regex that
+  fired on any `.html_safe`, including a static literal
+  (`"<b>hi</b>".html_safe`) and an `escape()`-wrapped value, and it
+  never fired on any fixture. It now mirrors `rule_XSS006`
+  (`mark_safe`): `raw(<expr>)` / `<expr>.html_safe` in `.rb` and
+  `.erb` fire when `<expr>` is tainted or non-literal (direct source,
+  tainted variable, concatenation, `#{...}` interpolation), while a
+  literal string, a literal concatenation, an `escape()`-wrapped
+  value, and plain `<%= params[:name] %>` (default-escaped output)
+  stay silent, as does sink-shaped text in a comment or a string.
+  Ruby/ERB fixtures extended and covered by selftest; `scan --rules`
+  lists XSS007 with `rb`; `CACHE_VERSION` 20.
 - **CMD004 extended to PHP backticks (fixes #482)** — the backtick
   operator (`` `ls $dir` ``, exactly equivalent to `shell_exec()`) now
   fires CMD004 (critical, CWE-78) when the span is built from user

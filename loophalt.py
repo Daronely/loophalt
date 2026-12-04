@@ -91,7 +91,7 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 19
+CACHE_VERSION = 20
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -11320,22 +11320,131 @@ def rule_KUB004(ctx):
 # exposure, and archive extraction without a path filter.
 # ---------------------------------------------------------------------------
 
+_XSS007_WHY = ("html_safe and raw() mark a string as trusted HTML, "
+               "disabling Rails' automatic escaping — if any user input "
+               "reaches the string, it renders as live markup "
+               "(stored/reflected XSS). This is Brakeman's signature "
+               "Rails check.")
+_XSS007_FIX = ("Let Rails escape output by default; sanitize rich text "
+               "with sanitize() and an allowlist instead of marking it "
+               "safe.")
+
+
+def _xss007_static(expr):
+    """True if a raw() / html_safe value is a static string: one
+    literal, or a concatenation of literals, with no live
+    interpolation. Mirrors how XSS006 treats mark_safe() — the
+    bypass itself is the hole, so anything else (a variable, a call,
+    a concatenation with user input) is flagged."""
+    e = expr.strip()
+    if not e:
+        return True
+    if is_single_string_literal(e):
+        return not _rb_interp_present(e)
+    # Concatenation of literals ("<b>" + "</b>") is still static:
+    # blank the literals and require that nothing but operators,
+    # whitespace, parens or digits remain. An interpolated literal
+    # survives _rb_strip_literals, so its #{...} still counts.
+    stripped = _rb_strip_literals(e)
+    stripped = stripped.replace('""', "").replace("''", "").replace(
+        "``", "")
+    return re.search(r"[A-Za-z_$@]", stripped) is None
+
+
+def _xss007_safe(expr):
+    """True if a raw() / html_safe value is provably harmless: a
+    static string, or wrapped in escape() — the safe idiom (XSS006).
+    A raw() call around a static string is static too."""
+    e = expr.strip()
+    if not e:
+        return True
+    if re.search(r"\bescape\s*\(", e):
+        return True  # escape()-wrapped: the safe idiom
+    inner = call_args(e, r"\braw")
+    if inner is not None and _xss007_static(_first_arg(inner).strip()):
+        return True  # raw("<b>hi</b>") is a static literal
+    return _xss007_static(e)
+
+
+def _xss007_receiver(before):
+    """The expression immediately before a .html_safe call on a code
+    line. Walk back from the call site tracking bracket depth and
+    string spans, and stop at the first top-level statement boundary
+    (assignment, semicolon, comma, opening bracket, ERB tag opener,
+    or a binary operator) — so `a + name.html_safe` yields `name`
+    while `escape(params[:name]).html_safe` yields the whole call.
+    The ERB output tag is stripped first: _rb_string_spans reads
+    `<%=` as a %-literal, which would swallow the receiver."""
+    before = re.sub(r"^\s*<%[-=]*\s*", "", before)
+    spans = {}
+    for s, e, _interp in _rb_string_spans(before):
+        spans[e - 1] = s
+    depth = 0
+    i = len(before) - 1
+    while i >= 0:
+        if i in spans:
+            i = spans[i] - 1
+            continue
+        ch = before[i]
+        if ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            if depth:
+                depth -= 1
+            else:
+                break
+        elif depth == 0 and ch in ";=,":
+            break
+        elif depth == 0 and ch in "+-*/%<>!&|?:~^":
+            break
+        i -= 1
+    recv = before[i + 1:].strip()
+    recv = re.sub(r"^<%==?\s*", "", recv)
+    return recv
+
+
 def rule_XSS007(ctx):
-    """Rails html_safe / raw() on dynamic content (Brakeman's check)."""
-    pats = {"rb": [
-        r"\.html_safe\b",
-        r"\braw\s*\(\s*(?!['\":%])",
-        r"<%==?\s*[^%]*\.html_safe",
-    ]}
-    return regex_rule(
-        ctx, "XSS007", "high",
-        "Rails html_safe / raw() bypasses output escaping", pats,
-        "html_safe and raw() mark a string as trusted HTML, disabling "
-        "Rails' automatic escaping — if any user input reaches the "
-        "string, it renders as live markup (stored/reflected XSS). "
-        "This is Brakeman's signature Rails check.",
-        "Let Rails escape output by default; sanitize rich text with "
-        "sanitize() and an allowlist instead of marking it safe.")
+    """Rails html_safe / raw() on dynamic content (Brakeman's check).
+
+    Issue #216: the old regex fired on any .html_safe, including a
+    static literal ("<b>hi</b>".html_safe) and an escape()-wrapped
+    value, and the rule never fired on any fixture (issue #372).
+    Now it mirrors rule_XSS006: raw(<expr>) / <expr>.html_safe in
+    .rb and .erb fire when <expr> is tainted or non-literal, while a
+    literal string, an escape()-wrapped value, and plain
+    <%= params[:name] %> (default-escaped output) stay silent."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "rb")
+        # raw(...): flag when the first argument is not a static
+        # literal and not escape()-wrapped.
+        for args in call_args_all(code, r"\braw"):
+            first = _first_arg(args).strip()
+            if not first or _xss007_safe(first):
+                continue
+            taint_var, taint_src = ctx.flow(first, i)
+            out.append(ctx.hit(
+                "XSS007", "high",
+                "Template escaping bypass via raw()", i,
+                _XSS007_WHY, _XSS007_FIX,
+                taint=_taint_note(taint_var, taint_src, "raw")))
+            break
+        else:
+            # .html_safe: flag when the receiver is not a static
+            # literal and not escape()-wrapped.
+            for m in re.finditer(r"\.html_safe\b", code):
+                recv = _xss007_receiver(code[:m.start()])
+                if not recv or _xss007_safe(recv):
+                    continue
+                taint_var, taint_src = ctx.flow(recv, i)
+                out.append(ctx.hit(
+                    "XSS007", "high",
+                    "Template escaping bypass via html_safe", i,
+                    _XSS007_WHY, _XSS007_FIX,
+                    taint=_taint_note(taint_var, taint_src,
+                                      "html_safe")))
+                break
+    return out
 
 
 def rule_XSS008(ctx):

@@ -327,8 +327,8 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001"},
-    "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007"},
+    "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
@@ -351,8 +351,8 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-03 against current main (262 of 301 supported pairs).
-# EXEMPT_MATRIX lists the 39 supported pairs that never fire on any
+# 2026-12-03 against current main (263 of 301 supported pairs).
+# EXEMPT_MATRIX lists the 38 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
@@ -421,7 +421,7 @@ PINNED_MATRIX = {
     ("UPL001", "php"), ("UPL001", "py"), ("XPATH001", "js"), ("XPATH001", "php"),
     ("XPATH001", "py"), ("XPATH001", "rb"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
     ("XSS004", "php"), ("XSS005", "go"), ("XSS005", "js"), ("XSS006", "py"),
-    ("XSS008", "cs"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
+    ("XSS007", "rb"), ("XSS008", "cs"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
     ("ZIP001", "go"), ("ZIP001", "js"), ("ZIP001", "php"), ("ZIP001", "py"),
     ("ZIP001", "rb"),
 }
@@ -436,7 +436,7 @@ EXEMPT_MATRIX = {
     ("SEC003", "cs"), ("SEC004", "cs"), ("SEC005", "cs"), ("SEC006", "cs"),
     ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"), ("SEC006", "py"),
     ("SEC006", "rb"), ("SSH001", "go"), ("SSH001", "js"), ("SSH001", "php"),
-    ("SSH001", "py"), ("SSH001", "rb"), ("XSS007", "rb"),
+    ("SSH001", "py"), ("SSH001", "rb"),
 }
 
 
@@ -2253,6 +2253,55 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(
             {f["severity"] for f in findings
              if f["rule_id"] == "ZIP001"}, {"high"})
+
+    def test_ruby_xss007_fixture_lines(self):
+        """Issue #216: every XSS007-marked line in ruby_vuln.rb and
+        ruby_vuln.erb fires XSS007, and no other line in either
+        fixture does."""
+        for name in ("ruby_vuln.rb", "ruby_vuln.erb"):
+            with self.subTest(fixture=name):
+                _code, findings = scan(os.path.join(FIX, name))
+                hit_lines = {f["line"] for f in findings
+                             if f["rule_id"] == "XSS007"}
+                with open(os.path.join(FIX, name),
+                          encoding="utf-8") as fh:
+                    lines = fh.readlines()
+                expected_lines = {
+                    i for i, line in enumerate(lines, 1)
+                    if "# XSS007" in line
+                }
+                self.assertEqual(
+                    hit_lines, expected_lines,
+                    f"{name}: XSS007 fixture lines mismatch: "
+                    f"missing {sorted(expected_lines - hit_lines)}, "
+                    f"extra {sorted(hit_lines - expected_lines)}")
+                self.assertEqual(
+                    {f["severity"] for f in findings
+                     if f["rule_id"] == "XSS007"}, {"high"})
+
+    def test_ruby_xss007_silent_idioms(self):
+        """Issue #216: a literal string, an escape()-wrapped value,
+        and plain <%= ... %> output (default-escaped) stay silent, as
+        does sink-shaped text in a comment or a string."""
+        rb = (
+            'raw("<b>hi</b>")\n'
+            '"<b>hi</b>".html_safe\n'
+            'raw("a" + "b")\n'
+            'raw(escape(params[:name]))\n'
+            'escape(params[:name]).html_safe\n'
+            '# raw(params[:x])\n'
+            'example = "raw(params[:x])"\n'
+        )
+        self.assertEqual(self._scan_source(rb, ".rb"), [],
+                         "XSS007 silent idioms must not fire in .rb")
+        erb = (
+            '<%= raw("<b>hi</b>") %>\n'
+            '<%= "<b>hi</b>".html_safe %>\n'
+            '<%= raw(escape(params[:name])) %>\n'
+            '<%= params[:name] %>\n'
+        )
+        self.assertEqual(self._scan_source(erb, ".erb"), [],
+                         "XSS007 silent idioms must not fire in .erb")
 
     def test_dedupe_identical_findings(self):
         """Issue #55: a rule double-emitting the same finding on one
@@ -7795,12 +7844,14 @@ class TestCache(unittest.TestCase):
         and to 17 when DISP001 was ported to PHP (issue #360),
         and to 18 when ASSERT001 was ported to PHP (issue #363),
         and to 19 when CMD004 was extended to PHP backticks
-        (issue #482); the version-3
+        (issue #482), and to 20 when XSS007 stopped firing on static
+        literals and escape()-wrapped values and gained fixture
+        coverage (issue #216); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 19,
-                         "CACHE_VERSION must be 19 after the CMD004 PHP backtick extension")
+        self.assertEqual(loophalt.CACHE_VERSION, 20,
+                         "CACHE_VERSION must be 20 after the XSS007 rewrite (issue #216)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

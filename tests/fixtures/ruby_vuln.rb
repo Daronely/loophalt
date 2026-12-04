@@ -274,3 +274,13 @@ results = doc.at_xpath("//user[name='#{q}']") # XPATH001 (at_xpath)
 results = doc.at("//user[name='#{q}']") # XPATH001 (at)
 results = doc.xpath( # XPATH001 (multi-line call)
   "//user[name='#{q}']")
+
+# Rails output escaping bypassed with raw() / html_safe (XSS007).
+bio = params[:bio] # tainted
+raw(params[:name]) # XSS007 (direct source)
+raw(bio) # XSS007 (tainted var)
+raw("Hello " + params[:name]) # XSS007 (concatenation)
+raw("Hello #{params[:name]}") # XSS007 (interpolation)
+params[:name].html_safe # XSS007 (direct source)
+bio.html_safe # XSS007 (tainted var)
+"Hello #{params[:name]}".html_safe # XSS007 (interpolation)

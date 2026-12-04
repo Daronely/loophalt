@@ -2,3 +2,7 @@
 <% name = params[:name] || 'guest' %>
 <%= User.where("name = ?", name) %>
 <%= YAML.safe_load(params[:yaml]) %>
+<%= raw("<b>hi</b>") %>
+<%= "<b>hi</b>".html_safe %>
+<%= raw(escape(params[:name])) %>
+<%= params[:name] %>
