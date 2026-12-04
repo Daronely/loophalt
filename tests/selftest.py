@@ -6329,6 +6329,19 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(base)
 
+    def test_write_baseline_rejects_diff(self):
+        """Issue #496: a diff-scoped baseline must not be written."""
+        with tempfile.TemporaryDirectory() as d:
+            base = os.path.join(d, "base.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan",
+                 os.path.join(FIX, "py_vuln.py"), "--diff", "HEAD",
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn("cannot be combined with --diff", proc.stderr)
+            self.assertFalse(os.path.exists(base))
+
     def test_baseline_path_spellings(self):
         """Issue #69: equivalent root spellings suppress known findings,
         while a finding added after baseline creation remains visible."""

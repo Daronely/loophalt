@@ -14627,6 +14627,13 @@ def main(argv=None):
         print("loophalt: --jobs must be >= 0", file=sys.stderr)
         return 2
 
+    if getattr(args, "diff", None) and args.write_baseline:
+        # A diff-filtered baseline looks complete but leaves every
+        # pre-existing finding unsuppressed (issue #496).
+        print("loophalt: --write-baseline cannot be combined with --diff",
+              file=sys.stderr)
+        return 2
+
     # stdin scan (issue #143): `-` is the only path, and --history
     # needs a repo on disk, so the two never mix.
     stdin_mode = "-" in args.paths
