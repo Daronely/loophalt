@@ -5478,6 +5478,118 @@ def rule_CRY006(ctx):
     return findings
 
 
+def rule_CRY007(ctx):
+    """Weak bcrypt/argon2 cost factor (fixes #484)."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "py":
+            m = re.search(
+                r"\bbcrypt\.gensalt\s*\(\s*(?:rounds\s*=\s*)?(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial cost factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the cost: bcrypt.gensalt(rounds=12) or "
+                            "higher (OWASP recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low cost factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the cost: bcrypt.gensalt(rounds=12) or "
+                            "higher (OWASP recommends at least 10)."))
+                continue
+            if re.search(r"\bargon2\.PasswordHasher\s*\(", line):
+                tm = re.search(r"time_cost\s*=\s*(\d+)", line)
+                mm = re.search(r"memory_cost\s*=\s*(\d+)", line)
+                if tm and int(tm.group(1)) < 2:
+                    out.append(ctx.hit(
+                        "CRY007", "medium",
+                        f"argon2 time cost {tm.group(1)} (below the "
+                        f"recommended minimum of 2)", i,
+                        "An Argon2 hasher with time_cost below 2 does too "
+                        "little work — password hashes fall to brute force.",
+                        "Raise argon2 to at least time_cost=2 and "
+                        "memory_cost=19456 (OWASP minimums)."))
+                elif mm and int(mm.group(1)) < 19456:
+                    out.append(ctx.hit(
+                        "CRY007", "medium",
+                        f"argon2 memory cost {mm.group(1)} KiB (below the "
+                        f"recommended minimum of 19456 KiB)", i,
+                        "An Argon2 hasher with memory_cost below 19456 KiB "
+                        "does too little work — password hashes fall to "
+                        "brute force.",
+                        "Raise argon2 to at least time_cost=2 and "
+                        "memory_cost=19456 (OWASP minimums)."))
+        elif ctx.lang == "js":
+            m = re.search(
+                r"\bbcrypt(?:js)?\.(?:hash|genSalt)(?:Sync)?\s*\(\s*"
+                r"[^,]+,\s*(\d+)", line)
+            if not m:
+                m = re.search(
+                    r"\bbcrypt(?:js)?\.genSalt(?:Sync)?\s*\(\s*(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial cost factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the cost: bcrypt.hash(pw, 12) or higher "
+                            "(OWASP recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low cost factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the cost: bcrypt.hash(pw, 12) or higher "
+                            "(OWASP recommends at least 10)."))
+        elif ctx.lang == "cs":
+            m = re.search(
+                r"\bBCrypt\.HashPassword\s*\(\s*[^,]+,\s*"
+                r"(?:workFactor\s*[:=]\s*)?(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt work factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial work factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the work factor: "
+                            "BCrypt.HashPassword(pw, 12) or higher (OWASP "
+                            "recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt work factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low work factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the work factor: "
+                            "BCrypt.HashPassword(pw, 12) or higher (OWASP "
+                            "recommends at least 10)."))
+    return out
+
+
 def rule_CRY003(ctx):
     """DES / 3DES / RC4 / deprecated ciphers."""
     pats = {
@@ -12156,7 +12268,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 113 rules
+# Rule registry — 114 rules
 
 # ---------------------------------------------------------------------------
 
@@ -12194,6 +12306,7 @@ RULES = [
     ("CRY001", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY001),
     ("CRY002", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY002),
     ("CRY006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY006),
+    ("CRY007", ("js", "py", "cs"), rule_CRY007),
     ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
@@ -12342,7 +12455,7 @@ RULE_CWE = {
     "RAND004": "CWE-338", "RAND005": "CWE-338",
     # Weak / broken crypto (CWE-327); hardcoded IV (CWE-329);
     # password hashing (CWE-916).
-    "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY006": "CWE-916", "CRY003": "CWE-327",
+    "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY006": "CWE-916", "CRY007": "CWE-916", "CRY003": "CWE-327",
     "CRY004": "CWE-329", "CRY005": "CWE-327",
     # Code / eval injection (CWE-95); PHP external variable
     # modification (CWE-473); template injection (CWE-1336).
@@ -12726,7 +12839,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 113 rules, fired or not) stays fast. Returns {} when the file
+    all 114 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
