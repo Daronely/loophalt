@@ -7692,6 +7692,119 @@ class TestCookieSecureExplicitOff(unittest.TestCase):
                          [("Cookie HttpOnly explicitly off", 6)])
 
 
+class TestCookieSameSite(unittest.TestCase):
+    """COOKIE001 (issue #477): a cookie set with HttpOnly and Secure
+    but no SameSite must fire, while an explicit SameSite stays
+    silent; SameSite=None without Secure fires, with Secure it stays
+    silent."""
+
+    def _cookie_findings(self, source, suffix):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app" + suffix)
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return [f for f in findings if f["rule_id"] == "COOKIE001"]
+
+    def test_missing_samesite_py(self):
+        got = self._cookie_findings(
+            "from flask import Flask, make_response\n"
+            "app = Flask(__name__)\n"
+            "@app.route('/c')\n"
+            "def cookies():\n"
+            "    resp = make_response('ok')\n"
+            "    resp.set_cookie('session', token, "
+            "httponly=True, secure=True)\n"
+            "    return resp\n", ".py")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie set without SameSite flag", 6)])
+
+    def test_missing_samesite_js(self):
+        got = self._cookie_findings(
+            "const express = require('express');\n"
+            "const app = express();\n"
+            "app.get('/c', (req, res) => {\n"
+            "  res.cookie('session', 'abc123', "
+            "{ httpOnly: true, secure: true });\n"
+            "});\n", ".js")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie set without SameSite flag", 4)])
+
+    def test_missing_samesite_php(self):
+        got = self._cookie_findings(
+            "<?php\n"
+            "setcookie('session', $sid, "
+            "['httponly' => true, 'secure' => true]);\n", ".php")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie set without SameSite flag", 2)])
+
+    def test_samesite_none_without_secure_py(self):
+        got = self._cookie_findings(
+            "from flask import Flask, make_response\n"
+            "app = Flask(__name__)\n"
+            "@app.route('/c')\n"
+            "def cookies():\n"
+            "    resp = make_response('ok')\n"
+            "    resp.set_cookie('session', token, "
+            "httponly=True, samesite='None')\n"
+            "    return resp\n", ".py")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie set with SameSite=None without "
+                           "Secure flag", 6)])
+
+    def test_samesite_none_without_secure_php(self):
+        got = self._cookie_findings(
+            "<?php\n"
+            "setcookie('session', $sid, "
+            "['httponly' => true, 'samesite' => 'None']);\n", ".php")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie set with SameSite=None without "
+                           "Secure flag", 2)])
+
+    def test_samesite_none_without_secure_js(self):
+        got = self._cookie_findings(
+            "const express = require('express');\n"
+            "const app = express();\n"
+            "app.get('/c', (req, res) => {\n"
+            "  res.cookie('session', 'abc123', "
+            "{ httpOnly: true, sameSite: 'none' });\n"
+            "});\n", ".js")
+        self.assertEqual([(f["title"], f["line"]) for f in got],
+                         [("Cookie set with SameSite=None without "
+                           "Secure flag", 4)])
+
+    def test_samesite_present_stays_silent(self):
+        for source, suffix in (
+                ("from flask import Flask, make_response\n"
+                 "app = Flask(__name__)\n"
+                 "@app.route('/c')\n"
+                 "def cookies():\n"
+                 "    resp = make_response('ok')\n"
+                 "    resp.set_cookie('session', token, "
+                 "httponly=True, secure=True, samesite='Lax')\n"
+                 "    return resp\n", ".py"),
+                ("from flask import Flask, make_response\n"
+                 "app = Flask(__name__)\n"
+                 "@app.route('/c')\n"
+                 "def cookies():\n"
+                 "    resp = make_response('ok')\n"
+                 "    resp.set_cookie('session', token, "
+                 "httponly=True, secure=True, samesite='None')\n"
+                 "    return resp\n", ".py"),
+                ("const express = require('express');\n"
+                 "const app = express();\n"
+                 "app.get('/c', (req, res) => {\n"
+                 "  res.cookie('session', 'abc123', "
+                 "{ httpOnly: true, secure: true, sameSite: 'none' });\n"
+                 "});\n", ".js"),
+                ("<?php\n"
+                 "setcookie('session', $sid, "
+                 "['httponly' => true, 'secure' => true, "
+                 "'samesite' => 'None']);\n", ".php")):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(self._cookie_findings(source, suffix), [])
+
+
 class TestPrecommit(unittest.TestCase):
     """pre-commit hook (issue #53): the hooks file parses, the hook
     entry is executable, and the entry fails on vulnerable fixtures
@@ -9698,7 +9811,8 @@ class TestCWE(unittest.TestCase):
 
     def test_cookie001_per_finding_cwe(self):
         """Bot review on PR #112: COOKIE001 must report CWE-614 for
-        a disabled Secure flag and CWE-1004 for HttpOnly findings."""
+        a disabled Secure flag and CWE-1004 for HttpOnly findings;
+        a missing SameSite flag is CWE-352 (issue #477)."""
         code = (
             "SESSION_COOKIE_SECURE = False\n"
             "SESSION_COOKIE_HTTPONLY = False\n"
@@ -9706,15 +9820,18 @@ class TestCWE(unittest.TestCase):
         )
         findings = self._scan_source(code, ".py")
         cookies = [f for f in findings if f["rule_id"] == "COOKIE001"]
-        self.assertEqual(len(cookies), 3,
-                         f"expected 3 COOKIE001 findings, got {cookies}")
-        by_line = {f["line"]: f["cwe"] for f in cookies}
-        self.assertEqual(by_line[1], "CWE-614",
+        self.assertEqual(len(cookies), 4,
+                         f"expected 4 COOKIE001 findings, got {cookies}")
+        by_line = {}
+        for f in cookies:
+            by_line.setdefault(f["line"], []).append(f["cwe"])
+        self.assertEqual(by_line[1], ["CWE-614"],
                          "Secure=False must stay CWE-614")
-        self.assertEqual(by_line[2], "CWE-1004",
+        self.assertEqual(by_line[2], ["CWE-1004"],
                          "HttpOnly=False must be CWE-1004")
-        self.assertEqual(by_line[3], "CWE-1004",
-                         "set_cookie without HttpOnly must be CWE-1004")
+        self.assertEqual(by_line[3], ["CWE-1004", "CWE-352"],
+                         "set_cookie without HttpOnly/SameSite must be "
+                         "CWE-1004 + CWE-352")
 
     def test_cry004_gcm_nonce_cwe(self):
         """Bot review on PR #112: a hardcoded GCM nonce is CWE-323,
