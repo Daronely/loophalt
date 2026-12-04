@@ -154,3 +154,10 @@ call_user_func([$svc, $method], $x); // DISP001 (array callable, tainted method)
 assert($user->isAdmin()); // ASSERT001 (auth check stripped in production)
 assert($_GET['token'] === $expected); // ASSERT001 (token check, also CMP001)
 assert($_POST['password'] === $stored); // ASSERT001 (password check)
+
+// --- Issue #482: CMD004 backtick operator (shell_exec equivalent) ---
+$dir = $_GET['dir']; // tainted
+$out = `ls $dir`; // CMD004 (backtick, tainted var)
+$out2 = `ls $_GET['dir']`; // CMD004 (backtick, direct superglobal)
+$out3 = `ls ${dir}`; // CMD004 (backtick, braced interpolation)
+echo `ls $dir`; // CMD004 (backtick via echo)

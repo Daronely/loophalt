@@ -90,7 +90,7 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 18
+CACHE_VERSION = 19
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -4656,8 +4656,91 @@ def _php_var_shell_safe(ctx, var, upto):
     return cleaned == "" or cleaned.isdigit()
 
 
+def _php_backtick_spans(line):
+    """Backtick shell-exec spans on one PHP line, as (start, end, content).
+
+    A backtick outside a string literal or comment opens a shell-exec
+    span (PHP's backtick operator, equivalent to shell_exec()); the
+    span closes at the next unescaped backtick. Backticks inside '...'
+    / "..." strings or //, # and /* */ comments are literal text, not
+    execution (issue #482). A span left open at end of line is read to
+    end of line: like the named-function branch of rule_CMD004,
+    detection is per line, and the opening line is the right one to
+    report.
+    """
+    spans = []
+    i, n = 0, len(line)
+    in_str = None
+    in_block = False
+    while i < n:
+        ch = line[i]
+        if in_block:
+            if line.startswith("*/", i):
+                in_block = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if line.startswith("/*", i):
+            in_block = True
+            i += 2
+            continue
+        if line.startswith("//", i) or ch == "#":
+            break  # rest of the line is a comment
+        if ch in "\"'":
+            in_str = ch
+            i += 1
+            continue
+        if ch == "`":
+            j = i + 1
+            content = []
+            while j < n:
+                if line[j] == "\\" and j + 1 < n:
+                    content.append(line[j:j + 2])
+                    j += 2
+                    continue
+                if line[j] == "`":
+                    break
+                content.append(line[j])
+                j += 1
+            spans.append((i, j, "".join(content)))
+            i = j + 1
+            continue
+        i += 1
+    return spans
+
+
+def _php_backtick_judge(content):
+    """Backtick span content with escape sequences neutralised.
+
+    Inside a backtick span, ``\\$`` is a literal dollar (no
+    interpolation) while ``\\\\$`` is a literal backslash followed by
+    a live ``$`` — so blank each escape pair (keeping positions) and
+    let the callers judge the result: a ``$`` that survives is a real
+    interpolation, and taint flow sees only real variables.
+    """
+    out = []
+    i, n = 0, len(content)
+    while i < n:
+        if content[i] == "\\" and i + 1 < n:
+            out.append("  ")
+            i += 2
+            continue
+        out.append(content[i])
+        i += 1
+    return "".join(out)
+
+
 def rule_CMD004(ctx):
-    """PHP exec/system/shell_exec/passthru with dynamic command."""
+    """PHP exec/system/shell_exec/passthru/backtick with dynamic command."""
     pats = {"php": [r"(?i)\b(exec|system|shell_exec|passthru|popen|"
                     r"proc_open)\s*\("]}
     out = []
@@ -4685,6 +4768,38 @@ def rule_CMD004(ctx):
                 "functions entirely.",
                 taint=_taint_note(taint_var, taint_src,
                                      m.group(1) + "()")))
+    # PHP backtick operator: `cmd` is exactly shell_exec(cmd), so a
+    # span built from user input is command injection (issue #482).
+    # A span holding only a constant literal stays silent, matching
+    # the is_string_literal exemption above; a span whose value is
+    # built only from escapeshellarg() stays silent too (issue #263).
+    for i, line in enumerate(ctx.lines, 1):
+        for _start, _end, content in _php_backtick_spans(line):
+            if not content.strip():
+                continue
+            clean = _strip_php_shell_sanitizers(content)
+            judge = _php_backtick_judge(clean)
+            # Unlike a named call, a backtick span is a whole command:
+            # the variable is one argument among literal words, so the
+            # bare-variable exemption above does not apply. Instead the
+            # span stays silent when every $var it interpolates is
+            # shell-safe (built only from literals / escapeshellarg(),
+            # issue #263) — e.g. `ls $safe` with $safe escaped.
+            span_vars = re.findall(r"\$\{?([A-Za-z_]\w*)\}?", judge)
+            if span_vars and all(
+                    _php_var_shell_safe(ctx, "$" + v, i)
+                    for v in span_vars):
+                continue
+            taint_var, taint_src = ctx.flow(judge, i)
+            if "$" in judge or taint_var:
+                out.append(ctx.hit(
+                    "CMD004", "critical",
+                    "Command injection via backtick operator (PHP)", i,
+                    CMD_WHY,
+                    "Use escapeshellarg() on every argument, or avoid "
+                    "shell execution entirely.",
+                    taint=_taint_note(taint_var, taint_src,
+                                         "backtick operator")))
     return out
 
 

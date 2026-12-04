@@ -7276,13 +7276,14 @@ class TestCache(unittest.TestCase):
         sinks keep separate findings), and to 16 when %Q interpolated
         strings started counting as formatted strings (issue #202),
         and to 17 when DISP001 was ported to PHP (issue #360),
-        and to 18 when ASSERT001 was ported to PHP (issue #363);
-        the version-3
+        and to 18 when ASSERT001 was ported to PHP (issue #363),
+        and to 19 when CMD004 was extended to PHP backticks
+        (issue #482); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 18,
-                         "CACHE_VERSION must be 18 after the ASSERT001 PHP port")
+        self.assertEqual(loophalt.CACHE_VERSION, 19,
+                         "CACHE_VERSION must be 19 after the CMD004 PHP backtick extension")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
