@@ -328,7 +328,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
@@ -353,7 +353,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (277 of 302 supported pairs).
+# 2026-12-04 against current main (278 of 303 supported pairs).
 # EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -417,7 +417,7 @@ PINNED_MATRIX = {
     ("SSRF001", "go"), ("SSRF001", "js"), ("SSRF001", "php"), ("SSRF001", "py"),
     ("SSRF001", "rb"), ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"),
     ("SSTI001", "py"), ("TF001", "tf"), ("TF002", "tf"), ("TF003", "tf"), ("TF004", "tf"),
-    ("TIMEOUT001", "py"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
+    ("TIMEOUT001", "py"), ("TIMEOUT001", "rb"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
     ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "go"), ("TLS002", "js"),
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
     ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
@@ -706,6 +706,51 @@ class TestFixtures(unittest.TestCase):
                                 "Ruby PATH001 checks should catch each risky form")
         self.assertEqual({f["severity"] for f in findings
                           if f["rule_id"] == "PATH001"}, {"high"})
+
+    def test_timeout001_ruby_httpparty(self):
+        """TIMEOUT001 (issue #362): Ruby HTTParty calls without timeout
+        fire for every verb, a timeout: (or :timeout =>) option stays
+        silent, as do commented-out calls, calls named inside a string,
+        and Net::HTTP (which defaults to a 60s timeout)."""
+        code = (
+            "resp = HTTParty.get(params[:url])\n"                  # 1 TIMEOUT001
+            "resp = HTTParty.post(url, body: {a: 1})\n"            # 2 TIMEOUT001
+            "resp = HTTParty.put(url, body: data)\n"               # 3 TIMEOUT001
+            "resp = HTTParty.delete(url)\n"                        # 4 TIMEOUT001
+            "resp = HTTParty.head(url)\n"                          # 5 TIMEOUT001
+            "resp = HTTParty.get(url, timeout: 10)\n"              # 6 silent
+            "resp = HTTParty.get(url, verify: true, timeout: 5)\n" # 7 silent
+            "resp = HTTParty.get(url, :timeout => 10)\n"           # 8 silent (rocket form)
+            "# resp = HTTParty.get(url)\n"                         # 9 silent (comment)
+            "example = 'HTTParty.get(url)'\n"                      # 10 silent (string)
+            "resp = Net::HTTP.get(URI(url))\n"                     # 11 silent (Net::HTTP)
+            "resp = HTTParty.get(url,\n"                           # 12 TIMEOUT001 (multiline)
+            "  headers: { \"Accept\" => \"application/json\" })\n"   # 13
+            "resp = HTTParty.get(url,\n"                           # 14 silent (multiline w/ timeout)
+            "  timeout: 10)\n"                                     # 15
+        )
+        findings = self._scan_source(code, ".rb")
+        by_rule = {}
+        for f in findings:
+            by_rule.setdefault(f["rule_id"], []).append(f["line"])
+        self.assertEqual(sorted(by_rule.get("TIMEOUT001", [])),
+                         [1, 2, 3, 4, 5, 12])
+        flagged = {line for lines in by_rule.values() for line in lines}
+        self.assertFalse(flagged & {6, 7, 8, 9, 10, 11, 14},
+                         f"clean lines flagged: {by_rule}")
+        # Fixture lines marked TIMEOUT001 must fire on their own line.
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        hits = {f["line"] for f in findings if f["rule_id"] == "TIMEOUT001"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# TIMEOUT001" in line
+        }
+        self.assertTrue(expected_lines.issubset(hits),
+                        f"TIMEOUT001 missing from fixture lines {sorted(expected_lines - hits)}")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "TIMEOUT001"}, {"medium"})
 
     def test_ruby_path001(self):
         """PATH001 (issue #206): Ruby file sinks fire on a tainted path

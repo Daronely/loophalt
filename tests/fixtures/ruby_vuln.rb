@@ -144,6 +144,15 @@ resp = HTTParty.get(url, verify: false) # TLS003
 Faraday.get(url) { |req| req.options.ssl = { verify: false } } # TLS003
 Faraday.new(url: url, ssl: { verify_mode: OpenSSL::SSL::VERIFY_NONE }) # TLS003
 body = URI.open(url, ssl_verify_mode: OpenSSL::SSL::VERIFY_NONE).read # TLS003
+
+# HTTP client calls with no timeout hang forever on a stalled server (TIMEOUT001).
+resp = HTTParty.get(params[:url]) # TIMEOUT001
+resp = HTTParty.post("https://example.com/submit", body: {a: 1}) # TIMEOUT001
+resp = HTTParty.put(url, body: data) # TIMEOUT001
+resp = HTTParty.delete(url) # TIMEOUT001
+resp = HTTParty.get(url, # TIMEOUT001 (multiline, no timeout)
+  headers: { "Accept" => "application/json" })
+resp = HTTParty.get("https://example.com/status", timeout: 10) # safe: explicit timeout
 jwt_claims = JWT.decode(token, nil, false) # JWT002 (signature verification disabled)
 jwt_none = JWT.decode(token, nil, true, algorithm: 'none') # JWT002 ('none' algorithm)
 JWT.decode(token.to_s.strip, key, false)

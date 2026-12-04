@@ -10817,8 +10817,37 @@ def rule_SSH001(ctx):
 
 
 def rule_TIMEOUT001(ctx):
-    """Python requests call with no timeout."""
+    """HTTP client call with no timeout (Python requests / Ruby HTTParty)."""
     out = []
+    if ctx.lang == "rb":
+        # Ruby (issue #362): HTTParty sets no default timeout either, so
+        # a stalled server hangs the calling thread/worker indefinitely.
+        # Net::HTTP already defaults open_timeout/read_timeout to 60s,
+        # so only HTTParty is in scope. `include HTTParty` + bare
+        # get/post calls are left out: bare `get(` is also a Sinatra
+        # route definition, so flagging it would false-positive.
+        # _rb_call_args collects parenthesised calls across physical
+        # lines, so a timeout: on a continuation line still counts.
+        code_lines = [_code_line(line, "rb") for line in ctx.lines]
+        pat = r"\bHTTParty\.(get|post|put|patch|delete|head|options)"
+        for i in range(1, len(ctx.lines) + 1):
+            for m, args in _rb_call_args(ctx, i, pat, code_lines):
+                if not m.group(0).rstrip().endswith("("):
+                    continue  # command-style call; only HTTParty.<verb>( is in scope
+                if _in_string(code_lines[i - 1], m.start(), "rb"):
+                    continue  # sink-shaped text inside a string literal
+                if re.search(r"\btimeout\s*(?::|=>)", args):
+                    continue
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "HTTParty call without a timeout", i,
+                    "An HTTParty call with no timeout can hang forever on "
+                    "a stalled connection, piling up workers/threads "
+                    "until the service stops responding. HTTParty sets "
+                    "no default timeout.",
+                    "Pass an explicit timeout:, e.g. timeout: 10, sized "
+                    "to the slowest legitimate response."))
+        return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\brequests\.(get|post|put|delete|head|options|"
                       r"patch|request)\s*\(", line)
@@ -11712,7 +11741,7 @@ RULES = [
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
-    ("TIMEOUT001", ("py",), rule_TIMEOUT001),
+    ("TIMEOUT001", ("py", "rb"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
     ("EXC001", ("py", "js", "php"), rule_EXC001),
     ("ASSERT001", ("py", "php"), rule_ASSERT001),
