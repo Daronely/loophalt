@@ -105,3 +105,12 @@ if (!$user->isAdmin()) {
 }
 assert($count > 0); // ASSERT001-safe: internal invariant, no request/auth data
 assert(is_string($name)); // ASSERT001-safe: type check on a local value
+
+// --- Issue #482: CMD004-safe backtick forms (must stay silent) ---
+$out = `ls -la`; // CMD004-safe: constant backtick command
+$f = $_GET['f'] ?? '';
+$safe = escapeshellarg($f);
+$out2 = `ls $safe`; // CMD004-safe: escapeshellarg-built argument
+$out3 = `ls \$dir`; // CMD004-safe: escaped dollar, no interpolation
+$note = "run `ls $dir` now"; // CMD004-safe: backtick inside a string
+// run `ls $dir` // CMD004-safe: backtick inside a comment

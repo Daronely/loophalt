@@ -6,6 +6,14 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **CMD004 extended to PHP backticks (fixes #482)** — the backtick
+  operator (`` `ls $dir` ``, exactly equivalent to `shell_exec()`) now
+  fires CMD004 (critical, CWE-78) when the span is built from user
+  input — a tainted variable, a direct superglobal, or `${...}`
+  interpolation. A constant-only span (`` `ls -la` ``), a span whose
+  arguments are all built with `escapeshellarg()`, an escaped `\$`,
+  and backticks inside strings or comments stay silent. PHP fixtures
+  extended and covered by selftest; `CACHE_VERSION` 19.
 - **ASSERT001 ported to PHP (fixes #363)** — `assert()` calls guarding
   user input, auth or permissions (`assert($user->isAdmin())`,
   `assert($_GET['token'] === $expected)`) now fire ASSERT001 (medium,
