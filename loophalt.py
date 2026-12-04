@@ -148,7 +148,10 @@ VERSION = "1.4.0"
 # v46: HDR002 is a new rule for security headers set with weak values
 # (issue #478), so previously silent weak HSTS/CSP/X-Frame-Options
 # values are now reported and caches need rescanning.
-CACHE_VERSION = 46
+# v47: JWT001 now checks C# files (issue #470), so previously silent
+# JwtSecurityToken / ReadJwtToken / ReadToken uses are now reported and
+# caches need rescanning.
+CACHE_VERSION = 47
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -8170,6 +8173,10 @@ def rule_CORS001(ctx):
 
 _JWT_GO_UNVERIFIED = re.compile(r"\bParseUnverified\s*\(")
 _JWT_GO_PARSE = re.compile(r"(?:[A-Za-z_]\w*\.)?(Parse(?:WithClaims)?)\s*\(")
+_JWT_CS_PARSE = re.compile(
+    r"\bnew\s+JwtSecurityToken\s*\(|\bRead(?:Jwt)?Token\s*\(")
+_JWT_CS_NO_VERIFY = re.compile(
+    r"\bValidateIssuerSigningKey\s*=\s*false\b")
 
 
 def _jwt_go_call_args(text, open_idx):
@@ -8314,10 +8321,44 @@ def _jwt001_go(ctx):
     return out
 
 
+def _jwt001_cs(ctx):
+    """C# (System.IdentityModel.Tokens.Jwt): new JwtSecurityToken /
+    JwtSecurityTokenHandler.ReadJwtToken / ReadToken parse the token
+    without checking its signature, and a TokenValidationParameters
+    with ValidateIssuerSigningKey = false verifies nothing either.
+    A real ValidateToken() call with verification enabled stays
+    silent."""
+    code = [_strip_strings(_code_line(line, "cs")) for line in ctx.lines]
+    text = "\n".join(code)
+    out = []
+    for m in _JWT_CS_PARSE.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        out.append(ctx.hit(
+            "JWT001", "high", "JWT decoded without verification", line,
+            "JwtSecurityToken / ReadJwtToken() parses the token without "
+            "checking its signature at all, so anyone can forge claims "
+            "(e.g. admin=true) and be trusted as that user.",
+            "Always use JwtSecurityTokenHandler.ValidateToken() with "
+            "TokenValidationParameters that verify the issuer signing "
+            "key and pin the allowed algorithms."))
+    for m in _JWT_CS_NO_VERIFY.finditer(text):
+        line = text.count("\n", 0, m.start()) + 1
+        out.append(ctx.hit(
+            "JWT001", "high", "JWT decoded without verification", line,
+            "TokenValidationParameters with ValidateIssuerSigningKey = "
+            "false verifies nothing — any forged token is accepted as "
+            "genuine.",
+            "Set ValidateIssuerSigningKey = true with an IssuerSigningKey "
+            "and pin the allowed algorithms."))
+    return out
+
+
 def rule_JWT001(ctx):
     """JWT decoded without verification."""
     if ctx.lang == "go":
         return _jwt001_go(ctx)
+    if ctx.lang == "cs":
+        return _jwt001_cs(ctx)
     pats = {
         "js": [r"(?i)\bjwt\.decode\s*\("],
         "py": [r"(?i)\bjwt\.decode\s*\("],
@@ -14825,7 +14866,7 @@ RULES = [
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go", "php", "rb", "cs"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php", "rs"), rule_CORS001),
-    ("JWT001", ("js", "py", "php", "go", "rs"), rule_JWT001),
+    ("JWT001", ("js", "py", "php", "go", "rs", "cs"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
     ("DBG001", ("js", "py", "go", "php", "rb"), rule_DBG001),
     ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),

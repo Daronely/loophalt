@@ -335,7 +335,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001"},
@@ -417,7 +417,7 @@ PINNED_MATRIX = {
     ("EVAL006", "py"), ("EVAL008", "js"), ("EVAL009", "php"), ("EXC001", "cs"), ("EXC001", "go"), ("EXC001", "js"), ("EXC001", "php"), ("EXC001", "py"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
     ("HDR001", "go"), ("HDR001", "js"), ("HDR001", "php"), ("HDR001", "py"),
     ("HDR001", "cs"), ("HDR001", "rs"),
-    ("HDR002", "go"), ("HDR002", "js"), ("HDR002", "py"), ("JWT001", "go"), ("JWT001", "js"), ("JWT001", "php"), ("JWT001", "py"),
+    ("HDR002", "go"), ("HDR002", "js"), ("HDR002", "py"), ("JWT001", "cs"), ("JWT001", "go"), ("JWT001", "js"), ("JWT001", "php"), ("JWT001", "py"),
      ("JWT001", "rs"),
     ("JWT002", "go"), ("JWT002", "js"), ("JWT002", "php"), ("JWT002", "py"),
     ("JWT002", "rb"), ("KUB001", "yaml"), ("KUB002", "yaml"), ("KUB003", "yaml"),
@@ -4936,6 +4936,104 @@ class TestFixtures(unittest.TestCase):
             "func f(t string) {\n"
             "\t_ = \"jwt.ParseUnverified(t, claims)\"\n"
             "\t_ = \"jwt.Parse(t, nil)\"\n"
+            "}\n")
+        self.assertEqual(string_only, [],
+                         "string-only JWT calls must stay silent")
+
+    def test_issue470_jwt001_cs(self):
+        """Issue #470: JWT001 ported to C# — new JwtSecurityToken and
+        JwtSecurityTokenHandler.ReadJwtToken / ReadToken parse without
+        verification and must flag, as must a TokenValidationParameters
+        with ValidateIssuerSigningKey = false, while a real
+        ValidateToken() call with verification enabled stays silent,
+        as do comment-only and string-only mentions."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def jwt_findings(src):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".cs", mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "JWT001"]
+            finally:
+                os.unlink(path)
+
+        header = ("using System.IdentityModel.Tokens.Jwt;\n"
+                  "using Microsoft.IdentityModel.Tokens;\n"
+                  "\n"
+                  "public class Auth\n"
+                  "{\n"
+                  "    public void Run(string token)\n"
+                  "    {\n")
+
+        parse_only = jwt_findings(
+            header +
+            "        var jwt = new JwtSecurityToken(token);\n"
+            "        var userId = jwt.Subject;\n"
+            "    }\n"
+            "}\n")
+        self.assertEqual(len(parse_only), 1,
+                         "new JwtSecurityToken must fire exactly once")
+        self.assertEqual(parse_only[0].line, 8)
+        self.assertEqual(parse_only[0].severity, "high",
+                         "JWT001 must be high")
+
+        read_token = jwt_findings(
+            header +
+            "        var handler = new JwtSecurityTokenHandler();\n"
+            "        var parsed = handler.ReadJwtToken(token);\n"
+            "        var parsed2 = handler.ReadToken(token);\n"
+            "    }\n"
+            "}\n")
+        self.assertEqual(len(read_token), 2,
+                         "ReadJwtToken / ReadToken must fire once each")
+        self.assertEqual([f.line for f in read_token], [9, 10])
+
+        no_verify = jwt_findings(
+            header +
+            "        var weak = new TokenValidationParameters\n"
+            "        {\n"
+            "            ValidateIssuerSigningKey = false\n"
+            "        };\n"
+            "    }\n"
+            "}\n")
+        self.assertEqual(len(no_verify), 1,
+                         "ValidateIssuerSigningKey = false must fire once")
+        self.assertEqual(no_verify[0].line, 10)
+
+        verified = jwt_findings(
+            header +
+            "        var parameters = new TokenValidationParameters\n"
+            "        {\n"
+            "            ValidateIssuerSigningKey = true,\n"
+            "            IssuerSigningKey = new SymmetricSecurityKey(key),\n"
+            "        };\n"
+            "        var principal = new JwtSecurityTokenHandler()"
+            ".ValidateToken(token, parameters, out var validated);\n"
+            "    }\n"
+            "}\n")
+        self.assertEqual(verified, [],
+                         "ValidateToken with verification enabled must "
+                         "stay silent")
+
+        comment_only = jwt_findings(
+            header +
+            "        // var jwt = new JwtSecurityToken(token);\n"
+            "        // handler.ReadJwtToken(token) is dangerous\n"
+            "        var ok = token.Length;\n"
+            "    }\n"
+            "}\n")
+        self.assertEqual(comment_only, [],
+                         "comment-only JWT calls must stay silent")
+
+        string_only = jwt_findings(
+            header +
+            "        var s = \"new JwtSecurityToken(token)\";\n"
+            "        var t = \"handler.ReadJwtToken(token)\";\n"
+            "    }\n"
             "}\n")
         self.assertEqual(string_only, [],
                          "string-only JWT calls must stay silent")
@@ -10307,12 +10405,14 @@ class TestCache(unittest.TestCase):
         when DBG001 was ported to Ruby (issue #295), and to 44 when
         AUTH001 was ported to Ruby (issue #355), and to 45 when
         LOG002 was added for log injection (issue #572), and to 46 when
-        HDR002 was added for weak security-header values (issue #478); the
-        version-3 rejection behaviour is unchanged."""
+        HDR002 was added for weak security-header values (issue #478), and to
+        47 when JWT001 was ported to C# (issue #470); the version-3
+        rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 46,
-                         "CACHE_VERSION must be 46 after HDR002 "
+        self.assertEqual(loophalt.CACHE_VERSION, 47,
+                         "CACHE_VERSION must be 47 after the JWT001 C# port "
+                         "(issue #470) landed on top of HDR002 "
                          "(issue #478) landed on top of LOG002 (issue #572) landed on top of the AUTH001 Ruby "
                          "port (issue #355) landed on top of the DBG001 Ruby "
                          "port (issue #295) landed on top of taint flowing "
