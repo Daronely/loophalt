@@ -203,3 +203,13 @@ results = doc.search("//user[@role='admin']") # XPATH001-safe (literal)
 results = doc.at_xpath("//user[@role='admin']") # XPATH001-safe (literal)
 results = doc.at("//user[@role='admin']") # XPATH001-safe (literal)
 results = doc.xpath('//user[name=\'#{q}\']') # XPATH001-safe: single quotes do not interpolate
+
+# Static literals and escape()-wrapped values marked safe stay clean (XSS007).
+raw("<b>hi</b>")
+"<b>hi</b>".html_safe
+raw("Hello " + "world")
+raw(escape(params[:name]))
+escape(params[:name]).html_safe
+raw(%q{<b>hi</b>})
+# raw(params[:x]) in a comment must stay silent
+xss_example = "raw(params[:x])"
