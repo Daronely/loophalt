@@ -5417,6 +5417,31 @@ class TestFixtures(unittest.TestCase):
                         f"loophalt: warning: config {cfg}: ignoring "
                         f"unknown rule {rid} in disable" for rid in warnings])
 
+    def test_config_warns_on_unknown_top_level_keys(self):
+        """Issue #492: a typo'd top-level key in .loophalt.json warns on
+        stderr instead of being dropped silently; known keys stay quiet."""
+        with tempfile.TemporaryDirectory() as d:
+            app = os.path.join(d, "app.py")
+            cfg = os.path.join(d, ".loophalt.json")
+            with open(app, "w") as fh:
+                fh.write("x = 1\n")
+            with open(cfg, "w") as fh:
+                json.dump({"sevverity": {"SEC001": "critical"},
+                           "excludes": ["a.py"], "disable": ["SEC001"]}, fh)
+            proc, report = run_scan_full(app)
+            self.assertIsNotNone(report)
+            self.assertEqual(proc.stderr.splitlines(), [
+                f"loophalt: warning: config {cfg}: ignoring unknown key "
+                f'"{key}" (expected exclude, disable, severity, '
+                f"custom_rules)" for key in ("excludes", "sevverity")])
+            with open(cfg, "w") as fh:
+                json.dump({"severity": {"SEC001": "critical"},
+                           "exclude": ["a.py"], "disable": ["SEC001"],
+                           "custom_rules": []}, fh)
+            proc, report = run_scan_full(app)
+            self.assertIsNotNone(report)
+            self.assertEqual(proc.stderr, "")
+
     def test_custom_rules(self):
         """Issue #25: a `custom_rules` entry in .loophalt.json fires on
         its pattern, flows through JSON, SARIF and --rules, honors
