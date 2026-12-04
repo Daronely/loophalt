@@ -7418,6 +7418,156 @@ def _zip001_go(ctx):
     return out
 
 
+def _rb_zip001_guarded(text):
+    """True when the file carries a Ruby destination-containment
+    guard: the resolved target path is verified to stay inside the
+    destination (expand_path/realpath/cleanpath plus a start_with?
+    check), or the entry name itself is rejected when it carries a
+    traversal ('..')."""
+    if re.search(r"include\?\s*\(?\s*['\"]\.\.", text):
+        return True
+    return "start_with?" in text and re.search(
+        r"expand_path|realpath|cleanpath", text) is not None
+
+
+def _zip001_rb(ctx):
+    """Ruby (rubyzip): entry.extract / zip.extract inside a
+    Zip::File.open block whose target path is built from the entry
+    name without validation. A guarded extraction (resolved path
+    verified to stay inside the destination) stays silent — the
+    file-level Ruby guard check covers it."""
+    code_lines = [_code_line(line, "rb") for line in ctx.lines]
+    text = "\n".join(code_lines)
+    if "Zip::File" not in text and not re.search(
+            r"require\s+['\"]zip['\"]", text):
+        return []
+    # String-literal contents are inert: a sink named only inside
+    # one ("entry.extract(...)") must not fire, while live #{...}
+    # interpolation inside a string is code and is kept.
+    stripped = [_rb_strip_literals(line) for line in code_lines]
+    stext = "\n".join(stripped)
+    # The guard check runs on code text (strings intact): a guard
+    # names its literal ('..') inside a string, which stripping
+    # would blank.
+    if _rb_zip001_guarded(text):
+        return []
+    # Zip::File objects: block vars of Zip::File.open/new, or vars
+    # assigned from one.
+    zip_vars = set()
+    for m in re.finditer(
+            r"Zip::File\.(?:open|new)\b[^\n]*?"
+            r"(?:do\s*\|\s*(\w+)\s*\||\{\s*\|\s*(\w+)\s*\|)",
+            stext):
+        zip_vars.add(m.group(1) or m.group(2))
+    for m in re.finditer(
+            r"\b(\w+)\s*=\s*Zip::File\.(?:open|new)\b", stext):
+        zip_vars.add(m.group(1))
+    if not zip_vars:
+        return []
+    zip_alt = "|".join(map(re.escape, sorted(zip_vars)))
+    # Entry loop variables: block params of .each / .each_with_index
+    # on a Zip::File object, on a collection pulled out of one
+    # (.entries / .glob), or on Zip::File.open(...) directly; plus
+    # entries pulled out of one directly (find_entry / .first).
+    collections = set()
+    entry_vars = set()
+    for m in re.finditer(
+            r"\b(\w+)\s*=(?![=>~])\s*([^\n;]*)", stext):
+        rhs = m.group(2).strip()
+        if re.match(r"(?:" + zip_alt + r")\.(?:entries|glob)\b", rhs):  # loophalt: skip=REDOS002
+            if re.search(r"\.(?:first|find|detect)\b", rhs):
+                entry_vars.add(m.group(1))
+            else:
+                collections.add(m.group(1))
+        elif re.match(
+                r"(?:" + zip_alt + r")\.(?:find_entry|get_entry)\b",
+                rhs):
+            entry_vars.add(m.group(1))
+    for m in re.finditer(
+            r"([\w.]+(?:\([^)]*\))?)\s*\.\s*(?:each|each_with_index)\s*"
+            r"(?:do\s*\|\s*([^|]+?)\s*\||\{\s*\|\s*([^|]+?)\s*\|)",
+            stext):
+        recv = m.group(1)
+        root = re.split(r"[.(]", recv, 1)[0]
+        if root in zip_vars or root in collections \
+                or "Zip::File" in recv:
+            params = m.group(2) or m.group(3)
+            entry_vars.add(params.split(",")[0].strip())
+    if not entry_vars:
+        return []
+    entry_alt = "|".join(map(re.escape, sorted(entry_vars)))
+    name_pat = re.compile(
+        r"\b(?:" + entry_alt + r")\.name\b")
+    # Variables assigned from an entry name, directly or through a
+    # variable already built from one (e.g. name = entry.name;
+    # target = File.join(dest, name)).
+    tainted = set()
+    assign_pat = re.compile(
+        r"(?<![=!<>])\b(\w+)\s*=(?![=>~])\s*([^\n;]*)")
+    for _ in range(3):
+        grew = False
+        for m in assign_pat.finditer(stext):
+            name, rhs = m.group(1), m.group(2)
+            if name in tainted:
+                continue
+            if name_pat.search(rhs) or (tainted and re.search(
+                    r"\b(?:" + "|".join(map(re.escape, sorted(tainted)))
+                    + r")\b", rhs)):
+                tainted.add(name)
+                grew = True
+        if not grew:
+            break
+    var_pat = None
+    if tainted:
+        var_pat = re.compile(
+            r"\b(?:" + "|".join(map(re.escape, sorted(tainted))) + r")\b")
+
+    def _uses_entry_name(args):
+        return bool(name_pat.search(args)
+                    or (var_pat and var_pat.search(args)))
+
+    why = ("entry.extract() writes the archive member name verbatim "
+           "— a crafted entry named '../../evil' escapes the "
+           "destination folder (Zip Slip).")
+    fix = ("Validate each entry: resolve its absolute target path "
+           "and require it to stay inside the destination directory "
+           "(File.expand_path + start_with? check) before extracting.")
+    out = []
+    entry_pat = (r"(?<![\w.@$])(?:" + entry_alt
+                 + r")\s*\.\s*extract")
+    zip_pat = (r"(?<![\w.@$])(?:" + zip_alt
+               + r")\s*\.\s*extract")
+    bare_pat = re.compile(
+        entry_pat + r"(?:\s*(?:;|if\b|unless\b|$))")
+    for i, _line in enumerate(stripped, 1):
+        for _m, args in _rb_call_args(ctx, i, entry_pat, stripped):
+            args = args.strip()
+            if not args or args.startswith(("do", "{")):
+                # Bare entry.extract: the destination defaults to
+                # the entry name.
+                out.append(ctx.hit(
+                    "ZIP001", "high",
+                    "Archive extraction without path validation (Zip Slip)",
+                    i, why, fix))
+            elif _uses_entry_name(args):
+                out.append(ctx.hit(
+                    "ZIP001", "high",
+                    "Archive extraction without path validation (Zip Slip)",
+                    i, why, fix))
+        if bare_pat.search(stripped[i - 1]):
+            out.append(ctx.hit(
+                "ZIP001", "high",
+                "Archive extraction without path validation (Zip Slip)",
+                i, why, fix))
+        for _m, args in _rb_call_args(ctx, i, zip_pat, stripped):
+            if _uses_entry_name(args.strip()):
+                out.append(ctx.hit(
+                    "ZIP001", "high",
+                    "Archive extraction without path validation (Zip Slip)",
+                    i, why, fix))
+    return out
+
+
 def rule_ZIP001(ctx):
     """Archive extraction without validating member paths."""
     text = "\n".join(ctx.lines)
@@ -7425,6 +7575,8 @@ def rule_ZIP001(ctx):
     out = []
     if ctx.lang == "go":
         return _zip001_go(ctx)
+    if ctx.lang == "rb":
+        return _zip001_rb(ctx)
     if ctx.lang == "py":
         if guarded:
             return out
@@ -11062,7 +11214,7 @@ RULES = [
     ("NOSQL001", ("js", "py", "php", "go"), rule_NOSQL001),
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
-    ("ZIP001", ("js", "py", "php", "go"), rule_ZIP001),
+    ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
