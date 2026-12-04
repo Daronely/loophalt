@@ -91,6 +91,9 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
+# v22: PATH001/PATH002 now check Flask send_file / send_from_directory
+# (issue #487), so previously silent Flask file-serving sinks are now
+# reported and caches need rescanning.
 CACHE_VERSION = 23
 
 # Home of the rule docs: the README rules table carries one named anchor
@@ -5067,10 +5070,36 @@ def rule_CMD007(ctx):
 # PATH — path traversal / local file inclusion
 # ---------------------------------------------------------------------------
 
+def _py_uses_flask(ctx):
+    """True when the file imports Flask (issue #487).
+
+    send_file / send_from_directory are Flask helpers; a bare call in a
+    file that never imports Flask is some other function of the same
+    name and must stay silent. Mirrors the sqlalchemy.text gate in
+    _sqli_py: `import flask` counts, as does
+    `from flask import ... send_file` / `... send_from_directory`.
+    """
+    if _py_imports_module(ctx.lines, "flask"):
+        return True
+    return any(
+        re.search(
+            r"^\s*from\s+flask[\w.]*\s+import\b[^#]*"
+            r"\b(send_file|send_from_directory)\b",
+            line)
+        for line in ctx.lines)
+
+
 FILE_SINKS = {
     "js": [r"(?:fs\.)?(readFile|readFileSync|writeFile|writeFileSync|"
            r"createReadStream|createWriteStream)\s*\("],
-    "py": [r"(?<![\w.])open\s*\("],
+    # Python (issue #487): Flask's send_file(path) and
+    # send_from_directory(directory, filename) serve a file chosen by
+    # the caller — the standard way a Flask app serves user-chosen
+    # files. The Flask gate in rule_PATH001 / rule_PATH002 keeps an
+    # unrelated local helper of the same name silent.
+    "py": [r"(?<![\w.])open\s*\(",
+           r"(?<![\w.])send_file\s*\(",
+           r"(?<![\w.])send_from_directory\s*\("],
     "go": [r"(?:os|ioutil)\.(Open|OpenFile|ReadFile|WriteFile|Create)\s*\("],
     "php": [r"(?i)\b(file_get_contents|file_put_contents|fopen|readfile|"
             r"include|include_once|require|require_once)\s*\(?"],
@@ -5154,6 +5183,7 @@ def rule_PATH001(ctx):
             if hit is not None:
                 out.append(hit)
         return out
+    flask = _py_uses_flask(ctx) if ctx.lang == "py" else False
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -5172,6 +5202,18 @@ def rule_PATH001(ctx):
                 # PHP allows paren-less: include $file; / require "x.php";
                 rest = line[m.end():].strip().rstrip(";").strip()
                 args = rest if rest else None
+            if ctx.lang == "py" and fname in ("send_file",
+                                               "send_from_directory"):
+                # Flask-only sinks (issue #487). Only the second
+                # argument of send_from_directory is the
+                # user-controlled filename — the first is the trusted
+                # base directory and must not by itself trigger.
+                if not flask:
+                    continue
+                if fname == "send_from_directory":
+                    parts = _split_top_level_args(args) if args else []
+                    args = (parts[1].strip()
+                            if len(parts) > 1 else None)
             if args is None or is_string_literal(args):
                 continue
             taint_var, taint_src = ctx.flow(args, i)
@@ -5196,6 +5238,7 @@ def rule_PATH001(ctx):
 def rule_PATH002(ctx):
     """'..' traversal sequence combined with user input."""
     out = []
+    flask = _py_uses_flask(ctx) if ctx.lang == "py" else False
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -5214,6 +5257,18 @@ def rule_PATH002(ctx):
                 # PHP allows paren-less: include $file;
                 rest = line[m.end():].strip().rstrip(";").strip()
                 args = rest if rest else None
+            if ctx.lang == "py" and fname in ("send_file",
+                                               "send_from_directory"):
+                # Flask-only sinks (issue #487). Only the second
+                # argument of send_from_directory is the
+                # user-controlled filename — the first is the trusted
+                # base directory and must not by itself trigger.
+                if not flask:
+                    continue
+                if fname == "send_from_directory":
+                    parts = _split_top_level_args(args) if args else []
+                    args = (parts[1].strip()
+                            if len(parts) > 1 else None)
             if args is None or ".." not in args:
                 continue
             taint_var, taint_src = ctx.flow(args, i)

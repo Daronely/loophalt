@@ -24,6 +24,18 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `Regexp.escape()` (the Ruby analogue of `re.escape()`). Ruby
   fixtures extended and covered by selftest; `scan --rules` lists
   REDOS002 with `rb`; `CACHE_VERSION` 22.
+- **PATH001 extended to Flask file serving (fixes #487)** — Flask's
+  `send_file(path)` and `send_from_directory(directory, filename)`
+  now fire PATH001 (high) when the served path comes from user
+  input, the same way `open()` already does. Only the second
+  argument of `send_from_directory` is checked — the first is the
+  trusted base directory and a tainted directory with a fixed
+  filename stays silent. The sinks only count in a file that imports
+  Flask (`import flask` / `from flask import ... send_file`), so an
+  unrelated local helper of the same name stays silent, and a fixed
+  literal path stays silent. `..` combined with user input in either
+  sink fires PATH002 instead. Flask fixtures added and covered by
+  selftest; `CACHE_VERSION` 22.
 
 - **XPATH001 ported to Ruby (fixes #357)** — Nokogiri
   `.xpath()` / `.search()` / `.at_xpath()` / `.at()` with a user-controlled
