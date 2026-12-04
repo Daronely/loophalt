@@ -104,6 +104,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   that sends the baseline headers, or that handles no requests, stays
   silent. PHP fixtures extended and covered by selftest; `scan
   --rules` lists HDR001 with `php`.
+
+- **TIMEOUT001 ported to Ruby (fixes #362)** — `HTTParty.<verb>(...)`
+  calls with no `timeout:` option now fire TIMEOUT001 (medium, CWE-400):
+  HTTParty sets no default timeout, so a stalled server hangs the
+  calling thread/worker indefinitely. Calls with an explicit `timeout:`
+  (or `:timeout =>`) stay silent, as do commented-out calls, calls named
+  inside a string, and `Net::HTTP` (which already defaults to a 60s
+  timeout). Multiline calls are judged on their full argument list. Ruby
+  fixtures extended and covered by selftest; `scan --rules` lists
+  TIMEOUT001 with `py, rb`.
 - **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
   FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
   UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|

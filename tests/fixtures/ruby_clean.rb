@@ -71,7 +71,7 @@ klass_name.constantize # safe: class name validated against an allowlist
 'User'.constantize # safe: literal class name
 URI.open("https://example.com/feed.xml").read # safe: fixed URL
 feed = Net::HTTP.get(URI("https://example.com/api")) # safe: fixed URL
-HTTParty.get("https://example.com/status") # safe: fixed URL
+HTTParty.get("https://example.com/status", timeout: 10) # safe: fixed URL, explicit timeout
 RestClient.get("https://example.com/status") # safe: fixed URL
 Faraday.get("https://example.com/health") # safe: fixed URL
 open("https://example.com/feed.xml") # safe: fixed URL (open-uri)
@@ -122,10 +122,10 @@ OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_PEER
 example = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'
 
 # HTTP clients that keep verification on stay clean (TLS003).
-resp = HTTParty.get("https://api.example.com/v1/ping")
+resp = HTTParty.get("https://api.example.com/v1/ping", timeout: 10)
 http = Net::HTTP.new(uri.host, uri.port)
 http.use_ssl = true
-resp = HTTParty.get(url, verify: true)
+resp = HTTParty.get(url, verify: true, timeout: 10)
 body = URI.open(url, ssl_verify_mode: OpenSSL::SSL::VERIFY_PEER).read
 
 # Pinning TLS 1.2+ stays clean (TLS002).
