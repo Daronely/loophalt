@@ -143,6 +143,18 @@ $x = $$varname; // DISP001 (variable variable, read)
 call_user_func('del_' . $_GET['suffix'], $x); // DISP001 (concatenated)
 call_user_func([$svc, $method], $x); // DISP001 (array callable, tainted method)
 
+// --- Issue #164: AUTH001 ported to PHP (Laravel/Symfony sensitive routes) ---
+Route::get("/admin/users", [AdminController::class, "users"]); // AUTH001 (no middleware)
+Route::post("/admin/settings", [AdminController::class, "updateSettings"]); // AUTH001
+Route::prefix("admin")->group(function () {
+    Route::get("/reports", [AdminController::class, "reports"]); // AUTH001 (prefix group)
+});
+
+#[Route("/admin/panel")]
+class AdminPanelController {
+    #[Route("/users")]
+    public function users() {} // AUTH001 (class prefix, no IsGranted)
+}
 // --- Issue #363: ASSERT001 ported to PHP ---
 assert($user->isAdmin()); // ASSERT001 (auth check stripped in production)
 assert($_GET['token'] === $expected); // ASSERT001 (token check, also CMP001)

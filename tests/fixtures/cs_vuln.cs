@@ -86,3 +86,32 @@ public class Vulnerable
         Response.Write(first); // XSS008 (tainted via args)
     }
 }
+
+// AUTH001: ASP.NET Core controller on a sensitive route with no [Authorize]
+[Route("admin/users")]
+public class AdminController : ControllerBase
+{
+    public IActionResult ListUsers() // AUTH001
+    {
+        return Ok();
+    }
+
+    [HttpGet("admin/settings")]
+    public IActionResult GetSettings() // AUTH001
+    {
+        return Ok();
+    }
+
+    [AllowAnonymous]
+    [HttpGet("admin/public-list")]
+    public IActionResult PublicList() // AUTH001 ([AllowAnonymous])
+    {
+        return Ok();
+    }
+
+    [Authorize]
+    public IActionResult SafeAction()
+    {
+        return Ok();
+    }
+}

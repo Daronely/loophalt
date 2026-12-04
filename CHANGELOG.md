@@ -75,6 +75,23 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `assert_options()`, and assert-shaped text in strings or comments
   stay silent. PHP fixtures extended and covered by selftest;
   `scan --rules` lists ASSERT001 with `php`; `CACHE_VERSION` 18.
+- **AUTH001 ported to PHP (fixes #164)** — Laravel `Route::`
+  registrations (`get`/`post`/`put`/`patch`/`delete`/`any`/`view`/
+  `resource`/`apiResource`/`match`) and Symfony `#[Route]` attributes
+  under a sensitive path (`/admin`, `/dashboard`, `/settings`, …) now
+  fire AUTH001 (medium, CWE-306) when no auth covers them. Laravel
+  coverage resolves chain middleware (`->middleware('auth')`,
+  `'auth:sanctum'`, array forms, multiline chains), `->prefix(...)`
+  and enclosing `->group(...)` prefixes and middleware in both the
+  fluent and group-array (`['middleware' => 'auth']`) forms; Symfony
+  coverage joins class-level `#[Route]` prefixes and honours
+  `#[IsGranted]` / `#[Security]` on the method or its class,
+  including invokable controllers routed by the class attribute
+  alone. Commented-out or quoted route text, non-auth middleware
+  (`throttle`), public routes, and plain PHP files with no
+  `Route::` / `#[Route]` stay silent. PHP fixtures extended and
+  covered by selftest; `scan --rules` lists AUTH001 with `php`;
+  `CACHE_VERSION` 23.
 - **DISP001 ported to PHP (fixes #360)** — `call_user_func()` /
   `call_user_func_array()` with a tainted callable (variable, direct
   superglobal, concatenation with user input, or an array callable
@@ -115,6 +132,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   that sends the baseline headers, or that handles no requests, stays
   silent. PHP fixtures extended and covered by selftest; `scan
   --rules` lists HDR001 with `php`.
+
+- **TIMEOUT001 ported to Ruby (fixes #362)** — `HTTParty.<verb>(...)`
+  calls with no `timeout:` option now fire TIMEOUT001 (medium, CWE-400):
+  HTTParty sets no default timeout, so a stalled server hangs the
+  calling thread/worker indefinitely. Calls with an explicit `timeout:`
+  (or `:timeout =>`) stay silent, as do commented-out calls, calls named
+  inside a string, and `Net::HTTP` (which already defaults to a 60s
+  timeout). Multiline calls are judged on their full argument list. Ruby
+  fixtures extended and covered by selftest; `scan --rules` lists
+  TIMEOUT001 with `py, rb`.
 - **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
   FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
   UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|
@@ -362,6 +389,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   baseline only recorded findings on changed lines, so a later full scan
   still reported every pre-existing one. The combination now exits 2 with
   a clear message and writes nothing.
+
+- **`--history` with `--diff` is now rejected (fixes #493)** — history
+  findings live under a temp tree the `--diff` changed-line filter can
+  never match, so the combination printed "No loophalts found" (exit 0)
+  even when the history held findings — a false clean in CI. The two
+  flags also compare different line-number spaces (blob versions vs the
+  ref's version), so there is no correct combined semantics to implement
+  yet. The combination now exits 2 with a clear message. `--history`
+  alone and `--diff` alone behave exactly as before. Covered by
+  `test_history_rejects_diff` in selftest.
 
 - **`--exclude` takes a directory with a trailing slash or as a path (fixes #494)** — `--exclude generated/`, `--exclude src/generated` and `--exclude src/generated/` were silently ignored, so only the bare name `generated` excluded the directory. Each spelling now excludes the directory and everything under it, as `.loophaltignore` does: `generated/` matches a directory of that name at any depth, `src/generated` is a path from the scanned root and may contain a glob (`src/gen*`). Bare names and globs such as `*.min.js` behave as before. Covered by `test_exclude_directory_spellings` in selftest.
 

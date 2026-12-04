@@ -3572,7 +3572,17 @@ def _sqli_py(ctx):
             # when the receiver looks like a Django manager/queryset (a
             # .objects. chain or a model class); .extra() is
             # Django-specific on its own.
-            m = re.search(r"([\w.]+)\.(raw|extra)\s*\(", line)
+            # Gate the unbounded receiver match on a cheap literal-anchored
+            # search, and bound the receiver itself: the unanchored
+            # ([\w.]+) pattern is quadratic on long lines (a 50 KB line
+            # took ~8 s) because the engine retries at every position.
+            # The gate fails in ~0.1 ms when .raw/.extra is absent; the
+            # {1,200} bound caps the cost when one is present (a real
+            # Django manager/queryset chain is far shorter) and the
+            # engine can still start the match later in the line, so
+            # captures are preserved (#522).
+            m = (re.search(r"([\w.]{1,200})\.(raw|extra)\s*\(", line)
+                 if re.search(r"\.(?:raw|extra)\s*\(", line) else None)
             if m:
                 receiver, method = m.group(1), m.group(2)
                 if (method == "extra" or ".objects" in receiver
@@ -6502,11 +6512,481 @@ def _auth001_go(ctx):
     return out
 
 
+# Laravel route-registration methods whose first argument is the path
+# (``match`` takes the method list first, the path second).
+_LARAVEL_ROUTE_METHODS = (
+    "get", "post", "put", "patch", "delete", "any", "view",
+    "resource", "apiResource")
+
+# Middleware names that look like authentication in Laravel: 'auth',
+# 'auth:sanctum', 'auth.basic', Authenticate::class, ...
+_PHP_AUTH_MIDDLEWARE = re.compile(
+    r"(?i)\bauth\b|authenticat|\blogin\b|\bjwt\b|\bpassport\b|\bsanctum\b")
+
+_PHP_STRING_RE = re.compile(r"\s*(['\"])((?:\\.|(?!\1).)*)\1", re.DOTALL)
+
+
+def _php_mask_comments(text):
+    """``text`` with PHP comments blanked out, offsets preserved.
+
+    ``//``, ``#`` and ``/* */`` comments become spaces (newlines kept),
+    so a route named only in a comment cannot fire and a trailing
+    ``// AUTH001`` fixture note cannot masquerade as middleware.
+    Strings are kept — route paths and middleware names live in them —
+    and ``#[`` opens a PHP 8 attribute, not a comment.
+    """
+    out = list(text)
+    i, n = 0, len(text)
+    in_str = None
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in "'\"":
+            in_str = ch
+            i += 1
+            continue
+        if text.startswith("//", i) or (
+                ch == "#" and not text.startswith("#[", i)):
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            for j in range(i, end):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _php_string_spans(code):
+    """[(start, end)] of quoted strings in comment-masked PHP code."""
+    spans = []
+    i, n = 0, len(code)
+    in_str = None
+    start = 0
+    while i < n:
+        ch = code[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                spans.append((start, i + 1))
+                in_str = None
+            i += 1
+            continue
+        if ch in "'\"":
+            in_str = ch
+            start = i
+        i += 1
+    if in_str:
+        spans.append((start, n))
+    return spans
+
+
+def _php_in_string(spans, pos):
+    """True if pos lies inside one of the string spans."""
+    lo, hi = 0, len(spans)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if spans[mid][1] <= pos:
+            lo = mid + 1
+        elif spans[mid][0] > pos:
+            hi = mid
+        else:
+            return True
+    return False
+
+
+def _php_span(text, open_idx, opener="(", closer=")"):
+    """(inner_text, end_idx) for the bracket at open_idx, string-aware.
+
+    end_idx is just past the matching closer, or len(text) if the
+    bracket never closes.
+    """
+    depth = 0
+    in_str = None
+    i = open_idx
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch in "'\"":
+            in_str = ch
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1:i], i + 1
+        i += 1
+    return text[open_idx + 1:], len(text)
+
+
+def _php_string_arg(arg):
+    """The string literal at the start of a PHP argument, or None.
+
+    A concatenated path (``'/admin/' . $id``) yields its literal head,
+    which is enough to judge sensitivity; a bare variable yields None.
+    """
+    m = _PHP_STRING_RE.match(arg or "")
+    return m.group(2) if m else None
+
+
+def _php_join_path(prefixes, path):
+    """Join route prefixes and a path into one normalised path."""
+    parts = []
+    for part in list(prefixes) + [path]:
+        part = (part or "").strip("/")
+        if part:
+            parts.append(part)
+    return "/" + "/".join(parts)
+
+
+def _auth001_laravel(ctx, code, spans):
+    """Laravel branch of AUTH001: ``Route::`` registrations.
+
+    Each ``Route::`` chain is parsed into its segments (verb, prefix,
+    middleware, group, ...). A route's effective path joins its chain
+    prefix and any enclosing ``->group(...)`` prefixes; it is covered
+    when auth-shaped middleware appears anywhere in its chain or on an
+    enclosing group, in either the fluent form
+    (``->middleware('auth')``) or the group-array form
+    (``['middleware' => 'auth']``).
+    """
+    out = []
+    groups = []   # (body_start, body_end, prefix, auth)
+    routes = []   # (offset, path, chain_prefix, chain_auth)
+    for m in re.finditer(r"\bRoute::", code):
+        if _php_in_string(spans, m.start()):
+            continue
+        pos = m.end()
+        segments = []   # (name, args, args_start)
+        first = True
+        while True:
+            if first:
+                sm = re.match(r"\s*(\w+)\s*\(", code[pos:])
+            else:
+                sm = re.match(r"\s*->\s*(\w+)\s*\(", code[pos:])
+            if not sm:
+                break
+            paren = pos + sm.end() - 1
+            args, pos = _php_span(code, paren)
+            segments.append((sm.group(1), args, paren + 1))
+            first = False
+        if not segments:
+            continue
+        prefix = ""
+        auth = False
+        for name, args, _start in segments:
+            if name == "prefix":
+                prefix = _php_string_arg(_first_arg(args)) or prefix
+            elif name == "middleware":
+                auth = auth or bool(_PHP_AUTH_MIDDLEWARE.search(args))
+        for name, args, args_start in segments:
+            if name == "group":
+                gprefix, gauth = prefix, auth
+                pm = re.search(
+                    r"['\"]prefix['\"]\s*=>\s*(['\"])((?:\\.|(?!\1).)*)\1",
+                    args)
+                if pm:
+                    gprefix = pm.group(2)
+                mm = re.search(
+                    r"['\"]middleware['\"]\s*=>\s*(\[[^\]]*\]|"
+                    r"(['\"])(?:\\.|(?!\2).)*\2)", args)
+                if mm and _PHP_AUTH_MIDDLEWARE.search(mm.group(1)):
+                    gauth = True
+                fm = re.search(r"\bfunction\s*\(", args)
+                if fm:
+                    brace = args.find("{", fm.end())
+                    if brace != -1:
+                        _body, body_end = _php_span(
+                            code, args_start + brace, "{", "}")
+                        groups.append((args_start + brace, body_end,
+                                       gprefix, gauth))
+                break
+            if name in _LARAVEL_ROUTE_METHODS or name == "match":
+                parts = _split_top_level_args(args)
+                if name == "match":
+                    arg = parts[1] if len(parts) > 1 else ""
+                else:
+                    arg = parts[0] if parts else ""
+                path = _php_string_arg(arg)
+                if path is not None:
+                    routes.append((m.start(), path, prefix, auth))
+                break
+    for offset, path, prefix, auth in routes:
+        enclosing = sorted(
+            (g for g in groups if g[0] < offset < g[1]),
+            key=lambda g: g[0])
+        full = _php_join_path([g[2] for g in enclosing] + [prefix], path)
+        if _SENSITIVE_PATH.search(full) and not (
+                auth or any(g[3] for g in enclosing)):
+            out.append(ctx.hit(
+                "AUTH001", "medium",
+                "Sensitive Laravel route without auth middleware?",
+                code.count("\n", 0, offset) + 1,
+                "A Laravel route under /admin (or similar) shows no auth "
+                "middleware on the route or its group — it may be exposed "
+                "to anonymous users. (Heuristic: verify manually.)",
+                "Add authentication middleware (e.g. ->middleware('auth')) "
+                "to the route or its group."))
+    return out
+
+
+def _php_attr_attaches(code, attr_end, decl_start):
+    """True if an attribute directly precedes a declaration.
+
+    The gap between the attribute's closing ``]`` and the declaration
+    may hold further attributes and visibility keywords, but no ``;``
+    or braces — those would mean the attribute belonged to an earlier
+    declaration (a property, say) instead.
+    """
+    gap = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"",
+                 "''", code[attr_end:decl_start])
+    return not re.search(r"[;{}]", gap)
+
+
+def _auth001_symfony(ctx, code, spans):
+    """Symfony branch of AUTH001: ``#[Route]`` attributes.
+
+    A method's effective path joins its class-level ``#[Route]``
+    prefix; it is covered by ``#[IsGranted]`` / ``#[Security]`` on the
+    method or its class. An invokable controller routed by its
+    class-level attribute alone is checked the same way.
+    """
+    out = []
+    attrs = []   # (start, end, kind, path)
+    for am in re.finditer(r"#\[\s*(Route|IsGranted|Security)\s*\(", code):
+        if _php_in_string(spans, am.start()):
+            continue
+        args, end = _php_span(code, am.end() - 1)
+        if end < len(code) and code[end] == "]":
+            end += 1
+        if am.group(1) == "Route":
+            pm = re.search(r"\bpath\s*:\s*(['\"])((?:\\.|(?!\1).)*)\1", args)
+            path = pm.group(2) if pm else _php_string_arg(_first_arg(args))
+            attrs.append((am.start(), end, "route", path))
+        else:
+            attrs.append((am.start(), end, "auth", None))
+    if not any(kind == "route" for _s, _e, kind, _p in attrs):
+        return out
+    classes = []   # (body_start, body_end, prefix, auth, route_offset)
+    for cm in re.finditer(r"(?<![\w:])class\s+(\w+)", code):
+        if cm.group(1) in ("extends", "implements") or \
+                _php_in_string(spans, cm.start()):
+            continue
+        brace = code.find("{", cm.end())
+        if brace == -1:
+            continue
+        _body, body_end = _php_span(code, brace, "{", "}")
+        prefix, auth, route_off = "", False, None
+        for start, end, kind, path in attrs:
+            if end <= cm.start() and _php_attr_attaches(code, end,
+                                                        cm.start()):
+                if kind == "route" and path is not None:
+                    prefix, route_off = path, start
+                elif kind == "auth":
+                    auth = True
+        classes.append((brace, body_end, prefix, auth, route_off))
+    for fm in re.finditer(r"\bfunction\s+(\w+)\s*\(", code):
+        if _php_in_string(spans, fm.start()):
+            continue
+        enclosing = None
+        for cls in classes:
+            if cls[0] < fm.start() < cls[1] and (
+                    enclosing is None or cls[0] > enclosing[0]):
+                enclosing = cls
+        prefix = enclosing[2] if enclosing else ""
+        auth = enclosing[3] if enclosing else False
+        routes = []
+        for start, end, kind, path in attrs:
+            if end <= fm.start() and _php_attr_attaches(code, end,
+                                                        fm.start()):
+                if kind == "route":
+                    routes.append((start, path))
+                elif kind == "auth":
+                    auth = True
+        if routes:
+            for start, path in routes:
+                if path is None:
+                    continue
+                full = _php_join_path([prefix], path)
+                if _SENSITIVE_PATH.search(full) and not auth:
+                    out.append(ctx.hit(
+                        "AUTH001", "medium",
+                        "Sensitive Symfony route without IsGranted?",
+                        code.count("\n", 0, start) + 1,
+                        "A Symfony route under /admin (or similar) has no "
+                        "#[IsGranted] (or #[Security]) on the method or "
+                        "its class. (Heuristic: verify manually.)",
+                        "Add #[IsGranted('ROLE_ADMIN')] (or the fitting "
+                        "role) to the method or class, or protect the "
+                        "path in security.yaml access_control."))
+        elif fm.group(1) == "__invoke" and enclosing and \
+                enclosing[4] is not None:
+            full = _php_join_path([], prefix)
+            if _SENSITIVE_PATH.search(full) and not auth:
+                out.append(ctx.hit(
+                    "AUTH001", "medium",
+                    "Sensitive Symfony route without IsGranted?",
+                    code.count("\n", 0, enclosing[4]) + 1,
+                    "A Symfony route under /admin (or similar) has no "
+                    "#[IsGranted] (or #[Security]) on the method or "
+                    "its class. (Heuristic: verify manually.)",
+                    "Add #[IsGranted('ROLE_ADMIN')] (or the fitting "
+                    "role) to the method or class, or protect the "
+                    "path in security.yaml access_control."))
+    return out
+
+
+def _auth001_php(ctx):
+    """PHP branch of AUTH001: Laravel routes and Symfony attributes."""
+    code = _php_mask_comments("\n".join(ctx.lines))
+    spans = _php_string_spans(code)
+    out = []
+    if re.search(r"\bRoute::", code):
+        out.extend(_auth001_laravel(ctx, code, spans))
+    if re.search(r"#\[\s*Route\b", code):
+        out.extend(_auth001_symfony(ctx, code, spans))
+    return out
+
+
+# C# branch of AUTH001 (ASP.NET Core controllers).
+_AUTH001_CS_ACTION = re.compile(
+    r"\[(HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete|HttpHead|"
+    r"HttpOptions|Route)\s*(?:\(\s*\"([^\"]*)\"[^)]*\))?\s*\]")
+_AUTH001_CS_ROUTE = re.compile(r"\[Route\s*\(\s*\"([^\"]*)\"")
+_AUTH001_CS_AUTHORIZE = re.compile(r"\[Authorize\b")
+_AUTH001_CS_ALLOW_ANON = re.compile(r"\[AllowAnonymous\b")
+_AUTH001_CS_CLASS = re.compile(
+    r"^\s*(?:(?:public|internal|private|protected|sealed|abstract|"
+    r"partial|static)\s+)*class\s+(\w+)")
+_AUTH001_CS_METHOD = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal)\s+)"
+    r"(?:(?:static|async|virtual|override|sealed)\s+)*"
+    r"[\w<>\[\],\s\?]+\s+(\w+)\s*\([^;{}]*\)\s*(?:\{|=>|;|where\b)?")
+
+
+def _auth001_cs(ctx):
+    """C# branch of AUTH001: ASP.NET Core controllers.
+
+    Attributes sit on the lines directly above a class or action, so
+    collect them as pending attributes and consume them at the next
+    class/method declaration. A controller-level ``[Route("admin/...")]``
+    makes every bare action inside it sensitive; an action-level route
+    template (``[HttpGet("admin/users")]``) is sensitive on its own.
+    Flag when neither the controller class nor the action carries
+    ``[Authorize]`` — and flag an action carrying ``[AllowAnonymous]``
+    even when the class is authorized, since that is an explicitly
+    public sensitive route.
+    """
+    out = []
+    classes = []  # [route_template, authorized, name, body_depth|None]
+    pending = []  # attribute lines directly above the next declaration
+    depth = 0
+    for i, raw in enumerate(ctx.lines, 1):
+        line = raw.split("//")[0]
+        stripped = line.strip()
+        while classes and classes[-1][3] is not None and classes[-1][3] > depth:
+            classes.pop()
+        if re.match(r"^\[.*\]\s*$", stripped):
+            pending.append(stripped)
+        elif not stripped:
+            pass  # blank lines do not clear pending attributes
+        else:
+            m = _AUTH001_CS_CLASS.match(line)
+            if m:
+                route = None
+                auth = False
+                for attr in pending:
+                    rm = _AUTH001_CS_ROUTE.search(attr)
+                    if rm:
+                        route = rm.group(1)
+                    if _AUTH001_CS_AUTHORIZE.search(attr):
+                        auth = True
+                pending = []
+                classes.append([route, auth, m.group(1), None])
+                if "{" in line:
+                    classes[-1][3] = depth + line.count("{") - line.count("}")
+            else:
+                mm = _AUTH001_CS_METHOD.match(line)
+                if mm and classes:
+                    route = None
+                    auth = False
+                    anon = False
+                    for attr in pending:
+                        am = _AUTH001_CS_ACTION.search(attr)
+                        if am and am.group(2):
+                            route = am.group(2)
+                        if _AUTH001_CS_AUTHORIZE.search(attr):
+                            auth = True
+                        if _AUTH001_CS_ALLOW_ANON.search(attr):
+                            anon = True
+                    pending = []
+                    cls_route, cls_auth, cls_name, _ = classes[-1]
+                    # constructors share the class name — not actions
+                    if mm.group(1) != cls_name:
+                        effective = route if route is not None else cls_route
+                        if effective is not None and _SENSITIVE_PATH.search("/" + effective):
+                            if anon:
+                                out.append(ctx.hit(
+                                    "AUTH001", "medium",
+                                    "Sensitive route marked [AllowAnonymous]?",
+                                    i,
+                                    "An action under /admin (or similar) is "
+                                    "explicitly marked [AllowAnonymous], so "
+                                    "it is public by design. (Heuristic: "
+                                    "verify manually.)",
+                                    "Remove [AllowAnonymous] from the "
+                                    "sensitive action or add [Authorize]."))
+                            elif not cls_auth and not auth:
+                                out.append(ctx.hit(
+                                    "AUTH001", "medium",
+                                    "Sensitive route without [Authorize]?",
+                                    i,
+                                    "A controller action under /admin (or "
+                                    "similar) shows no [Authorize] on the "
+                                    "action or its controller — it may be "
+                                    "exposed to anonymous users. "
+                                    "(Heuristic: verify manually.)",
+                                    "Add [Authorize] (plus a role/policy "
+                                    "check) to the controller or action."))
+                else:
+                    pending = []
+        delta = line.count("{") - line.count("}")
+        depth += delta
+        for cls in classes:
+            if cls[3] is None and delta > 0:
+                cls[3] = depth
+    return out
+
+
 def rule_AUTH001(ctx):
     """Sensitive route without visible auth middleware (heuristic)."""
     out = []
     if ctx.lang == "go":
         return _auth001_go(ctx)
+    if ctx.lang == "php":
+        return _auth001_php(ctx)
+    if ctx.lang == "cs":
+        return _auth001_cs(ctx)
     for i, line in enumerate(ctx.lines, 1):
         # Express-style: app.get('/admin/...', handler) or with middleware
         m = re.search(
@@ -9629,10 +10109,16 @@ _COOKIE_FIX = ("Set HttpOnly, Secure and SameSite on session cookies: "
                "secure=True, samesite='Lax') / setcookie(..., "
                "['httponly' => true, 'secure' => true, "
                "'samesite' => 'Lax']).")
+_COOKIE_SAMESITE_WHY = ("Without a SameSite flag the cookie is sent on "
+                        "cross-site requests, so a CSRF attack can ride "
+                        "the victim's session; SameSite=None additionally "
+                        "requires Secure, or the cookie also travels over "
+                        "plain HTTP.")
 
 
 def rule_COOKIE001(ctx):
-    """Cookies set without HttpOnly / Secure (explicit off, or not mentioned)."""
+    """Cookies set without HttpOnly / Secure / SameSite (explicit off,
+    or not mentioned)."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
         low = line.lower()
@@ -9677,6 +10163,28 @@ def rule_COOKIE001(ctx):
                 _COOKIE_WHY + " (Heuristic: options set on a following "
                 "line are not seen by this check.)", _COOKIE_FIX,
                 cwe="CWE-1004"))
+        if heuristic:
+            # SameSite (issue #477): a cookie with HttpOnly and Secure
+            # but no SameSite is still sent on cross-site requests.
+            # SameSite=None without Secure is worse still — the cookie
+            # then travels over plain HTTP too.
+            if re.search(
+                    r"(?i)samesite['\"]?\s*(?::|=>|=)\s*['\"]?none\b",
+                    line) and not (
+                    re.search(
+                        r"(?i)secure['\"]?\s*(?::|=>|=)\s*true", line)
+                    or re.search(r"(?i);\s*secure\b", line)):
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Cookie set with SameSite=None without Secure flag",
+                    i, _COOKIE_SAMESITE_WHY, _COOKIE_FIX, cwe="CWE-352"))
+            elif "samesite" not in low:
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Cookie set without SameSite flag", i,
+                    _COOKIE_SAMESITE_WHY + " (Heuristic: options set on "
+                    "a following line are not seen by this check.)",
+                    _COOKIE_FIX, cwe="CWE-352"))
     return out
 
 
@@ -10858,8 +11366,37 @@ def rule_SSH001(ctx):
 
 
 def rule_TIMEOUT001(ctx):
-    """Python requests call with no timeout."""
+    """HTTP client call with no timeout (Python requests / Ruby HTTParty)."""
     out = []
+    if ctx.lang == "rb":
+        # Ruby (issue #362): HTTParty sets no default timeout either, so
+        # a stalled server hangs the calling thread/worker indefinitely.
+        # Net::HTTP already defaults open_timeout/read_timeout to 60s,
+        # so only HTTParty is in scope. `include HTTParty` + bare
+        # get/post calls are left out: bare `get(` is also a Sinatra
+        # route definition, so flagging it would false-positive.
+        # _rb_call_args collects parenthesised calls across physical
+        # lines, so a timeout: on a continuation line still counts.
+        code_lines = [_code_line(line, "rb") for line in ctx.lines]
+        pat = r"\bHTTParty\.(get|post|put|patch|delete|head|options)"
+        for i in range(1, len(ctx.lines) + 1):
+            for m, args in _rb_call_args(ctx, i, pat, code_lines):
+                if not m.group(0).rstrip().endswith("("):
+                    continue  # command-style call; only HTTParty.<verb>( is in scope
+                if _in_string(code_lines[i - 1], m.start(), "rb"):
+                    continue  # sink-shaped text inside a string literal
+                if re.search(r"\btimeout\s*(?::|=>)", args):
+                    continue
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "HTTParty call without a timeout", i,
+                    "An HTTParty call with no timeout can hang forever on "
+                    "a stalled connection, piling up workers/threads "
+                    "until the service stops responding. HTTParty sets "
+                    "no default timeout.",
+                    "Pass an explicit timeout:, e.g. timeout: 10, sized "
+                    "to the slowest legitimate response."))
+        return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\brequests\.(get|post|put|delete|head|options|"
                       r"patch|request)\s*\(", line)
@@ -11708,7 +12245,7 @@ RULES = [
     ("EVAL006", ("py",), rule_EVAL006),
     ("EVAL009", ("php",), rule_EVAL009),
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
-    ("AUTH001", ("js", "py", "go"), rule_AUTH001),
+    ("AUTH001", ("js", "py", "go", "php", "cs"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
@@ -11753,7 +12290,7 @@ RULES = [
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
-    ("TIMEOUT001", ("py",), rule_TIMEOUT001),
+    ("TIMEOUT001", ("py", "rb"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
     ("EXC001", ("py", "js", "php"), rule_EXC001),
     ("ASSERT001", ("py", "php"), rule_ASSERT001),
@@ -14503,7 +15040,8 @@ def build_parser():
     s.add_argument("--history", action="store_true",
                    help="scan the git HISTORY (all refs) of the target "
                         "repo instead of its working tree — catches "
-                        "secrets that were committed and later removed")
+                        "secrets that were committed and later removed; "
+                        "cannot be combined with --diff (issue #493)")
     s.add_argument("--stdin-lang", default=None, metavar="LANG",
                    choices=["cs", "docker", "go", "js", "php", "py", "rb",
                             "tf", "yaml"],
@@ -14734,6 +15272,18 @@ def main(argv=None):
         # A diff-filtered baseline looks complete but leaves every
         # pre-existing finding unsuppressed (issue #496).
         print("loophalt: --write-baseline cannot be combined with --diff",
+              file=sys.stderr)
+        return 2
+
+    if getattr(args, "history", False) and getattr(args, "diff", None):
+        # --history findings live under a temp tree, so the --diff
+        # changed-line filter can never match them (issue #493): the
+        # combined run reported "No loophalts found" (exit 0) even
+        # when the history held findings. The two flags also compare
+        # different line-number spaces — blob versions vs the ref's
+        # version — so there is no correct combined semantics to
+        # implement yet; reject loudly instead of reporting clean.
+        print("loophalt: --history cannot be combined with --diff",
               file=sys.stderr)
         return 2
 

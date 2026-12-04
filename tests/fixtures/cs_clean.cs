@@ -62,3 +62,24 @@ public class Clean
         app.Run();
     }
 }
+
+// AUTH001 clean: authorized controller on a sensitive route
+[Authorize(Roles = "Admin")]
+[Route("admin/users")]
+public class CleanAdminController : ControllerBase
+{
+    public IActionResult ListUsers()
+    {
+        return Ok();
+    }
+}
+
+// AUTH001 clean: no [Authorize] needed on a non-sensitive route
+[Route("api/public")]
+public class PublicController : ControllerBase
+{
+    public IActionResult Index()
+    {
+        return Ok();
+    }
+}

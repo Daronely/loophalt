@@ -21,8 +21,7 @@ def page():
 @app.route("/c")
 def cookies():
     resp = make_response("ok")
-    resp.set_cookie("session", "abc123", httponly=True, secure=True,
-                    samesite="Lax")
+    resp.set_cookie("session", "abc123", httponly=True, secure=True, samesite="Lax")
     resp.headers["X-Frame-Options"] = "DENY"
     return resp
 

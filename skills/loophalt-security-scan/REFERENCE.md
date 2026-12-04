@@ -62,7 +62,7 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | EVAL004 | CWE-95 | rb |
 | EVAL009 | CWE-94 | php |
 | SSRF001 | CWE-918 | js,py,go,php,rb |
-| AUTH001 | CWE-306 | js,py,go |
+| AUTH001 | CWE-306 | js,py,go,php,cs |
 | CORS001 | CWE-942 | js,py,go,php |
 | JWT001 | CWE-347 | js,py,php |
 | TLS001 | CWE-295 | js,py,php,rb |
@@ -105,7 +105,7 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | PERM001 | CWE-732 | js,py,go,php,rb |
 | BIND001 | CWE-200 | js,py,go,php,rb |
 | SSH001 | CWE-295 | js,py,go,php,rb |
-| TIMEOUT001 | CWE-400 | py |
+| TIMEOUT001 | CWE-400 | py, rb |
 | DOS001 | CWE-400 | go |
 | EXC001 | CWE-703 | py,js,php |
 | ASSERT001 | CWE-617 | py |
