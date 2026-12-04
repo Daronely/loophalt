@@ -18,7 +18,7 @@ This project is tested with BrowserStack.
 **Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
 crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, Rust, C#
-and Dockerfiles, plus Terraform and Kubernetes manifests**. 113 rules, taint tracking, SARIF output — one Python file,
+and Dockerfiles, plus Terraform and Kubernetes manifests**. 115 rules, taint tracking, SARIF output — one Python file,
 no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
@@ -406,7 +406,7 @@ Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (113)
+## Rules (115)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -445,7 +445,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cmd005"></a>CMD005 | critical | Ruby `system`/backticks/`exec`/`Open3` with interpolated or tainted command (critical) or dynamic command of unknown origin (high) |
 | <a name="rule-cmd006"></a>CMD006 | critical | C# `Process.Start` / `ProcessStartInfo` with user-controlled input, especially `cmd.exe /c` / `powershell` (critical for a shell, high for a tainted argument) |
 | <a name="rule-cmd007"></a>CMD007 | critical | Rust `Command::new("sh").arg("-c", …)` with tainted input (critical) / tainted program or argument (high) |
-| <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path (JS/TS, Python, Go, PHP, Ruby `File.read`/`File.open`/`IO.read`/`send_file`, Rust `fs::read`/`File::open`) |
+| <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path (JS/TS, Python `open()` / Flask `send_file` / `send_from_directory`, Go, PHP, Ruby `File.read`/`File.open`/`IO.read`/`send_file`, Rust `fs::read`/`File::open`) |
 | <a name="rule-path002"></a>PATH002 | medium | `..` traversal combined with user input |
 | <a name="rule-path003"></a>PATH003 | high | Predictable temp file name via `tempfile.mktemp()` (Python) |
 | <a name="rule-rand001"></a>RAND001 | medium | `Math.random()` for tokens/secrets (JS) |
@@ -454,6 +454,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cry001"></a>CRY001 | high | MD5 for password hashing |
 | <a name="rule-cry002"></a>CRY002 | high | SHA-1 for password hashing |
 | <a name="rule-cry006"></a>CRY006 | high | SHA-256/SHA-512 for password hashing |
+| <a name="rule-cry007"></a>CRY007 | high | Weak bcrypt/argon2 cost factor (rounds < 10; rounds <= 4 is high) |
 | <a name="rule-cry003"></a>CRY003 | medium | DES / 3DES cipher use |
 | <a name="rule-cry004"></a>CRY004 | medium | Hardcoded IV |
 | <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |
@@ -462,6 +463,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-eval004"></a>EVAL004 | critical | Ruby `eval`/`instance_eval` with dynamic input |
 | <a name="rule-eval005"></a>EVAL005 | high | Node `vm` module executes user-controlled code (`vm.runInNewContext` / `runInThisContext` / `runInContext` / `compileFunction`) |
 | <a name="rule-eval006"></a>EVAL006 | critical | Python dynamic import (`importlib.import_module` / `__import__`) of a user-controlled module name |
+| <a name="rule-eval008"></a>EVAL008 | critical | JS dynamic `require()` / `import()` of a user-controlled module name |
 | <a name="rule-eval009"></a>EVAL009 | critical | PHP `create_function()` with user-controlled code (eval in disguise) |
 | <a name="rule-disp001"></a>DISP001 | high | Dynamic dispatch on user-controlled input — Ruby `send`/`public_send`/`__send__` with a user-controlled method name, or `.constantize` on a user-controlled class name; PHP `call_user_func()` / `call_user_func_array()` with a tainted callable, variable method calls (`$obj->$method()`), and variable variables (`$$var` / `${$var}`) (literal and allowlisted names stay silent) |
 | <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input |
@@ -473,7 +475,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-err001"></a>ERR001 | medium | Stack traces / exception details sent to client |
 | <a name="rule-proto001"></a>PROTO001 | high | Prototype pollution via deep-merge of user input (JS/TS) |
 | <a name="rule-deser001"></a>DESER001 | high | Unsafe deserialization (`pickle`, `shelve`, `unserialize`, `yaml.load`) — PHP `unserialize()` on dynamic data of unknown origin is medium |
-| <a name="rule-nosql001"></a>NOSQL001 | high | NoSQL injection — input flowing into MongoDB-style queries (JS/TS, Python, PHP, Go mongo-driver) |
+| <a name="rule-nosql001"></a>NOSQL001 | high | NoSQL injection — input flowing into MongoDB-style queries (JS/TS, Python, PHP, Go mongo-driver, C# MongoDB.Driver) |
 | <a name="rule-xxe001"></a>XXE001 | high | XML external entity — XML parsers without hardening |
 | <a name="rule-redir001"></a>REDIR001 | medium | Open redirect — target taken from user input (JS/TS, Python, Go, PHP, Ruby `redirect_to`) |
 | <a name="rule-zip001"></a>ZIP001 | high | Zip Slip — archive extraction without path validation (Go: `archive/zip` / `archive/tar` member names; Ruby: rubyzip `entry.extract` / `zip.extract` with entry-name paths) |

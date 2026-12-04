@@ -263,3 +263,16 @@ window.postMessage({ token: token }, '*'); // MSG001
 
 // --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
 const ftp = require('ftp'); // CLEAR001
+
+// --- Issue #484: CRY007 weak bcrypt cost factor ---
+const weakHash = bcrypt.hash(password, 4); // CRY007
+
+// --- Issue #370: EVAL008 — JS dynamic require / import of user-controlled module ---
+app.get('/plugin', (req, res) => {
+  const name = req.query.mod; // tainted
+  const plugin = require(name); // EVAL008 (tainted)
+  const other = require(`./plugins/${name}`); // EVAL008 (interpolated)
+  const dyn = import(name); // EVAL008 (tainted)
+  const concat = require('./plugins/' + name); // EVAL008 (concatenated)
+  res.send('ok');
+});

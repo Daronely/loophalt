@@ -91,6 +91,9 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
+# v22: PATH001/PATH002 now check Flask send_file / send_from_directory
+# (issue #487), so previously silent Flask file-serving sinks are now
+# reported and caches need rescanning.
 CACHE_VERSION = 23
 
 # Home of the rule docs: the README rules table carries one named anchor
@@ -531,31 +534,31 @@ ASSIGN_PATTERNS = {
         r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?![=>])(.+)",
     ],
     "py": [
-        r"([A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "go": [
-        r"([A-Za-z_]\w*)\s*:?=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*:?=\s*(.+)",
     ],
     "php": [
-        r"(\$[A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)(\$[A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "rb": [
         # sigiled (@ivar, @@cvar, $gvar) and bare locals; `||=`/`&&=`
         # conditional assignment counts as a source assignment too.
-        r"([@$]{1,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
-        r"([A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
+        r"(?<!\w)([@$]{1,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
     ],
     # C#: `string id = Request.Query["id"];` / `var x = ...` — the type
     # prefix is skipped by the search, which lands on `id = ...`.
     # Same shape as Java (issue #22) and Python.
     "cs": [
-        r"([A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "rs": [
         # let x = ... / let mut x: Type = ... (type annotation optional)
         r"let\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(.+)",
         # plain re-assign: x = ...
-        r"([A-Za-z_]\w*)\s*=\s*(?![=>])(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(?![=>])(.+)",
     ],
 }
 
@@ -5067,10 +5070,36 @@ def rule_CMD007(ctx):
 # PATH — path traversal / local file inclusion
 # ---------------------------------------------------------------------------
 
+def _py_uses_flask(ctx):
+    """True when the file imports Flask (issue #487).
+
+    send_file / send_from_directory are Flask helpers; a bare call in a
+    file that never imports Flask is some other function of the same
+    name and must stay silent. Mirrors the sqlalchemy.text gate in
+    _sqli_py: `import flask` counts, as does
+    `from flask import ... send_file` / `... send_from_directory`.
+    """
+    if _py_imports_module(ctx.lines, "flask"):
+        return True
+    return any(
+        re.search(
+            r"^\s*from\s+flask[\w.]*\s+import\b[^#]*"
+            r"\b(send_file|send_from_directory)\b",
+            line)
+        for line in ctx.lines)
+
+
 FILE_SINKS = {
     "js": [r"(?:fs\.)?(readFile|readFileSync|writeFile|writeFileSync|"
            r"createReadStream|createWriteStream)\s*\("],
-    "py": [r"(?<![\w.])open\s*\("],
+    # Python (issue #487): Flask's send_file(path) and
+    # send_from_directory(directory, filename) serve a file chosen by
+    # the caller — the standard way a Flask app serves user-chosen
+    # files. The Flask gate in rule_PATH001 / rule_PATH002 keeps an
+    # unrelated local helper of the same name silent.
+    "py": [r"(?<![\w.])open\s*\(",
+           r"(?<![\w.])send_file\s*\(",
+           r"(?<![\w.])send_from_directory\s*\("],
     "go": [r"(?:os|ioutil)\.(Open|OpenFile|ReadFile|WriteFile|Create)\s*\("],
     "php": [r"(?i)\b(file_get_contents|file_put_contents|fopen|readfile|"
             r"include|include_once|require|require_once)\s*\(?"],
@@ -5154,6 +5183,7 @@ def rule_PATH001(ctx):
             if hit is not None:
                 out.append(hit)
         return out
+    flask = _py_uses_flask(ctx) if ctx.lang == "py" else False
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -5172,6 +5202,18 @@ def rule_PATH001(ctx):
                 # PHP allows paren-less: include $file; / require "x.php";
                 rest = line[m.end():].strip().rstrip(";").strip()
                 args = rest if rest else None
+            if ctx.lang == "py" and fname in ("send_file",
+                                               "send_from_directory"):
+                # Flask-only sinks (issue #487). Only the second
+                # argument of send_from_directory is the
+                # user-controlled filename — the first is the trusted
+                # base directory and must not by itself trigger.
+                if not flask:
+                    continue
+                if fname == "send_from_directory":
+                    parts = _split_top_level_args(args) if args else []
+                    args = (parts[1].strip()
+                            if len(parts) > 1 else None)
             if args is None or is_string_literal(args):
                 continue
             taint_var, taint_src = ctx.flow(args, i)
@@ -5196,6 +5238,7 @@ def rule_PATH001(ctx):
 def rule_PATH002(ctx):
     """'..' traversal sequence combined with user input."""
     out = []
+    flask = _py_uses_flask(ctx) if ctx.lang == "py" else False
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -5214,6 +5257,18 @@ def rule_PATH002(ctx):
                 # PHP allows paren-less: include $file;
                 rest = line[m.end():].strip().rstrip(";").strip()
                 args = rest if rest else None
+            if ctx.lang == "py" and fname in ("send_file",
+                                               "send_from_directory"):
+                # Flask-only sinks (issue #487). Only the second
+                # argument of send_from_directory is the
+                # user-controlled filename — the first is the trusted
+                # base directory and must not by itself trigger.
+                if not flask:
+                    continue
+                if fname == "send_from_directory":
+                    parts = _split_top_level_args(args) if args else []
+                    args = (parts[1].strip()
+                            if len(parts) > 1 else None)
             if args is None or ".." not in args:
                 continue
             taint_var, taint_src = ctx.flow(args, i)
@@ -5476,6 +5531,118 @@ def rule_CRY006(ctx):
                 "password hashes fall to brute force.",
                 "Use bcrypt, scrypt or Argon2id (never fast hashes) for passwords."))
     return findings
+
+
+def rule_CRY007(ctx):
+    """Weak bcrypt/argon2 cost factor (fixes #484)."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "py":
+            m = re.search(
+                r"\bbcrypt\.gensalt\s*\(\s*(?:rounds\s*=\s*)?(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial cost factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the cost: bcrypt.gensalt(rounds=12) or "
+                            "higher (OWASP recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low cost factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the cost: bcrypt.gensalt(rounds=12) or "
+                            "higher (OWASP recommends at least 10)."))
+                continue
+            if re.search(r"\bargon2\.PasswordHasher\s*\(", line):
+                tm = re.search(r"time_cost\s*=\s*(\d+)", line)
+                mm = re.search(r"memory_cost\s*=\s*(\d+)", line)
+                if tm and int(tm.group(1)) < 2:
+                    out.append(ctx.hit(
+                        "CRY007", "medium",
+                        f"argon2 time cost {tm.group(1)} (below the "
+                        f"recommended minimum of 2)", i,
+                        "An Argon2 hasher with time_cost below 2 does too "
+                        "little work — password hashes fall to brute force.",
+                        "Raise argon2 to at least time_cost=2 and "
+                        "memory_cost=19456 (OWASP minimums)."))
+                elif mm and int(mm.group(1)) < 19456:
+                    out.append(ctx.hit(
+                        "CRY007", "medium",
+                        f"argon2 memory cost {mm.group(1)} KiB (below the "
+                        f"recommended minimum of 19456 KiB)", i,
+                        "An Argon2 hasher with memory_cost below 19456 KiB "
+                        "does too little work — password hashes fall to "
+                        "brute force.",
+                        "Raise argon2 to at least time_cost=2 and "
+                        "memory_cost=19456 (OWASP minimums)."))
+        elif ctx.lang == "js":
+            m = re.search(
+                r"\bbcrypt(?:js)?\.(?:hash|genSalt)(?:Sync)?\s*\(\s*"
+                r"[^,]+,\s*(\d+)", line)
+            if not m:
+                m = re.search(
+                    r"\bbcrypt(?:js)?\.genSalt(?:Sync)?\s*\(\s*(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial cost factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the cost: bcrypt.hash(pw, 12) or higher "
+                            "(OWASP recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low cost factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the cost: bcrypt.hash(pw, 12) or higher "
+                            "(OWASP recommends at least 10)."))
+        elif ctx.lang == "cs":
+            m = re.search(
+                r"\bBCrypt\.HashPassword\s*\(\s*[^,]+,\s*"
+                r"(?:workFactor\s*[:=]\s*)?(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt work factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial work factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the work factor: "
+                            "BCrypt.HashPassword(pw, 12) or higher (OWASP "
+                            "recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt work factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low work factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the work factor: "
+                            "BCrypt.HashPassword(pw, 12) or higher (OWASP "
+                            "recommends at least 10)."))
+    return out
 
 
 def rule_CRY003(ctx):
@@ -5802,6 +5969,54 @@ def rule_EVAL006(ctx):
                 "arbitrary code execution.",
                 "Never import a user-controlled module name. Use an "
                 "allowlist of permitted modules and import only those.",
+                taint=_taint_note(taint_var, taint_src, name)))
+    return out
+
+
+def rule_EVAL008(ctx):
+    """JS dynamic require / import of a user-controlled module name (issue #370)."""
+    out = []
+    sinks = [
+        ("require", r"(?<![\w.])require"),
+        ("import", r"(?<![\w.])import"),
+    ]
+    for i, line in enumerate(ctx.lines, 1):
+        for name, pat in sinks:
+            if not re.search(pat + r"\s*\(", line):
+                continue
+            args = call_args(line, pat)
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            first = first.strip()
+            if not first:
+                continue
+            if is_string_literal(first):
+                continue
+            # is_single_string_literal() treats a template literal as one
+            # literal even when it interpolates ${...}, so an interpolated
+            # template must not be skipped here.
+            if is_single_string_literal(first) and "${" not in first:
+                continue
+            taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (
+                re.search(r"\$\{", first) is not None
+                or re.search(r"""['"`]\s*\+\s*|\+\s*['"`]""", first) is not None
+                or first in ctx.formatted_at(i)
+            )
+            if not (dynamic or taint_var or taint_src):
+                continue
+            out.append(ctx.hit(
+                "EVAL008", "critical",
+                "Dynamic require / import of user-controlled module",
+                i,
+                "require() and dynamic import() load and execute an "
+                "arbitrary module — a user-controlled module name gives "
+                "arbitrary code execution.",
+                "Never require or import a user-controlled module name. "
+                "Use an allowlist of permitted modules and load only those.",
                 taint=_taint_note(taint_var, taint_src, name)))
     return out
 
@@ -7538,6 +7753,13 @@ _NOSQL_SINKS = {
     "go": r"\.(Find|FindOne|FindOneAndUpdate|FindOneAndDelete|"
           r"FindOneAndReplace|UpdateOne|UpdateMany|DeleteOne|DeleteMany|"
           r"ReplaceOne|Aggregate|CountDocuments)\s*\(",
+    # C# (MongoDB.Driver, issue #473): same method set as Go, plus
+    # BsonDocument.Parse, which turns a raw string straight into the
+    # query document — user input there is injection by construction.
+    "cs": r"\.(Find|FindOne|FindOneAndUpdate|FindOneAndDelete|"
+          r"FindOneAndReplace|UpdateOne|UpdateMany|DeleteOne|DeleteMany|"
+          r"ReplaceOne|Aggregate|CountDocuments)\s*\(|"
+          r"BsonDocument\.Parse\s*\(",
 }
 
 # PHP scalar casts of a superglobal read ((int)$_GET['x'], intval($_GET['x'])):
@@ -7824,6 +8046,12 @@ def rule_NOSQL001(ctx):
     # the file imports mongo-driver (issue #157 review #10). Checking
     # the receiver's type is a separate design decision, not done here.
     if ctx.lang == "go" and not any("mongo-driver" in l for l in ctx.lines):
+        return out
+    # Same gate for C#: .Find/.FindOne/... exist on other types too, so
+    # only files using the MongoDB driver are in scope (issue #473).
+    if ctx.lang == "cs" and not any(
+            s in l for l in ctx.lines
+            for s in ("MongoDB.Driver", "IMongoCollection<", "MongoClient")):
         return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(sink, line)
@@ -12197,7 +12425,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 113 rules
+# Rule registry — 115 rules
 
 # ---------------------------------------------------------------------------
 
@@ -12235,6 +12463,7 @@ RULES = [
     ("CRY001", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY001),
     ("CRY002", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY002),
     ("CRY006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY006),
+    ("CRY007", ("js", "py", "cs"), rule_CRY007),
     ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
@@ -12243,6 +12472,7 @@ RULES = [
     ("EVAL004", ("rb",), rule_EVAL004),
     ("EVAL005", ("js",), rule_EVAL005),
     ("EVAL006", ("py",), rule_EVAL006),
+    ("EVAL008", ("js",), rule_EVAL008),
     ("EVAL009", ("php",), rule_EVAL009),
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go", "php", "cs"), rule_AUTH001),
@@ -12253,7 +12483,7 @@ RULES = [
     ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
     ("DESER001", ("js", "py", "php"), rule_DESER001),
-    ("NOSQL001", ("js", "py", "php", "go"), rule_NOSQL001),
+    ("NOSQL001", ("js", "py", "php", "go", "cs"), rule_NOSQL001),
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
@@ -12383,11 +12613,11 @@ RULE_CWE = {
     "RAND004": "CWE-338", "RAND005": "CWE-338",
     # Weak / broken crypto (CWE-327); hardcoded IV (CWE-329);
     # password hashing (CWE-916).
-    "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY006": "CWE-916", "CRY003": "CWE-327",
+    "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY006": "CWE-916", "CRY007": "CWE-916", "CRY003": "CWE-327",
     "CRY004": "CWE-329", "CRY005": "CWE-327",
     # Code / eval injection (CWE-95); PHP external variable
     # modification (CWE-473); template injection (CWE-1336).
-    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL005": "CWE-95", "EVAL006": "CWE-706", "EVAL009": "CWE-94", "SSTI001": "CWE-1336",
+    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL005": "CWE-95", "EVAL006": "CWE-706", "EVAL008": "CWE-706", "EVAL009": "CWE-94", "SSTI001": "CWE-1336",
     "SSRF001": "CWE-918",
     "AUTH001": "CWE-306",
     "CORS001": "CWE-942", "CORS002": "CWE-942",
@@ -12767,7 +12997,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 113 rules, fired or not) stays fast. Returns {} when the file
+    all 115 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META

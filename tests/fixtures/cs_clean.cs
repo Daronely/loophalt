@@ -8,6 +8,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Web;
+using MongoDB.Bson;
+using MongoDB.Driver;
 
 public class Clean
 {
@@ -34,6 +36,7 @@ public class Clean
         handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, errors) => errors == SslPolicyErrors.None;
 
         var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper"));
+        var strongHash = BCrypt.Net.BCrypt.HashPassword(password, 12); // CRY007-safe: recommended cost
         var checksum = MD5.Create().ComputeHash(File.ReadAllBytes("logo.png"));
 
         var stream = Request.Body;
@@ -43,6 +46,12 @@ public class Clean
         var first = args[0];
         Console.WriteLine(input);
         Console.WriteLine(first);
+
+        // NOSQL001 clean (issue #473): literal filter only, no user input
+        var client = new MongoClient("mongodb://localhost");
+        var users = client.GetDatabase("app").GetCollection<User>("users");
+        var safeUser = users.Find(Builders<User>.Filter.Eq(u => u.Id, "507f1f77bcf86cd799439011")).FirstOrDefault();
+        var doc = BsonDocument.Parse("{ \"_id\": \"507f1f77bcf86cd799439011\" }");
     }
 
     public void ConfigureApp(string[] args)

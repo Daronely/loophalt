@@ -287,7 +287,7 @@ EXPECTED = {
                    "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
                    "LDAP001", "CSRF001", "HDR001", "DESER001", "DBG001",
                    "CRY002", "CRY003", "SEC003", "SEC004", "XPATH001", "CRY006", "EVAL005",
-                   "EXTRACT001", "LS001", "MSG001", "CLEAR001"},
+                   "EXTRACT001", "LS001", "MSG001", "CLEAR001", "CRY007", "EVAL008"},
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
@@ -298,7 +298,7 @@ EXPECTED = {
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006",
                    "CRY003", "CRY004", "XPATH001", "CRY006", "EXTRACT001", "SSH001", "ASSERT001",
-                   "CLEAR001"},
+                   "CLEAR001", "CRY007"},
     "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
@@ -332,8 +332,8 @@ EXPECTED = {
                      "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
-                   "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006",
-                   "AUTH001", "HDR001"},
+                   "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006", "CRY007",
+                   "AUTH001", "NOSQL001", "HDR001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001"},
@@ -355,7 +355,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (278 of 303 supported pairs).
+# 2026-12-04 against current main (285 of 310 supported pairs).
 # EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -379,7 +379,8 @@ PINNED_MATRIX = {
     ("CRY004", "js"), ("CRY004", "php"), ("CRY004", "py"), ("CRY005", "go"),
     ("CRY005", "js"), ("CRY005", "php"), ("CRY005", "py"), ("CRY006", "cs"),
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
-    ("CRY006", "rb"), ("CRY006", "rs"), ("CSRF001", "go"), ("CSRF001", "js"),
+    ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "js"),
+    ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
     ("CSRF001", "py"), ("DBG001", "go"), ("DBG001", "js"), ("DBG001", "php"),
     ("DBG001", "py"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
@@ -388,7 +389,7 @@ PINNED_MATRIX = {
     ("ERR001", "go"), ("ERR001", "js"), ("ERR001", "php"), ("ERR001", "py"), ("ERR001", "rb"),
     ("EVAL001", "go"), ("EVAL001", "js"), ("EVAL001", "php"), ("EVAL001", "py"),
     ("EVAL002", "js"), ("EVAL003", "php"), ("EVAL004", "rb"), ("EVAL005", "js"),
-    ("EVAL006", "py"), ("EVAL009", "php"), ("EXC001", "js"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
+    ("EVAL006", "py"), ("EVAL008", "js"), ("EVAL009", "php"), ("EXC001", "js"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
     ("HDR001", "go"), ("HDR001", "js"), ("HDR001", "php"), ("HDR001", "py"),
     ("HDR001", "cs"), ("JWT001", "go"), ("JWT001", "js"), ("JWT001", "php"), ("JWT001", "py"),
     ("JWT002", "go"), ("JWT002", "js"), ("JWT002", "php"), ("JWT002", "py"),
@@ -396,7 +397,7 @@ PINNED_MATRIX = {
     ("KUB004", "yaml"), ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"),
     ("LDAP001", "rb"), ("LOG001", "go"), ("LOG001", "js"), ("LOG001", "php"),
     ("LOG001", "py"), ("LOG001", "rb"), ("LS001", "js"), ("MASS001", "rb"), ("MSG001", "js"),
-    ("NOSQL001", "go"), ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"),
+    ("NOSQL001", "cs"), ("NOSQL001", "go"), ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"),
     ("PATH001", "go"), ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"), ("PATH001", "rb"),
     ("PATH001", "rs"), ("PATH002", "go"), ("PATH002", "js"), ("PATH002", "php"),
     ("PATH002", "py"), ("PATH002", "rs"), ("PATH003", "py"), ("PERM001", "rs"),
@@ -460,6 +461,7 @@ class TestFixtures(unittest.TestCase):
         rules = [
             ("tempfile", "tempfile.mktemp()", "PATH003"),
             ("sqlalchemy", 'sqlalchemy.text("SELECT * FROM t WHERE id = " + uid)', "SQLI002"),
+            ("flask", 'send_file(request.args.get("f"))', "PATH001"),
         ]
         imports = [
             ("import {module}", True),
@@ -843,6 +845,65 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual({f["severity"] for f in findings
                           if f["rule_id"] == "REDOS002"}, {"high"})
 
+    def test_path001_flask(self):
+        """PATH001 (issue #487): Flask send_file / send_from_directory
+        fire on a user-controlled path and stay silent on a fixed
+        literal path, on a tainted base directory with a fixed
+        filename, and without a Flask import."""
+        _code, findings = scan(os.path.join(FIX, "path_py.py"))
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        with open(os.path.join(FIX, "path_py.py"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# PATH001" in line
+        }
+        self.assertEqual(path_lines, expected_lines,
+                         "Flask file sinks must fire exactly on the "
+                         "marked lines")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "PATH001"}, {"high"})
+        path2_lines = {f["line"] for f in findings
+                       if f["rule_id"] == "PATH002"}
+        expected2_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# PATH002" in line
+        }
+        self.assertEqual(path2_lines, expected2_lines,
+                         "the '..' split must fire PATH002, not PATH001")
+        # No Flask import anywhere: a local helper of the same name
+        # stays silent even with a tainted argument.
+
+        code = (
+            "def send_file(path):\n"                            # 1
+            "    return path\n"                                # 2
+            "p = request.args.get('f')\n"                       # 3
+            "send_file(p)\n"                                    # 4 silent
+            "send_from_directory('/srv/files', p)\n"            # 5 silent
+        )
+        findings = self._scan_source(code, ".py")
+        self.assertEqual(findings, [],
+                         "Flask sinks without a Flask import must stay "
+                         "silent")
+        # With a Flask import: a tainted base directory with a fixed
+        # filename stays silent, a fixed literal stays silent, and a
+        # tainted filename fires.
+        code = (
+            "from flask import send_file, send_from_directory\n"  # 1
+            "p = request.args.get('f')\n"                        # 2
+            "send_from_directory(p, 'report.pdf')\n"             # 3 silent
+            "send_file('static/report.pdf')\n"                   # 4 silent
+            "send_from_directory('/srv/files', p)\n"             # 5 PATH001
+        )
+        findings = self._scan_source(code, ".py")
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        self.assertEqual(path_lines, {5},
+                         "only the tainted filename must fire")
+        self.assertEqual({f["line"] for f in findings}, path_lines,
+                         "the snippet must produce no other findings")
+
     def test_ruby_jwt002_interpolation_and_command_calls(self):
         code = (
             'plain = "JWT.decode(token, nil, false)"\n'
@@ -1016,8 +1077,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 113, "SARIF should list all 113 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 113,
+        self.assertEqual(len(rules), 115, "SARIF should list all 115 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 115,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -1051,11 +1112,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 67)
+        self.assertEqual(len(lines), 69)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 47)
-        self.assertEqual(len(warnings), 20)
+        self.assertEqual(len(errors), 48)
+        self.assertEqual(len(warnings), 21)
         for line in lines:
             self.assertRegex(
                 line,
@@ -1088,7 +1149,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 47)
+        self.assertEqual(len(lines), 48)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_severity_filters_whole_run(self):
@@ -1245,12 +1306,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 113 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 115 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 113)
+        self.assertEqual(len(rules), 115)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -1578,7 +1639,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("113 rules total", proc.stdout)
+        self.assertIn("115 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -1789,8 +1850,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 113,
-                         "--rules should list 113 rule IDs")
+        self.assertEqual(len(ids), 115,
+                         "--rules should list 115 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -5032,6 +5093,106 @@ class TestFixtures(unittest.TestCase):
             finally:
                 os.unlink(path)
 
+    def test_cry007_weak_cost_factor(self):
+        """CRY007 (fixes #484): an explicitly low bcrypt/argon2 cost
+        factor fires — high at rounds <= 4, medium at 5-9 — while the
+        recommended cost, the library default, a boundary cost of 10
+        and a non-numeric cost stay silent. The message names the
+        cost found."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = {
+            ".py": ("import bcrypt\n"
+                    "import argon2\n"
+                    "h = bcrypt.hashpw(b\"hunter2\", bcrypt.gensalt(rounds=4))\n"
+                    "h2 = bcrypt.hashpw(b\"x\", bcrypt.gensalt(rounds=8))\n"
+                    "h3 = bcrypt.hashpw(b\"x\", bcrypt.gensalt(4))\n"
+                    "ph = argon2.PasswordHasher(time_cost=1)\n"
+                    "ph2 = argon2.PasswordHasher(memory_cost=8192)\n",
+                    {("CRY007", 3, "high"), ("CRY007", 4, "medium"),
+                     ("CRY007", 5, "high"), ("CRY007", 6, "medium"),
+                     ("CRY007", 7, "medium")}),
+            ".js": ("const bcrypt = require('bcrypt');\n"
+                    "const a = bcrypt.hash(pw, 4);\n"
+                    "const b = bcrypt.hash(pw, 8);\n"
+                    "const c = bcrypt.genSalt(4);\n"
+                    "const d = bcrypt.hashSync(pw, 4);\n",
+                    {("CRY007", 2, "high"), ("CRY007", 3, "medium"),
+                     ("CRY007", 4, "high"), ("CRY007", 5, "high")}),
+            ".cs": ("using System;\n"
+                    "class T {\n"
+                    "    void M(string pw) {\n"
+                    "        var a = BCrypt.Net.BCrypt.HashPassword(pw, 4);\n"
+                    "        var b = BCrypt.Net.BCrypt.HashPassword(pw, 8);\n"
+                    "        var c = BCrypt.Net.BCrypt.HashPassword(pw, workFactor: 4);\n"
+                    "    }\n"
+                    "}\n",
+                    {("CRY007", 4, "high"), ("CRY007", 5, "medium"),
+                     ("CRY007", 6, "high")}),
+        }
+        for suffix, (src, expected) in cases.items():
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = loophalt.scan_file(path)
+                got = {(f.rule_id, f.line, f.severity) for f in findings
+                       if f.rule_id == "CRY007"}
+                self.assertEqual(
+                    got, expected,
+                    f"{suffix}: CRY007 mismatch (got {sorted(got)})")
+            finally:
+                os.unlink(path)
+        # The message names the cost found (issue #484 acceptance).
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write("import bcrypt\n"
+                      "h = bcrypt.hashpw(b\"hunter2\", "
+                      "bcrypt.gensalt(rounds=4))\n")
+            path = tmp.name
+        try:
+            findings = loophalt.scan_file(path)
+            cry007 = [f for f in findings if f.rule_id == "CRY007"]
+            self.assertEqual(len(cry007), 1)
+            self.assertEqual(
+                cry007[0].title,
+                "bcrypt cost factor 4 (below the recommended minimum "
+                "of 10)")
+        finally:
+            os.unlink(path)
+        clean = {
+            ".py": ("import bcrypt\n"
+                    "import argon2\n"
+                    "h = bcrypt.hashpw(b\"x\", bcrypt.gensalt(rounds=12))\n"
+                    "h2 = bcrypt.hashpw(b\"x\", bcrypt.gensalt())\n"
+                    "h3 = bcrypt.hashpw(b\"x\", bcrypt.gensalt(rounds=10))\n"
+                    "ph = argon2.PasswordHasher(time_cost=3, memory_cost=65536)\n"
+                    "ph2 = argon2.PasswordHasher()\n"),
+            ".js": ("const a = bcrypt.hash(pw, 12);\n"
+                    "const b = bcrypt.hash(pw, salt);\n"
+                    "const c = bcrypt.genSalt(12);\n"),
+            # The salt-string overload takes a precomputed salt, not a
+            # cost — CRY007 stays silent (SEC005 may still flag the
+            # literal itself, which is a different rule's business).
+            ".cs": ("var a = BCrypt.Net.BCrypt.HashPassword(pw, 12);\n"
+                    "var b = BCrypt.Net.BCrypt.HashPassword(pw, "
+                    "\"$2a$12$abcdefghijklmnopqrstuv\");\n"
+                    "var c = BCrypt.Net.BCrypt.HashPassword(pw);\n"),
+        }
+        for suffix, src in clean.items():
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = loophalt.scan_file(path)
+                self.assertNotIn(
+                    "CRY007", [f.rule_id for f in findings],
+                    f"{suffix}: CRY007 fired on a safe cost")
+            finally:
+                os.unlink(path)
+
     def test_ruby_review_fixes(self):
         """Ruby review fixes (PR #187): Sourcery/CodeRabbit findings —
         command-style and multiline sinks, $stdin.gets, sigiled vars,
@@ -7620,6 +7781,64 @@ class TestNosqlGo(unittest.TestCase):
         self.assertNotIn("NOSQL001", got)
 
 
+class TestNosqlCs(unittest.TestCase):
+    """NOSQL001 on C# (issue #473): MongoDB.Driver queries only."""
+
+    def _nosql_ids(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app.cs")
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return rule_ids(findings)
+
+    _IMPORTS = ("using MongoDB.Bson;\n"
+                "using MongoDB.Driver;\n"
+                "var client = new MongoClient(\"mongodb://localhost\");\n"
+                "var users = client.GetDatabase(\"app\")"
+                ".GetCollection<User>(\"users\");\n")
+
+    def test_bson_document_parse_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var found = users.Find(BsonDocument.Parse("
+            "Request.Query[\"filter\"])).FirstOrDefault();\n")
+        self.assertIn("NOSQL001", got,
+                      f"expected NOSQL001 (got {sorted(got)})")
+
+    def test_builders_filter_tainted_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var id = Request.Query[\"id\"];\n"
+            "var byId = users.Find(Builders<User>.Filter"
+            ".Eq(u => u.Id, id)).FirstOrDefault();\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_update_one_tainted_filter_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var id = Request.Query[\"id\"];\n"
+            "users.UpdateOne(Builders<User>.Filter"
+            ".Eq(u => u.Id, id), "
+            "Builders<User>.Update.Set(u => u.Name, \"x\"));\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_literal_filter_not_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var safe = users.Find(Builders<User>.Filter"
+            ".Eq(u => u.Id, \"507f1f77bcf86cd799439011\"))"
+            ".FirstOrDefault();\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_no_driver_reference_not_flagged(self):
+        got = self._nosql_ids(
+            "var id = Request.Query[\"id\"];\n"
+            "var repo = new Repo();\n"
+            "var found = repo.Find(id);\n")
+        self.assertNotIn("NOSQL001", got)
+
+
 class TestXpath001(unittest.TestCase):
     """XPATH001 (issue #161): XPath injection via user input in queries
     (Python lxml, JS document.evaluate, PHP DOMXPath::query, Ruby
@@ -8325,8 +8544,10 @@ class TestCache(unittest.TestCase):
         literals and escape()-wrapped values and gained fixture
         coverage (issue #216), and to 21 for comma-separated Python
         imports in PATH003/SQLI002 (issue #524), and to 22 when
-        REDOS002 was ported to Ruby (issue #294), and to 23 when
-        AUTH001 was ported to PHP (issue #164) and HDR001 was ported
+        PATH001/PATH002 started checking Flask send_file /
+        send_from_directory (issue #487) and REDOS002 was
+        ported to Ruby (issue #294), and to 23 when AUTH001 was
+        ported to PHP (issue #164) and HDR001 was ported
         to C# (issue #467); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
@@ -10860,6 +11081,60 @@ class TestIssue141LongLines(unittest.TestCase):
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertEqual(loophalt._strip_strings(text), expected)
+
+
+class TestIssue489AssignPatternLongLine(unittest.TestCase):
+    """Issue #489: the assignment patterns must not go quadratic on a long
+    line. `([A-Za-z_]\w*)\s*=\s*(.+)` was retried from every start position
+    of a long run of word characters, so one 10 KB line cost seconds."""
+
+    def test_single_long_line_scans_quickly(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
+            fh.write("# " + "a" * 10240 + "\n")
+            path = fh.name
+        text = "# " + "a" * 10240
+        # Calibrate on this machine: the unguarded pattern from the issue,
+        # run once over the same text, is the cost the guard must beat. A
+        # relative bound keeps the test stable on slow or loaded runners.
+        unguarded = re.compile(r"([A-Za-z_]\w*)\s*=\s*(.+)")
+        started = time.perf_counter()
+        unguarded.search(text)
+        baseline = time.perf_counter() - started
+        try:
+            started = time.perf_counter()
+            findings = loophalt.scan_file(path)
+            elapsed = time.perf_counter() - started
+        finally:
+            os.unlink(path)
+        self.assertEqual([f.rule_id for f in findings], [],
+                         "a plain comment line must not produce findings")
+        self.assertLess(
+            elapsed, 0.9 * baseline,
+            "scanning a 10 KB single-line file took %.2fs, more than the "
+            "%.2fs the unguarded assignment pattern needs on the same text: "
+            "the assignment patterns backtrack quadratically again"
+            % (elapsed, baseline))
+
+    def test_word_boundary_guard_keeps_ordinary_assignments(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            ("py", 0, "user_id = req.args['id']", "user_id"),
+            ("py", 0, "self.cache = {}", "cache"),
+            ("py", 0, "    total = total + 1", "total"),
+            ("go", 0, "q := fmt.Sprintf(x)", "q"),
+            ("php", 0, "$sql = 'x' . $id;", "$sql"),
+            ("rb", 1, 'q = "x" + id', "q"),
+            ("cs", 0, "string id = Request.Query['id'];", "id"),
+            ("rs", 1, "q = format!(x)", "q"),
+        ]
+        for lang, idx, line, expected in cases:
+            with self.subTest(lang=lang, line=line):
+                found = [m.group(1) for m in
+                         re.finditer(loophalt.ASSIGN_PATTERNS[lang][idx], line)]
+                self.assertIn(expected, found)
 
 
 if __name__ == "__main__":
