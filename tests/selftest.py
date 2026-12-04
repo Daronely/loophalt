@@ -10880,6 +10880,60 @@ class TestIssue141LongLines(unittest.TestCase):
                 self.assertEqual(loophalt._strip_strings(text), expected)
 
 
+class TestIssue489AssignPatternLongLine(unittest.TestCase):
+    """Issue #489: the assignment patterns must not go quadratic on a long
+    line. `([A-Za-z_]\w*)\s*=\s*(.+)` was retried from every start position
+    of a long run of word characters, so one 10 KB line cost seconds."""
+
+    def test_single_long_line_scans_quickly(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
+            fh.write("# " + "a" * 10240 + "\n")
+            path = fh.name
+        text = "# " + "a" * 10240
+        # Calibrate on this machine: the unguarded pattern from the issue,
+        # run once over the same text, is the cost the guard must beat. A
+        # relative bound keeps the test stable on slow or loaded runners.
+        unguarded = re.compile(r"([A-Za-z_]\w*)\s*=\s*(.+)")
+        started = time.perf_counter()
+        unguarded.search(text)
+        baseline = time.perf_counter() - started
+        try:
+            started = time.perf_counter()
+            findings = loophalt.scan_file(path)
+            elapsed = time.perf_counter() - started
+        finally:
+            os.unlink(path)
+        self.assertEqual([f.rule_id for f in findings], [],
+                         "a plain comment line must not produce findings")
+        self.assertLess(
+            elapsed, 0.9 * baseline,
+            "scanning a 10 KB single-line file took %.2fs, more than the "
+            "%.2fs the unguarded assignment pattern needs on the same text: "
+            "the assignment patterns backtrack quadratically again"
+            % (elapsed, baseline))
+
+    def test_word_boundary_guard_keeps_ordinary_assignments(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            ("py", 0, "user_id = req.args['id']", "user_id"),
+            ("py", 0, "self.cache = {}", "cache"),
+            ("py", 0, "    total = total + 1", "total"),
+            ("go", 0, "q := fmt.Sprintf(x)", "q"),
+            ("php", 0, "$sql = 'x' . $id;", "$sql"),
+            ("rb", 1, 'q = "x" + id', "q"),
+            ("cs", 0, "string id = Request.Query['id'];", "id"),
+            ("rs", 1, "q = format!(x)", "q"),
+        ]
+        for lang, idx, line, expected in cases:
+            with self.subTest(lang=lang, line=line):
+                found = [m.group(1) for m in
+                         re.finditer(loophalt.ASSIGN_PATTERNS[lang][idx], line)]
+                self.assertIn(expected, found)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
