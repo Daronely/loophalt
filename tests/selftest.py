@@ -1499,6 +1499,29 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(listing_count.group(1), total.group(1),
                          "action.yml rule count differs from --rules")
 
+    def test_pyproject_rule_count(self):
+        """pyproject.toml's description count equals the scanner's rule
+        count (issue #501), so the next rule addition cannot drift the
+        published package description again."""
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--rules", "."],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 0)
+        total = re.search(r"\b(\d+) rules total\b", proc.stdout)
+        self.assertIsNotNone(total, "--rules output has no rule count")
+        with open(os.path.join(ROOT, "pyproject.toml"),
+                  encoding="utf-8") as fh:
+            pyproject = fh.read()
+        description = re.search(r"^description\s*=\s*\"(.*)\"$",
+                                pyproject, re.MULTILINE)
+        self.assertIsNotNone(description,
+                             "pyproject.toml has no description")
+        stated = re.search(r"\b(\d+) rules\b", description.group(1))
+        self.assertIsNotNone(stated,
+                             "pyproject.toml description has no rule count")
+        self.assertEqual(stated.group(1), total.group(1),
+                         "pyproject.toml rule count differs from --rules")
+
     def test_rules_json_schema(self):
         """`scan --rules --json` emits a valid JSON catalogue (issue
         #149): one object per rule with id, languages, severity, title,
