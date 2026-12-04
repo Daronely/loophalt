@@ -454,6 +454,52 @@ class TestFixtures(unittest.TestCase):
             os.unlink(path)
         return findings
 
+    def test_python_import_lists_enable_import_gated_rules(self):
+        rules = [
+            ("tempfile", "tempfile.mktemp()", "PATH003"),
+            ("sqlalchemy", 'sqlalchemy.text("SELECT * FROM t WHERE id = " + uid)', "SQLI002"),
+        ]
+        imports = [
+            ("import {module}", True),
+            ("import os, {module}", True),
+            ("import os,sys,{module}", True),
+            ("import os as other, {module}", True),
+            ("import {module}, os", True),
+            ("import os, {module}; value = 1", True),
+            ("import\t os,\t{module}", True),
+            ("import {module}_helper", False),
+            ("import os  # {module}", False),
+            ("import other as {module}", False),
+            ("import os, other as {module}", False),
+            ("# import os, {module}", False),
+        ]
+        for module, sink, rule in rules:
+            for template, expected in imports:
+                line = template.format(module=module)
+                with self.subTest(rule=rule, statement=line):
+                    findings = self._scan_source(line + "\n" + sink + "\n", ".py")
+                    self.assertEqual(rule in rule_ids(findings), expected)
+
+    def test_python_import_list_cache_rescans_old_findings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = os.path.join(directory, "imports.py")
+            cache = os.path.join(directory, "cache.json")
+            with open(source, "w", encoding="utf-8") as fh:
+                fh.write('import os, tempfile, sqlalchemy\n'
+                         'tempfile.mktemp()\n'
+                         'sqlalchemy.text("SELECT * FROM t WHERE id = " + uid)\n')
+            scan_json(source, "--cache", cache)
+            with open(cache, encoding="utf-8") as fh:
+                stored = json.load(fh)
+            stored["cache_version"] = 20
+            for entry in stored["entries"].values():
+                entry["findings"] = []
+            with open(cache, "w", encoding="utf-8") as fh:
+                json.dump(stored, fh)
+            _, report = scan_json(source, "--cache", cache)
+            self.assertEqual(report["summary"]["cached"], 0)
+            self.assertTrue({"PATH003", "SQLI002"} <= rule_ids(report["findings"]))
+
     def test_vulnerable_fixtures(self):
         for name, expected in EXPECTED.items():
             with self.subTest(fixture=name):
@@ -7859,12 +7905,13 @@ class TestCache(unittest.TestCase):
         and to 19 when CMD004 was extended to PHP backticks
         (issue #482), and to 20 when XSS007 stopped firing on static
         literals and escape()-wrapped values and gained fixture
-        coverage (issue #216); the version-3
+        coverage (issue #216), and to 21 for comma-separated Python
+        imports in PATH003/SQLI002 (issue #524); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 20,
-                         "CACHE_VERSION must be 20 after the XSS007 rewrite (issue #216)")
+        self.assertEqual(loophalt.CACHE_VERSION, 21,
+                         "CACHE_VERSION must be 21 after the import-list gates change (issue #524)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
