@@ -6868,6 +6868,116 @@ def _auth001_php(ctx):
     return out
 
 
+# C# branch of AUTH001 (ASP.NET Core controllers).
+_AUTH001_CS_ACTION = re.compile(
+    r"\[(HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete|HttpHead|"
+    r"HttpOptions|Route)\s*(?:\(\s*\"([^\"]*)\"[^)]*\))?\s*\]")
+_AUTH001_CS_ROUTE = re.compile(r"\[Route\s*\(\s*\"([^\"]*)\"")
+_AUTH001_CS_AUTHORIZE = re.compile(r"\[Authorize\b")
+_AUTH001_CS_ALLOW_ANON = re.compile(r"\[AllowAnonymous\b")
+_AUTH001_CS_CLASS = re.compile(
+    r"^\s*(?:(?:public|internal|private|protected|sealed|abstract|"
+    r"partial|static)\s+)*class\s+(\w+)")
+_AUTH001_CS_METHOD = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal)\s+)"
+    r"(?:(?:static|async|virtual|override|sealed)\s+)*"
+    r"[\w<>\[\],\s\?]+\s+(\w+)\s*\([^;{}]*\)\s*(?:\{|=>|;|where\b)?")
+
+
+def _auth001_cs(ctx):
+    """C# branch of AUTH001: ASP.NET Core controllers.
+
+    Attributes sit on the lines directly above a class or action, so
+    collect them as pending attributes and consume them at the next
+    class/method declaration. A controller-level ``[Route("admin/...")]``
+    makes every bare action inside it sensitive; an action-level route
+    template (``[HttpGet("admin/users")]``) is sensitive on its own.
+    Flag when neither the controller class nor the action carries
+    ``[Authorize]`` — and flag an action carrying ``[AllowAnonymous]``
+    even when the class is authorized, since that is an explicitly
+    public sensitive route.
+    """
+    out = []
+    classes = []  # [route_template, authorized, name, body_depth|None]
+    pending = []  # attribute lines directly above the next declaration
+    depth = 0
+    for i, raw in enumerate(ctx.lines, 1):
+        line = raw.split("//")[0]
+        stripped = line.strip()
+        while classes and classes[-1][3] is not None and classes[-1][3] > depth:
+            classes.pop()
+        if re.match(r"^\[.*\]\s*$", stripped):
+            pending.append(stripped)
+        elif not stripped:
+            pass  # blank lines do not clear pending attributes
+        else:
+            m = _AUTH001_CS_CLASS.match(line)
+            if m:
+                route = None
+                auth = False
+                for attr in pending:
+                    rm = _AUTH001_CS_ROUTE.search(attr)
+                    if rm:
+                        route = rm.group(1)
+                    if _AUTH001_CS_AUTHORIZE.search(attr):
+                        auth = True
+                pending = []
+                classes.append([route, auth, m.group(1), None])
+                if "{" in line:
+                    classes[-1][3] = depth + line.count("{") - line.count("}")
+            else:
+                mm = _AUTH001_CS_METHOD.match(line)
+                if mm and classes:
+                    route = None
+                    auth = False
+                    anon = False
+                    for attr in pending:
+                        am = _AUTH001_CS_ACTION.search(attr)
+                        if am and am.group(2):
+                            route = am.group(2)
+                        if _AUTH001_CS_AUTHORIZE.search(attr):
+                            auth = True
+                        if _AUTH001_CS_ALLOW_ANON.search(attr):
+                            anon = True
+                    pending = []
+                    cls_route, cls_auth, cls_name, _ = classes[-1]
+                    # constructors share the class name — not actions
+                    if mm.group(1) != cls_name:
+                        effective = route if route is not None else cls_route
+                        if effective is not None and _SENSITIVE_PATH.search("/" + effective):
+                            if anon:
+                                out.append(ctx.hit(
+                                    "AUTH001", "medium",
+                                    "Sensitive route marked [AllowAnonymous]?",
+                                    i,
+                                    "An action under /admin (or similar) is "
+                                    "explicitly marked [AllowAnonymous], so "
+                                    "it is public by design. (Heuristic: "
+                                    "verify manually.)",
+                                    "Remove [AllowAnonymous] from the "
+                                    "sensitive action or add [Authorize]."))
+                            elif not cls_auth and not auth:
+                                out.append(ctx.hit(
+                                    "AUTH001", "medium",
+                                    "Sensitive route without [Authorize]?",
+                                    i,
+                                    "A controller action under /admin (or "
+                                    "similar) shows no [Authorize] on the "
+                                    "action or its controller — it may be "
+                                    "exposed to anonymous users. "
+                                    "(Heuristic: verify manually.)",
+                                    "Add [Authorize] (plus a role/policy "
+                                    "check) to the controller or action."))
+                else:
+                    pending = []
+        delta = line.count("{") - line.count("}")
+        depth += delta
+        for cls in classes:
+            if cls[3] is None and delta > 0:
+                cls[3] = depth
+    return out
+
+
 def rule_AUTH001(ctx):
     """Sensitive route without visible auth middleware (heuristic)."""
     out = []
@@ -6875,6 +6985,8 @@ def rule_AUTH001(ctx):
         return _auth001_go(ctx)
     if ctx.lang == "php":
         return _auth001_php(ctx)
+    if ctx.lang == "cs":
+        return _auth001_cs(ctx)
     for i, line in enumerate(ctx.lines, 1):
         # Express-style: app.get('/admin/...', handler) or with middleware
         m = re.search(
@@ -12064,7 +12176,7 @@ RULES = [
     ("EVAL006", ("py",), rule_EVAL006),
     ("EVAL009", ("php",), rule_EVAL009),
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
-    ("AUTH001", ("js", "py", "go", "php"), rule_AUTH001),
+    ("AUTH001", ("js", "py", "go", "php", "cs"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
