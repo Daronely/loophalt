@@ -91,7 +91,7 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 20
+CACHE_VERSION = 21
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -3539,6 +3539,19 @@ def _sqli_js(ctx):
     return out
 
 
+def _py_imports_module(lines, module):
+    for line in lines:
+        statement = line.split("#", 1)[0].split(";", 1)[0]
+        parts = statement.split(None, 1)
+        if len(parts) != 2 or parts[0] != "import":
+            continue
+        for item in parts[1].split(","):
+            names = item.split()
+            if names and names[0].split(".", 1)[0] == module:
+                return True
+    return False
+
+
 def _sqli_py(ctx):
     # SQLAlchemy text() is a sink only when the file imports it — a bare
     # text() elsewhere (e.g. an lxml element) is not SQL at all. The
@@ -3547,8 +3560,7 @@ def _sqli_py(ctx):
         re.search(r"^\s*from\s+sqlalchemy[\w.]*\s+import\b[^\n#]*\btext\b",
                   line)
         for line in ctx.lines)
-    sa_module = sa_text_imported or any(
-        re.search(r"^\s*import\s+sqlalchemy\b", line) for line in ctx.lines)
+    sa_module = sa_text_imported or _py_imports_module(ctx.lines, "sqlalchemy")
     out = []
     for i, line in enumerate(ctx.lines, 1):
         sink = None
@@ -5213,9 +5225,8 @@ def rule_PATH003(ctx):
     """tempfile.mktemp() returns a predictable name (race/symlink attack)."""
     if ctx.lang != "py":
         return []
-    imported = any(
-        re.search(r"^\s*import\s+tempfile\b", line)
-        or re.search(r"^\s*from\s+tempfile\s+import\b", line)
+    imported = _py_imports_module(ctx.lines, "tempfile") or any(
+        re.search(r"^\s*from\s+tempfile\s+import\b", line)
         for line in ctx.lines
     )
     if not imported:
