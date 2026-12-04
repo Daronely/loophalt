@@ -311,3 +311,13 @@ def load_plugin(request):
     mod = importlib.import_module(name)  # EVAL006 (tainted)
     cls = __import__(name)  # EVAL006 (tainted)
     return mod, cls
+
+# --- Issue #372: positive fixtures for rules that never fired on any fixture ---
+import paramiko
+
+ssh = paramiko.SSHClient()
+ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # SSH001
+
+
+def check_login(user):
+    assert user.is_authenticated  # ASSERT001

@@ -12,3 +12,5 @@
 <%= params[:name].html_safe %> <%# XSS007 %>
 <%= raw(name) %> <%# XSS007 %>
 <%= name.html_safe %> <%# XSS007 %>
+<%= raw(user.bio) %> <%# XSS007 %>
+<%= user.bio.html_safe %> <%# XSS007 %>
