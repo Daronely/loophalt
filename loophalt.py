@@ -8830,6 +8830,11 @@ def rule_LDAP001(ctx):
 _LXML_IMPORT_RE = re.compile(
     r"^\s*(from\s+lxml\b|import\s+lxml\b)")
 
+# A Ruby .xpath( call only counts when the file uses Nokogiri — other
+# libraries can have xpath/search methods too (same gate shape as lxml).
+_NOKOGIRI_RE = re.compile(
+    r"""require\s+['"]nokogiri['"]|Nokogiri::""")
+
 
 def _php_domxpath_vars(lines):
     """Variables assigned `new DOMXPath(...)`.
@@ -8843,6 +8848,49 @@ def _php_domxpath_vars(lines):
         if m:
             out.add(m.group(1))
     return out
+
+
+def _rb_nokogiri_vars(lines):
+    """Variables holding a Nokogiri document or node set.
+
+    Assigned from `Nokogiri::XML` / `Nokogiri::HTML` / `Nokogiri.parse`
+    (or from another Nokogiri query, which returns a node set). Used
+    by rule_XPATH001 to tell a Nokogiri `.search(` / `.at(` apart from
+    the same-named methods on other objects (notably Net::LDAP#search).
+    """
+    out = set()
+    for line in lines:
+        code = _code_line(line, "rb")
+        m = re.search(r"(\w+)\s*=\s*Nokogiri(?:::|\.)", code)
+        if m:
+            out.add(m.group(1))
+            continue
+        m = re.search(
+            r"(\w+)\s*=\s*([\w\]]+)\s*\.\s*"
+            r"(?:xpath|search|at_xpath|at)\s*\(", code)
+        if m and m.group(2) in out:
+            out.add(m.group(1))
+    return out
+
+
+def _rb_nokogiri_receiver(prefix, nokogiri_vars):
+    """True when a call at the end of prefix is on a Nokogiri receiver.
+
+    The direct receiver (`doc.search(`), a `Nokogiri::...` chain, or a
+    chain rooted at a Nokogiri variable (`doc.xpath(...).at(`).
+    """
+    if "Nokogiri::" in prefix:
+        return True
+    # The match starts at the `.`, so the prefix ends with the bare
+    # receiver name (`results = doc`).
+    m = re.search(r"([A-Za-z_]\w*)\s*$", prefix)
+    if m:
+        return m.group(1) in nokogiri_vars
+    m = re.search(
+        r"([A-Za-z_]\w*)\s*\.\s*(?:xpath|search|at_xpath|at)\s*\(", prefix)
+    if m:
+        return m.group(1) in nokogiri_vars
+    return False
 
 
 def _php_query_sink_args(line, domxpath, domxpath_only):
@@ -8884,6 +8932,10 @@ def rule_XPATH001(ctx):
         if not domxpath:
             return out
         sink_pat = None
+    elif ctx.lang == "rb":
+        if not any(_NOKOGIRI_RE.search(l) for l in ctx.lines):
+            return out
+        sink_pat = r"\.(xpath|search|at_xpath|at)\b"
     else:
         return out
     for i, line in enumerate(ctx.lines, 1):
@@ -8892,6 +8944,24 @@ def rule_XPATH001(ctx):
             # the line must not hide a DOMXPath ->query() after it.
             sink_args = _php_query_sink_args(line, domxpath, True)
             sink = "query"
+        elif ctx.lang == "rb":
+            # Nokogiri sinks: .xpath( / .search( / .at_xpath( / .at( —
+            # _rb_call_args collects parenthesised calls across lines
+            # (and command-style calls) on comment-stripped lines, so
+            # a commented-out call never yields. .xpath / .at_xpath are
+            # Nokogiri-specific, but .search / .at are generic names
+            # (Net::LDAP#search takes them too) — those only count on
+            # a known Nokogiri receiver.
+            nokogiri_vars = _rb_nokogiri_vars(ctx.lines)
+            sink_args = []
+            for m, args in _rb_call_args(ctx, i, sink_pat):
+                if m.group(1) in ("search", "at") and not \
+                        _rb_nokogiri_receiver(
+                            _code_line(line, "rb")[:m.start()],
+                            nokogiri_vars):
+                    continue
+                sink_args.append(args)
+            sink = "xpath"
         else:
             args = call_args(line, sink_pat)
             sink_args = [args] if args is not None else []
@@ -8900,18 +8970,29 @@ def rule_XPATH001(ctx):
             first = _first_arg(args).strip()
             # PHP double-quoted strings interpolate $vars, so a
             # "...$user..." literal is dynamic even though the literal
-            # checks say otherwise.
+            # checks say otherwise. Ruby "#{...}" interpolation is the
+            # same shape — _rb_interp_present knows single-quoted
+            # '#{...}' is plain text, not interpolation.
             php_interp = (ctx.lang == "php" and first.startswith('"')
                           and re.search(r"\$[A-Za-z_{]", first) is not None)
+            rb_interp = (ctx.lang == "rb"
+                         and _rb_interp_present(first))
             # is_string_literal alone is fooled by concatenation ('"a" + x'
             # starts and ends with a quote) and is_single_string_literal
             # alone is fooled by JS template interpolation, so both must
             # agree.
-            if (not php_interp and is_string_literal(first)
+            if (not php_interp and not rb_interp
+                    and is_string_literal(first)
                     and is_single_string_literal(first)):
                 continue  # static expression; also the lxml $var binding
-            taint_var, taint_src = ctx.flow(first, i)
-            dynamic = (taint_var or taint_src or php_interp
+            if rb_interp:
+                # Check each interpolated expression on its own, so a
+                # tainted name inside #{...} flows but a literal word
+                # does not (same as rule_CMD005).
+                taint_var, taint_src = _rb_interp_flow(ctx, first, i)
+            else:
+                taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (taint_var or taint_src or php_interp or rb_interp
                        or re.match(r"""f['"]""", first) is not None
                        or re.search(r"""['"`]\s*%\s*(\(|\w)""", first)
                        is not None
@@ -8922,6 +9003,18 @@ def rule_XPATH001(ctx):
                        or "${" in first
                        or first in ctx.formatted_at(i))
             if dynamic:
+                if ctx.lang == "rb":
+                    fix = ("Bind variables instead of interpolating "
+                           "input (Nokogiri xpath() supports bound "
+                           "variables) and validate values against an "
+                           "allowlist; never concat raw input into the "
+                           "expression.")
+                else:
+                    fix = ("Bind variables instead of interpolating input "
+                           "(lxml xpath() with $variables, or a "
+                           "parameterised query) and validate values "
+                           "against an allowlist; never concat raw input "
+                           "into the expression.")
                 out.append(ctx.hit(
                     "XPATH001", "high",
                     "XPath injection via user input", i,
@@ -8929,10 +9022,7 @@ def rule_XPATH001(ctx):
                     "attackers break out of a string literal (' or "
                     "'1'='1) and read arbitrary nodes — the same "
                     "injection shape as SQLi, against an XML document.",
-                    "Bind variables instead of interpolating input (lxml "
-                    "xpath() with $variables, or a parameterised query) "
-                    "and validate values against an allowlist; never "
-                    "concat raw input into the expression.",
+                    fix,
                     taint=_taint_note(taint_var, taint_src, sink)))
                 break
     return out
@@ -11418,7 +11508,7 @@ RULES = [
     ("KUB002", ("yaml",), rule_KUB002),
     ("KUB003", ("yaml",), rule_KUB003),
     ("KUB004", ("yaml",), rule_KUB004),
-    ("XPATH001", ("js", "py", "php"), rule_XPATH001),
+    ("XPATH001", ("js", "py", "php", "rb"), rule_XPATH001),
 
 ]
 
