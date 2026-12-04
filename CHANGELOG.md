@@ -6,6 +6,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **XPATH001 ported to Ruby (fixes #357)** — Nokogiri
+  `.xpath()` / `.search()` / `.at_xpath()` / `.at()` with a user-controlled
+  expression (tainted variable, direct source, `#{...}` interpolation, or
+  string concatenation) now fires XPATH001 (high, CWE-643), mirroring the
+  Python branch. A file only counts when it uses Nokogiri
+  (`require "nokogiri"` / `Nokogiri::`), and `.search()` / `.at()` — generic
+  names also used by Net::LDAP — only count on a known Nokogiri receiver,
+  so `ldap.search(filter: ...)` stays silent. A static literal expression
+  and single-quoted `'#{...}'` (no interpolation) stay silent. Ruby
+  fixtures extended and covered by selftest.
+
 - **CRY006 (fixes #162)** — flags SHA-256/SHA-512 used for password
   hashing (Python `hashlib.sha256`/`sha512`, JS
   `createHash('sha256'|'sha512')`, Go `sha256.Sum256`/`sha512.Sum512`,
