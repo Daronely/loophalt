@@ -5918,6 +5918,54 @@ def rule_EVAL006(ctx):
     return out
 
 
+def rule_EVAL008(ctx):
+    """JS dynamic require / import of a user-controlled module name (issue #370)."""
+    out = []
+    sinks = [
+        ("require", r"(?<![\w.])require"),
+        ("import", r"(?<![\w.])import"),
+    ]
+    for i, line in enumerate(ctx.lines, 1):
+        for name, pat in sinks:
+            if not re.search(pat + r"\s*\(", line):
+                continue
+            args = call_args(line, pat)
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            first = first.strip()
+            if not first:
+                continue
+            if is_string_literal(first):
+                continue
+            # is_single_string_literal() treats a template literal as one
+            # literal even when it interpolates ${...}, so an interpolated
+            # template must not be skipped here.
+            if is_single_string_literal(first) and "${" not in first:
+                continue
+            taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (
+                re.search(r"\$\{", first) is not None
+                or re.search(r"""['"`]\s*\+\s*|\+\s*['"`]""", first) is not None
+                or first in ctx.formatted_at(i)
+            )
+            if not (dynamic or taint_var or taint_src):
+                continue
+            out.append(ctx.hit(
+                "EVAL008", "critical",
+                "Dynamic require / import of user-controlled module",
+                i,
+                "require() and dynamic import() load and execute an "
+                "arbitrary module — a user-controlled module name gives "
+                "arbitrary code execution.",
+                "Never require or import a user-controlled module name. "
+                "Use an allowlist of permitted modules and load only those.",
+                taint=_taint_note(taint_var, taint_src, name)))
+    return out
+
+
 def rule_EVAL002(ctx):
     """new Function() with dynamic input (JS/TS)."""
     out = []
@@ -12268,7 +12316,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 114 rules
+# Rule registry — 115 rules
 
 # ---------------------------------------------------------------------------
 
@@ -12315,6 +12363,7 @@ RULES = [
     ("EVAL004", ("rb",), rule_EVAL004),
     ("EVAL005", ("js",), rule_EVAL005),
     ("EVAL006", ("py",), rule_EVAL006),
+    ("EVAL008", ("js",), rule_EVAL008),
     ("EVAL009", ("php",), rule_EVAL009),
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go", "php", "cs"), rule_AUTH001),
@@ -12459,7 +12508,7 @@ RULE_CWE = {
     "CRY004": "CWE-329", "CRY005": "CWE-327",
     # Code / eval injection (CWE-95); PHP external variable
     # modification (CWE-473); template injection (CWE-1336).
-    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL005": "CWE-95", "EVAL006": "CWE-706", "EVAL009": "CWE-94", "SSTI001": "CWE-1336",
+    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL005": "CWE-95", "EVAL006": "CWE-706", "EVAL008": "CWE-706", "EVAL009": "CWE-94", "SSTI001": "CWE-1336",
     "SSRF001": "CWE-918",
     "AUTH001": "CWE-306",
     "CORS001": "CWE-942", "CORS002": "CWE-942",
@@ -12839,7 +12888,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 114 rules, fired or not) stays fast. Returns {} when the file
+    all 115 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
