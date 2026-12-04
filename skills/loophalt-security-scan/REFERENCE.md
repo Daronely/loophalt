@@ -71,6 +71,7 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | DESER001 | CWE-502 | js,py,php |
 | NOSQL001 | CWE-943 | js,py,php,go |
 | XXE001 | CWE-611 | py,php |
+| XPATH001 | CWE-643 | js,py,php,rb |
 | REDIR001 | CWE-601 | js,py,go,php |
 | ZIP001 | CWE-22 | js,py,php,go,rb |
 | CSRF001 | CWE-352 | js,py,go |
