@@ -9956,10 +9956,16 @@ _COOKIE_FIX = ("Set HttpOnly, Secure and SameSite on session cookies: "
                "secure=True, samesite='Lax') / setcookie(..., "
                "['httponly' => true, 'secure' => true, "
                "'samesite' => 'Lax']).")
+_COOKIE_SAMESITE_WHY = ("Without a SameSite flag the cookie is sent on "
+                        "cross-site requests, so a CSRF attack can ride "
+                        "the victim's session; SameSite=None additionally "
+                        "requires Secure, or the cookie also travels over "
+                        "plain HTTP.")
 
 
 def rule_COOKIE001(ctx):
-    """Cookies set without HttpOnly / Secure (explicit off, or not mentioned)."""
+    """Cookies set without HttpOnly / Secure / SameSite (explicit off,
+    or not mentioned)."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
         low = line.lower()
@@ -10004,6 +10010,28 @@ def rule_COOKIE001(ctx):
                 _COOKIE_WHY + " (Heuristic: options set on a following "
                 "line are not seen by this check.)", _COOKIE_FIX,
                 cwe="CWE-1004"))
+        if heuristic:
+            # SameSite (issue #477): a cookie with HttpOnly and Secure
+            # but no SameSite is still sent on cross-site requests.
+            # SameSite=None without Secure is worse still — the cookie
+            # then travels over plain HTTP too.
+            if re.search(
+                    r"(?i)samesite['\"]?\s*(?::|=>|=)\s*['\"]?none\b",
+                    line) and not (
+                    re.search(
+                        r"(?i)secure['\"]?\s*(?::|=>|=)\s*true", line)
+                    or re.search(r"(?i);\s*secure\b", line)):
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Cookie set with SameSite=None without Secure flag",
+                    i, _COOKIE_SAMESITE_WHY, _COOKIE_FIX, cwe="CWE-352"))
+            elif "samesite" not in low:
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Cookie set without SameSite flag", i,
+                    _COOKIE_SAMESITE_WHY + " (Heuristic: options set on "
+                    "a following line are not seen by this check.)",
+                    _COOKIE_FIX, cwe="CWE-352"))
     return out
 
 
