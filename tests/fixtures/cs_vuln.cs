@@ -65,6 +65,7 @@ public class Vulnerable
         var hash = MD5.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY001
         var hash2 = SHA1.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY002
         var hash3 = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY006
+        var weakHash = BCrypt.Net.BCrypt.HashPassword(password, 4); // CRY007
         var des = DES.Create(); // CRY003
         var tripleDes = TripleDES.Create(); // CRY003
         var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper")); // safe: SHA-256 of a static string, not a password

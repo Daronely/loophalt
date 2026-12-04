@@ -18,7 +18,7 @@ This project is tested with BrowserStack.
 **Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
 crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, Rust, C#
-and Dockerfiles, plus Terraform and Kubernetes manifests**. 113 rules, taint tracking, SARIF output — one Python file,
+and Dockerfiles, plus Terraform and Kubernetes manifests**. 114 rules, taint tracking, SARIF output — one Python file,
 no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
@@ -406,7 +406,7 @@ Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (113)
+## Rules (114)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -454,6 +454,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cry001"></a>CRY001 | high | MD5 for password hashing |
 | <a name="rule-cry002"></a>CRY002 | high | SHA-1 for password hashing |
 | <a name="rule-cry006"></a>CRY006 | high | SHA-256/SHA-512 for password hashing |
+| <a name="rule-cry007"></a>CRY007 | high | Weak bcrypt/argon2 cost factor (rounds < 10; rounds <= 4 is high) |
 | <a name="rule-cry003"></a>CRY003 | medium | DES / 3DES cipher use |
 | <a name="rule-cry004"></a>CRY004 | medium | Hardcoded IV |
 | <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |

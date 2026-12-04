@@ -224,3 +224,10 @@ import importlib
 
 mod_json = importlib.import_module("json")  # EVAL006-safe: literal module name
 mod_os = __import__("os")  # EVAL006-safe: literal module name
+
+# --- Issue #484: CRY007 safe counterparts (must stay silent) ---
+import bcrypt
+import argon2
+
+strong_hash = bcrypt.hashpw(pw_bytes, bcrypt.gensalt(rounds=12))  # CRY007-safe: recommended cost
+strong_ph = argon2.PasswordHasher(time_cost=3, memory_cost=65536)  # CRY007-safe: at/above OWASP minimums

@@ -6,6 +6,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **CRY007 (fixes #484)** — flags an explicitly low bcrypt/argon2
+  cost factor: `bcrypt.gensalt(rounds=N)` / `bcrypt.hash(pw, N)` /
+  `BCrypt.HashPassword(pw, N)` with N < 10 (high at N <= 4, medium
+  at 5-9), and `argon2.PasswordHasher` with `time_cost` < 2 or
+  `memory_cost` < 19456 (medium). The message names the cost found.
+  The library default (no explicit cost), the recommended cost
+  (rounds 12) and a non-numeric cost stay silent. Python, JS and C#
+  fixtures extended and covered by selftest; `scan --rules` lists
+  CRY007 with `js,py,cs`.
+
 - **REDOS002 ported to Ruby (fixes #294)** — `Regexp.new` /
   `Regexp.compile` now fire REDOS002 (high) when the pattern is
   built from user input — a tainted variable, a request parameter

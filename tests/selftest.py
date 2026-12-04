@@ -287,7 +287,7 @@ EXPECTED = {
                    "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
                    "LDAP001", "CSRF001", "HDR001", "DESER001", "DBG001",
                    "CRY002", "CRY003", "SEC003", "SEC004", "XPATH001", "CRY006", "EVAL005",
-                   "EXTRACT001", "LS001", "MSG001", "CLEAR001"},
+                   "EXTRACT001", "LS001", "MSG001", "CLEAR001", "CRY007"},
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
@@ -298,7 +298,7 @@ EXPECTED = {
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006",
                    "CRY003", "CRY004", "XPATH001", "CRY006", "EXTRACT001", "SSH001", "ASSERT001",
-                   "CLEAR001"},
+                   "CLEAR001", "CRY007"},
     "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
@@ -332,7 +332,7 @@ EXPECTED = {
                      "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
-                   "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006",
+                   "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006", "CRY007",
                    "AUTH001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
@@ -355,7 +355,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (278 of 303 supported pairs).
+# 2026-12-04 against current main (284 of 309 supported pairs).
 # EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -379,7 +379,8 @@ PINNED_MATRIX = {
     ("CRY004", "js"), ("CRY004", "php"), ("CRY004", "py"), ("CRY005", "go"),
     ("CRY005", "js"), ("CRY005", "php"), ("CRY005", "py"), ("CRY006", "cs"),
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
-    ("CRY006", "rb"), ("CRY006", "rs"), ("CSRF001", "go"), ("CSRF001", "js"),
+    ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "js"),
+    ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
     ("CSRF001", "py"), ("DBG001", "go"), ("DBG001", "js"), ("DBG001", "php"),
     ("DBG001", "py"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
@@ -1016,8 +1017,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 113, "SARIF should list all 113 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 113,
+        self.assertEqual(len(rules), 114, "SARIF should list all 114 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 114,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -1051,11 +1052,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 67)
+        self.assertEqual(len(lines), 69)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 47)
-        self.assertEqual(len(warnings), 20)
+        self.assertEqual(len(errors), 48)
+        self.assertEqual(len(warnings), 21)
         for line in lines:
             self.assertRegex(
                 line,
@@ -1088,7 +1089,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 47)
+        self.assertEqual(len(lines), 48)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_severity_filters_whole_run(self):
@@ -1245,12 +1246,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 113 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 114 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 113)
+        self.assertEqual(len(rules), 114)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -1578,7 +1579,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("113 rules total", proc.stdout)
+        self.assertIn("114 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -1789,8 +1790,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 113,
-                         "--rules should list 113 rule IDs")
+        self.assertEqual(len(ids), 114,
+                         "--rules should list 114 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -4948,6 +4949,106 @@ class TestFixtures(unittest.TestCase):
                 self.assertNotIn(
                     "CRY006", [f.rule_id for f in findings],
                     f"{suffix}: CRY006 fired on non-password data")
+            finally:
+                os.unlink(path)
+
+    def test_cry007_weak_cost_factor(self):
+        """CRY007 (fixes #484): an explicitly low bcrypt/argon2 cost
+        factor fires — high at rounds <= 4, medium at 5-9 — while the
+        recommended cost, the library default, a boundary cost of 10
+        and a non-numeric cost stay silent. The message names the
+        cost found."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = {
+            ".py": ("import bcrypt\n"
+                    "import argon2\n"
+                    "h = bcrypt.hashpw(b\"hunter2\", bcrypt.gensalt(rounds=4))\n"
+                    "h2 = bcrypt.hashpw(b\"x\", bcrypt.gensalt(rounds=8))\n"
+                    "h3 = bcrypt.hashpw(b\"x\", bcrypt.gensalt(4))\n"
+                    "ph = argon2.PasswordHasher(time_cost=1)\n"
+                    "ph2 = argon2.PasswordHasher(memory_cost=8192)\n",
+                    {("CRY007", 3, "high"), ("CRY007", 4, "medium"),
+                     ("CRY007", 5, "high"), ("CRY007", 6, "medium"),
+                     ("CRY007", 7, "medium")}),
+            ".js": ("const bcrypt = require('bcrypt');\n"
+                    "const a = bcrypt.hash(pw, 4);\n"
+                    "const b = bcrypt.hash(pw, 8);\n"
+                    "const c = bcrypt.genSalt(4);\n"
+                    "const d = bcrypt.hashSync(pw, 4);\n",
+                    {("CRY007", 2, "high"), ("CRY007", 3, "medium"),
+                     ("CRY007", 4, "high"), ("CRY007", 5, "high")}),
+            ".cs": ("using System;\n"
+                    "class T {\n"
+                    "    void M(string pw) {\n"
+                    "        var a = BCrypt.Net.BCrypt.HashPassword(pw, 4);\n"
+                    "        var b = BCrypt.Net.BCrypt.HashPassword(pw, 8);\n"
+                    "        var c = BCrypt.Net.BCrypt.HashPassword(pw, workFactor: 4);\n"
+                    "    }\n"
+                    "}\n",
+                    {("CRY007", 4, "high"), ("CRY007", 5, "medium"),
+                     ("CRY007", 6, "high")}),
+        }
+        for suffix, (src, expected) in cases.items():
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = loophalt.scan_file(path)
+                got = {(f.rule_id, f.line, f.severity) for f in findings
+                       if f.rule_id == "CRY007"}
+                self.assertEqual(
+                    got, expected,
+                    f"{suffix}: CRY007 mismatch (got {sorted(got)})")
+            finally:
+                os.unlink(path)
+        # The message names the cost found (issue #484 acceptance).
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write("import bcrypt\n"
+                      "h = bcrypt.hashpw(b\"hunter2\", "
+                      "bcrypt.gensalt(rounds=4))\n")
+            path = tmp.name
+        try:
+            findings = loophalt.scan_file(path)
+            cry007 = [f for f in findings if f.rule_id == "CRY007"]
+            self.assertEqual(len(cry007), 1)
+            self.assertEqual(
+                cry007[0].title,
+                "bcrypt cost factor 4 (below the recommended minimum "
+                "of 10)")
+        finally:
+            os.unlink(path)
+        clean = {
+            ".py": ("import bcrypt\n"
+                    "import argon2\n"
+                    "h = bcrypt.hashpw(b\"x\", bcrypt.gensalt(rounds=12))\n"
+                    "h2 = bcrypt.hashpw(b\"x\", bcrypt.gensalt())\n"
+                    "h3 = bcrypt.hashpw(b\"x\", bcrypt.gensalt(rounds=10))\n"
+                    "ph = argon2.PasswordHasher(time_cost=3, memory_cost=65536)\n"
+                    "ph2 = argon2.PasswordHasher()\n"),
+            ".js": ("const a = bcrypt.hash(pw, 12);\n"
+                    "const b = bcrypt.hash(pw, salt);\n"
+                    "const c = bcrypt.genSalt(12);\n"),
+            # The salt-string overload takes a precomputed salt, not a
+            # cost — CRY007 stays silent (SEC005 may still flag the
+            # literal itself, which is a different rule's business).
+            ".cs": ("var a = BCrypt.Net.BCrypt.HashPassword(pw, 12);\n"
+                    "var b = BCrypt.Net.BCrypt.HashPassword(pw, "
+                    "\"$2a$12$abcdefghijklmnopqrstuv\");\n"
+                    "var c = BCrypt.Net.BCrypt.HashPassword(pw);\n"),
+        }
+        for suffix, src in clean.items():
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = loophalt.scan_file(path)
+                self.assertNotIn(
+                    "CRY007", [f.rule_id for f in findings],
+                    f"{suffix}: CRY007 fired on a safe cost")
             finally:
                 os.unlink(path)
 

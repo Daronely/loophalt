@@ -263,3 +263,6 @@ window.postMessage({ token: token }, '*'); // MSG001
 
 // --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
 const ftp = require('ftp'); // CLEAR001
+
+// --- Issue #484: CRY007 weak bcrypt cost factor ---
+const weakHash = bcrypt.hash(password, 4); // CRY007
