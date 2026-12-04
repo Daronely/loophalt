@@ -42,7 +42,16 @@ jobs:
         run: cp "dist/${{ matrix.pyinstaller_name }}" "dist/${{ matrix.artifact }}"
       - name: Smoke test
         shell: bash
-        run: ./dist/${{ matrix.artifact }} scan tests/fixtures/py_vuln.py || true
+        run: |
+          set +e
+          ./dist/${{ matrix.artifact }} scan tests/fixtures/py_vuln.py
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "Expected exit code 1 for tests/fixtures/py_vuln.py, got $rc" >&2
+            exit 1
+          fi
+          ./dist/${{ matrix.artifact }} scan tests/fixtures/py_clean.py
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
