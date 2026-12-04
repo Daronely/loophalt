@@ -61,6 +61,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   filter and a filter rebuilt from literals stay clean, as does a
   `Find` on a non-mongo type. Go fixtures extended and covered by
   selftest; `scan --rules` lists NOSQL001 with `go`.
+- **ZIP001 ported to Ruby (fixes #213)** — `entry.extract(...)` /
+  `zip.extract(...)` inside a `Zip::File.open` block now fire ZIP001
+  (high, CWE-22) when the target path is built from the entry name
+  (`entry.name`, directly or through a variable, or interpolated),
+  including the bare `entry.extract` form (the destination defaults
+  to the entry name) and sink calls split across lines. A guarded
+  extraction (resolved path verified to stay inside the destination
+  with `File.expand_path` + `start_with?`, or an entry-name `..`
+  check) stays silent, as do fixed destinations, read-only entry
+  access, and files with no rubyzip use. Ruby fixtures extended and
+  covered by selftest; `scan --rules` lists ZIP001 with `rb`.
 - **ZIP001 ported to Go (fixes #158)** — `os.Create` / `os.OpenFile` /
   `os.WriteFile` whose path is built from a zip/tar member name (`f.Name`,
   `hdr.Name`, or a variable assigned from one) now fire ZIP001 (high,
