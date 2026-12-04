@@ -14335,6 +14335,26 @@ def _changed_lines(root, ref):
                 count = int(m.group(2)) if m.group(2) is not None else 1
                 for ln in range(start, start + count):
                     changed[cur].add(ln)
+    # `git diff REF` lists tracked files only. A file that was never
+    # added is new in full, so every line of it counts as changed;
+    # --exclude-standard keeps what .gitignore and the git excludes
+    # ignore out, the same files `git status` does not show.
+    untracked = subprocess.run(
+        ["git", "-C", root, "ls-files", "--others", "--exclude-standard",
+         "-z"], capture_output=True, text=True)
+    if untracked.returncode == 0:
+        for rel in untracked.stdout.split("\0"):
+            path = os.path.abspath(os.path.join(root, rel))
+            if not rel or path in changed or not detect_lang(path):
+                continue
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+            total = data.count(b"\n") + (1 if data and
+                                         not data.endswith(b"\n") else 0)
+            changed[path] = set(range(1, total + 1))
     return changed
 
 

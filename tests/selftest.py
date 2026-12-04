@@ -8530,6 +8530,73 @@ class TestScanTargetValidation(unittest.TestCase):
         finally:
             shutil.rmtree(base)
 
+    def test_diff_scan_includes_untracked_files(self):
+        """Issue #490: a file that was never `git add`ed is new in full,
+        so --diff reports its findings. A file .gitignore ignores, at the
+        top or in a nested directory, stays out, and what --diff reported
+        for tracked changes does not change."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        vuln = 'import os\nimport sys\nos.system(sys.argv[1])\n'
+        with tempfile.TemporaryDirectory() as base:
+            base = os.path.realpath(base)
+
+            def git(*args):
+                subprocess.run(["git", "-C", base] + list(args),
+                               capture_output=True, text=True, check=True)
+
+            def write(rel, text):
+                path = os.path.join(base, rel)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as fh:
+                    fh.write(text)
+                return path
+
+            git("init", "-q", ".")
+            git("config", "user.email", "t@t.t")
+            git("config", "user.name", "t")
+            old = write("old.py", 'x = "safe"\n')
+            write(".gitignore", "*.gen.py\nscratch/\n")
+            git("add", "-A")
+            git("commit", "-qm", "base")
+
+            # tracked change only: the map is what it was before
+            write("old.py", 'x = "safe"\ny = 2\n')
+            self.assertEqual(loophalt._changed_lines(base, "HEAD"),
+                             {old: {2}})
+
+            new = write("newfile.py", vuln)
+            nested = write("pkg/new_nested.py", vuln + "z = 1")
+            write("a.gen.py", vuln)
+            write("scratch/sub/b.py", vuln)
+            write("notes.txt", "not source\n")
+            self.assertEqual(loophalt._changed_lines(base, "HEAD"),
+                             {old: {2}, new: {1, 2, 3},
+                              nested: {1, 2, 3, 4}})
+
+            code, report = scan_json(base, "--diff", "HEAD")
+            self.assertEqual(
+                sorted((os.path.relpath(f["path"], base), f["rule_id"],
+                        f["line"]) for f in report["findings"]),
+                [("newfile.py", "CMD002", 3),
+                 ("pkg/new_nested.py", "CMD002", 3)])
+            # the full scan sees the ignored files, so they were left out
+            # by --diff and not by the scanner
+            code, full = scan_json(base)
+            paths = {os.path.relpath(f["path"], base)
+                     for f in full["findings"]}
+            self.assertIn("a.gen.py", paths)
+            self.assertIn(os.path.join("scratch", "sub", "b.py"), paths)
+
+            # once the file is staged it is reported as before
+            git("add", "newfile.py")
+            code, report = scan_json(base, "--diff", "HEAD")
+            self.assertIn("newfile.py",
+                          {os.path.relpath(f["path"], base)
+                           for f in report["findings"]})
+
     def test_history_scan_finds_removed_secret(self):
         """--history scans committed blobs, so a secret that was
         committed and later removed is still reported (path@sha)."""
