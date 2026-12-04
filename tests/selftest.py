@@ -286,7 +286,7 @@ EXPECTED = {
                    "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
                    "LDAP001", "CSRF001", "HDR001", "DESER001", "DBG001",
                    "CRY002", "CRY003", "SEC003", "SEC004", "XPATH001", "CRY006", "EVAL005",
-                   "EXTRACT001", "LS001", "MSG001"},
+                   "EXTRACT001", "LS001", "MSG001", "CLEAR001"},
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
@@ -296,7 +296,8 @@ EXPECTED = {
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006",
-                   "CRY003", "CRY004", "XPATH001", "CRY006", "EXTRACT001", "SSH001", "ASSERT001"},
+                   "CRY003", "CRY004", "XPATH001", "CRY006", "EXTRACT001", "SSH001", "ASSERT001",
+                   "CLEAR001"},
     "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
@@ -307,7 +308,7 @@ EXPECTED = {
                    "SSRF001", "PATH001", "PATH002",
                    "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
-                   "ZIP001", "NOSQL001"},
+                   "ZIP001", "NOSQL001", "CLEAR001"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -315,7 +316,7 @@ EXPECTED = {
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
                      "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006",
-                     "DISP001", "ASSERT001", "HDR001"},
+                     "DISP001", "ASSERT001", "HDR001", "CLEAR001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -352,15 +353,16 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-03 against current main (273 of 302 supported pairs).
-# EXEMPT_MATRIX lists the 29 supported pairs that never fire on any
+# 2026-12-04 against current main (277 of 302 supported pairs).
+# EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
 # fails and names it.
 PINNED_MATRIX = {
     ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "py"),
-    ("BIND001", "rs"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
+    ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
+    ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
     ("CMD007", "rs"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
     ("CMP001", "py"), ("COOKIE001", "js"), ("COOKIE001", "php"), ("COOKIE001", "py"),
@@ -430,8 +432,7 @@ PINNED_MATRIX = {
 
 EXEMPT_MATRIX = {
     ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"), ("BIND001", "py"),
-    ("BIND001", "rb"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
-    ("CLEAR001", "py"), ("EXC001", "php"), ("EXC001", "py"), ("PERM001", "go"),
+    ("BIND001", "rb"), ("EXC001", "php"), ("EXC001", "py"), ("PERM001", "go"),
     ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"), ("PERM001", "rb"),
     ("SEC003", "cs"), ("SEC004", "cs"), ("SEC005", "cs"), ("SEC006", "cs"),
     ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"), ("SEC006", "py"),
@@ -958,11 +959,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 65)
+        self.assertEqual(len(lines), 67)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
         self.assertEqual(len(errors), 47)
-        self.assertEqual(len(warnings), 18)
+        self.assertEqual(len(warnings), 20)
         for line in lines:
             self.assertRegex(
                 line,

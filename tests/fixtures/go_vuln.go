@@ -30,6 +30,7 @@ import (
 	texttemplate "text/template"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/reiver/go-telnet" // CLEAR001: cleartext Telnet client (issue #497)
 )
 
 var db *sql.DB

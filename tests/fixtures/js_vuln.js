@@ -260,3 +260,6 @@ archive.extractall('/tmp/out'); // EXTRACT001
 // --- Issue #372: positive fixtures for rules that never fired on any fixture ---
 localStorage.setItem('access_token', token); // LS001
 window.postMessage({ token: token }, '*'); // MSG001
+
+// --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
+const ftp = require('ftp'); // CLEAR001

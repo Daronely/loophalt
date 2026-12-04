@@ -167,3 +167,6 @@ $fn = create_function('$a', $_GET['code']); // EVAL009 (direct superglobal)
 $fn2 = create_function('$a', 'return ' . $_GET['expr'] . ';'); // EVAL009 (concatenated)
 $body = $_POST['body']; // tainted
 $fn3 = create_function('$a', $body); // EVAL009 (tainted var)
+
+// --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
+$ftp = ftp_connect('ftp.example.com'); // CLEAR001
