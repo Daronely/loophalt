@@ -326,7 +326,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "LOG001", "SSRF001"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
@@ -1909,6 +1909,155 @@ class TestFixtures(unittest.TestCase):
                     want, hit_line,
                     "ZIP001 hit the wrong line "
                     f"(want {want!r} on {hit_line!r}):\n{source}")
+
+    def test_zip001_ruby(self):
+        """Issue #213: ZIP001 Ruby port — entry.extract / zip.extract
+        inside a Zip::File.open block fires once per sink when the
+        target path is built from the entry name (directly, through a
+        variable, via interpolation, or bare — the destination then
+        defaults to the entry name); a guarded extraction (resolved
+        path verified to stay inside the destination, or an entry-name
+        '..' check), a fixed destination, read-only entry access, a
+        sink named only in a comment or a string, and a file with no
+        rubyzip use stay silent."""
+        head = "require 'zip'\n"
+        # (source, text the single hit must land on, or None = silent)
+        cases = [
+            (head + "Zip::File.open(params[:archive]) do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    entry.extract(File.join('/tmp/unpacked', entry.name))\n"
+             "  end\nend\n",
+             "entry.extract(File.join('/tmp/unpacked', entry.name))"),
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    zip.extract(entry, File.join('/tmp/out', entry.name))\n"
+             "  end\nend\n",
+             "zip.extract(entry, File.join("),
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    name = entry.name\n"
+             "    entry.extract(File.join('/tmp/out', name))\n"
+             "  end\nend\n",
+             "entry.extract(File.join('/tmp/out', name))"),
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    target = File.join('/tmp/out', entry.name)\n"
+             "    entry.extract(target)\n"
+             "  end\nend\n",
+             "entry.extract(target)"),
+            # bare entry.extract: dest defaults to the entry name
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    entry.extract\n"
+             "  end\nend\n",
+             "entry.extract"),
+            # sink call split across lines still fires on its first line
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    entry.extract(\n"
+             "      File.join('/tmp/out', entry.name))\n"
+             "  end\nend\n",
+             "entry.extract("),
+            # brace form
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each { |entry| "
+             "entry.extract(File.join('/tmp/out', entry.name)) }\n"
+             "end\n",
+             "entry.extract(File.join("),
+            # interpolated entry name in the destination
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    entry.extract(File.join('/tmp/out', \"#{entry.name}\"))\n"
+             "  end\nend\n",
+             "entry.extract(File.join("),
+            # guarded extraction: expand_path + start_with? stays silent
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    target = File.expand_path(File.join('/tmp/out', entry.name))\n"
+             "    next unless target.start_with?(File.expand_path('/tmp/out') + File::SEPARATOR)\n"
+             "    entry.extract(target)\n"
+             "  end\nend\n",
+             None),
+            # entry-name traversal check stays silent
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    next if entry.name.include?('..')\n"
+             "    entry.extract(File.join('/tmp/out', entry.name))\n"
+             "  end\nend\n",
+             None),
+            # fixed destination stays silent
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    entry.extract('/tmp/fixed.txt')\n"
+             "  end\nend\n",
+             None),
+            # read-only entry access stays silent
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    content = entry.get_input_stream.read\n"
+             "    puts content\n"
+             "  end\nend\n",
+             None),
+            # sink named only in a comment stays silent
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    # entry.extract(File.join('/tmp/out', entry.name))\n"
+             "  end\nend\n",
+             None),
+            # sink named only in a string stays silent
+            (head + "Zip::File.open('a.zip') do |zip|\n"
+             "  zip.each do |entry|\n"
+             "    example = \"entry.extract(File.join('/tmp/out', entry.name))\"\n"
+             "    puts example\n"
+             "  end\nend\n",
+             None),
+            # no rubyzip use: an .extract call elsewhere is not an extraction
+            ("entries.each do |entry|\n"
+             "  entry.extract(File.join('/tmp/out', entry.name))\n"
+             "end\n",
+             None),
+        ]
+        for source, want in cases:
+            findings = self._scan_source(source, ".rb")
+            hits = [f for f in findings if f["rule_id"] == "ZIP001"]
+            lines = source.splitlines()
+            if want is None:
+                self.assertEqual(
+                    hits, [],
+                    "ZIP001 must stay silent, got "
+                    f"{[(f['rule_id'], f['line']) for f in hits]}:\n{source}")
+            else:
+                self.assertEqual(
+                    len(hits), 1,
+                    "ZIP001 must fire exactly once, got "
+                    f"{[(f['rule_id'], f['line']) for f in hits]}:\n{source}")
+                hit_line = lines[hits[0]["line"] - 1]
+                self.assertIn(
+                    want, hit_line,
+                    "ZIP001 hit the wrong line "
+                    f"(want {want!r} on {hit_line!r}):\n{source}")
+
+    def test_ruby_zip001_fixture_lines(self):
+        """Issue #213: every ZIP001-marked line in ruby_vuln.rb fires
+        ZIP001, and no other line in the fixture does."""
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        zip_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "ZIP001"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"),
+                  encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# ZIP001" in line
+        }
+        self.assertEqual(
+            zip_lines, expected_lines,
+            "ZIP001 fixture lines mismatch: "
+            f"missing {sorted(expected_lines - zip_lines)}, "
+            f"extra {sorted(zip_lines - expected_lines)}")
+        self.assertEqual(
+            {f["severity"] for f in findings
+             if f["rule_id"] == "ZIP001"}, {"high"})
 
     def test_dedupe_identical_findings(self):
         """Issue #55: a rule double-emitting the same finding on one
