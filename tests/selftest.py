@@ -327,7 +327,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006"},
@@ -351,7 +351,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-03 against current main (261 of 300 supported pairs).
+# 2026-12-03 against current main (262 of 301 supported pairs).
 # EXEMPT_MATRIX lists the 39 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -419,7 +419,7 @@ PINNED_MATRIX = {
     ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
     ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "go"), ("UPL001", "js"),
     ("UPL001", "php"), ("UPL001", "py"), ("XPATH001", "js"), ("XPATH001", "php"),
-    ("XPATH001", "py"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
+    ("XPATH001", "py"), ("XPATH001", "rb"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
     ("XSS004", "php"), ("XSS005", "go"), ("XSS005", "js"), ("XSS006", "py"),
     ("XSS008", "cs"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
     ("ZIP001", "go"), ("ZIP001", "js"), ("ZIP001", "php"), ("ZIP001", "py"),
@@ -7176,7 +7176,8 @@ class TestNosqlGo(unittest.TestCase):
 
 class TestXpath001(unittest.TestCase):
     """XPATH001 (issue #161): XPath injection via user input in queries
-    (Python lxml, JS document.evaluate, PHP DOMXPath::query)."""
+    (Python lxml, JS document.evaluate, PHP DOMXPath::query, Ruby
+    Nokogiri — issue #357)."""
 
     def _xpath_ids(self, source, suffix):
         with tempfile.TemporaryDirectory() as d:
@@ -7308,6 +7309,89 @@ class TestXpath001(unittest.TestCase):
             ".php")
         self.assertIn("XPATH001", got)
         self.assertNotIn("SQLI004", got)
+
+    def test_rb_issue_example_flagged(self):
+        # The issue's vulnerable example, verbatim.
+        got = self._xpath_ids(
+            "require 'nokogiri'\n"
+            "doc = Nokogiri::XML(File.read('users.xml'))\n"
+            "q = params[:q]\n"
+            "results = doc.xpath(\"//user[name='#{q}']\")\n",
+            ".rb")
+        self.assertIn("XPATH001", got)
+
+    def test_rb_issue_clean_example_silent(self):
+        # The issue's clean example, verbatim.
+        got = self._xpath_ids(
+            "require 'nokogiri'\n"
+            "doc = Nokogiri::XML(File.read('users.xml'))\n"
+            "results = doc.xpath(\"//user[@role='admin']\")\n",
+            ".rb")
+        self.assertNotIn("XPATH001", got)
+
+    def test_rb_all_sinks_flagged(self):
+        got = self._xpath_ids(
+            "require 'nokogiri'\n"
+            "doc = Nokogiri::XML(File.read('users.xml'))\n"
+            "q = params[:q]\n"
+            "a = doc.xpath(q)\n"
+            "b = doc.xpath(\"//user[name='\" + q + \"']\")\n"
+            "c = doc.search(\"//user[name='#{q}']\")\n"
+            "d = doc.at_xpath(\"//user[name='#{params[:q]}']\")\n"
+            "e = doc.at(\"//user[name='#{q}']\")\n",
+            ".rb")
+        self.assertIn("XPATH001", got)
+
+    def test_rb_single_quoted_interp_silent(self):
+        # '#{...}' in a single-quoted literal is plain text.
+        got = self._xpath_ids(
+            "require 'nokogiri'\n"
+            "doc = Nokogiri::XML(File.read('users.xml'))\n"
+            "q = params[:q]\n"
+            "results = doc.xpath('//user[name=\'#{q}\']')\n",
+            ".rb")
+        self.assertNotIn("XPATH001", got)
+
+    def test_rb_no_nokogiri_silent(self):
+        # A .xpath( call with no Nokogiri usage is not a Nokogiri sink.
+        got = self._xpath_ids(
+            "q = params[:q]\n"
+            "results = doc.xpath(\"//user[name='#{q}']\")\n",
+            ".rb")
+        self.assertNotIn("XPATH001", got)
+
+    def test_rb_ldap_search_not_xpath(self):
+        # .search is a generic name: Net::LDAP#search must not fire
+        # XPATH001 even in a file that also uses Nokogiri.
+        got = self._xpath_ids(
+            "require 'nokogiri'\n"
+            "doc = Nokogiri::XML(File.read('users.xml'))\n"
+            "ldap = Net::LDAP.new(host: 'ldap.example.com')\n"
+            "ldap.search(filter: \"(uid=#{params[:user]})\")\n",
+            ".rb")
+        self.assertNotIn("XPATH001", got)
+
+    def test_ruby_xpath001_fixture_lines(self):
+        """Issue #357: every XPATH001-marked line in ruby_vuln.rb fires
+        XPATH001, and no other line in the fixture does."""
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        xpath_lines = {f["line"] for f in findings
+                       if f["rule_id"] == "XPATH001"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"),
+                  encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# XPATH001" in line
+        }
+        self.assertEqual(
+            xpath_lines, expected_lines,
+            "XPATH001 fixture lines mismatch: "
+            f"missing {sorted(expected_lines - xpath_lines)}, "
+            f"extra {sorted(xpath_lines - expected_lines)}")
+        self.assertEqual(
+            {f["severity"] for f in findings
+             if f["rule_id"] == "XPATH001"}, {"high"})
 
 
 class TestCookieSecureExplicitOff(unittest.TestCase):
