@@ -1,0 +1,6 @@
+# Fixture: vulnerable Dockerfile (intentionally insecure — scanner must flag)
+FROM python:latest # DOCK002
+ENV API_KEY=<redacted> # DOCK003
+RUN curl -fsSL https://example.com/install.sh | sh # DOCK004
+RUN apt-get update && apt-get install -y sudo # DOCK005
+CMD ["python", "app.py"]

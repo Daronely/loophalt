@@ -507,6 +507,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   (Go/JS/PHP), and EVAL001 (Go, contrived pinning line — Go has no
   `eval()`); `EXPECTED` entries added and the `py_vuln.py`
   annotation counts updated (55 → 57 findings).
+- **Fixture coverage for issue #372** — the 10 rules that still never
+  fired on any fixture now do: SSH001 (`paramiko.AutoAddPolicy()`)
+  and ASSERT001 (`assert user.is_authenticated`) in Python, LS001
+  (`localStorage.setItem('access_token', …)`) and MSG001
+  (`postMessage(…, '*')`) in JavaScript, XSS007 (`html_safe` /
+  `raw()`) in Ruby and ERB, and DOCK001–DOCK005 in a new
+  `Dockerfile_vuln` fixture (with a clean `Dockerfile_clean`
+  counterpart: digest-pinned `FROM`, unprivileged `USER`, no secrets);
+  `EXPECTED` entries added. (SEC006, PERM001 and BIND001 from the
+  same issue were already covered by the Rust fixture.)
 - **MCP server (`loophole_mcp.py`)** — a zero-dependency stdio MCP
   server exposing `scan` (full / `--diff` / `--history`),
   `explain_rule` and `list_rules` tools to MCP clients such as

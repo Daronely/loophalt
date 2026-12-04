@@ -256,3 +256,7 @@ const rows = await db.query(
 const unzipper = require('unzipper');
 await unzipper.Extract({ path: '/tmp/out' }); // EXTRACT001 (no member-path check)
 archive.extractall('/tmp/out'); // EXTRACT001
+
+// --- Issue #372: positive fixtures for rules that never fired on any fixture ---
+localStorage.setItem('access_token', token); // LS001
+window.postMessage({ token: token }, '*'); // MSG001

@@ -286,7 +286,7 @@ EXPECTED = {
                    "REDOS001", "REDOS002", "LOG001", "ZIP001", "TLS002", "CRY001", "CRY005",
                    "LDAP001", "CSRF001", "HDR001", "DESER001", "DBG001",
                    "CRY002", "CRY003", "SEC003", "SEC004", "XPATH001", "CRY006", "EVAL005",
-                   "EXTRACT001"},
+                   "EXTRACT001", "LS001", "MSG001"},
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
@@ -296,7 +296,7 @@ EXPECTED = {
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006",
-                   "CRY003", "CRY004", "XPATH001", "CRY006", "EXTRACT001"},
+                   "CRY003", "CRY004", "XPATH001", "CRY006", "EXTRACT001", "SSH001", "ASSERT001"},
     "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
@@ -334,6 +334,7 @@ EXPECTED = {
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001"},
+    "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005"},
 }
 
 # Same rules must fire for the alternate extensions as for their .php counterpart.
@@ -345,20 +346,20 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
          "go_text_template_clean.go", "ruby_clean.rb", "ruby_clean.erb",
          "ruby_redirect_clean.rb", "tf_clean.tf", "k8s_clean.yaml",
          "cs_clean.cs",
-         "rs_clean.rs"]
+         "rs_clean.rs", "Dockerfile_clean"]
 
 # Rule x language firing matrix (issue #99). The EXPECTED lists above
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-03 against current main (263 of 301 supported pairs).
-# EXEMPT_MATRIX lists the 38 supported pairs that never fire on any
+# 2026-12-03 against current main (273 of 302 supported pairs).
+# EXEMPT_MATRIX lists the 29 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
 # fails and names it.
 PINNED_MATRIX = {
-    ("ASSERT001", "php"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "py"),
+    ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "py"),
     ("BIND001", "rs"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
     ("CMD007", "rs"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
@@ -378,8 +379,9 @@ PINNED_MATRIX = {
     ("CSRF001", "py"), ("DBG001", "go"), ("DBG001", "js"), ("DBG001", "php"),
     ("DBG001", "py"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
-    ("DISP001", "php"), ("DISP001", "rb"), ("DOS001", "go"), ("ERR001", "go"),
-    ("ERR001", "js"), ("ERR001", "php"), ("ERR001", "py"), ("ERR001", "rb"),
+    ("DISP001", "php"), ("DISP001", "rb"), ("DOCK001", "docker"), ("DOCK002", "docker"),
+    ("DOCK003", "docker"), ("DOCK004", "docker"), ("DOCK005", "docker"), ("DOS001", "go"),
+    ("ERR001", "go"), ("ERR001", "js"), ("ERR001", "php"), ("ERR001", "py"), ("ERR001", "rb"),
     ("EVAL001", "go"), ("EVAL001", "js"), ("EVAL001", "php"), ("EVAL001", "py"),
     ("EVAL002", "js"), ("EVAL003", "php"), ("EVAL004", "rb"), ("EVAL005", "js"),
     ("EVAL006", "py"), ("EVAL009", "php"), ("EXC001", "js"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
@@ -389,9 +391,9 @@ PINNED_MATRIX = {
     ("JWT002", "rb"), ("KUB001", "yaml"), ("KUB002", "yaml"), ("KUB003", "yaml"),
     ("KUB004", "yaml"), ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"),
     ("LDAP001", "rb"), ("LOG001", "go"), ("LOG001", "js"), ("LOG001", "php"),
-    ("LOG001", "py"), ("LOG001", "rb"), ("MASS001", "rb"), ("NOSQL001", "go"),
-    ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"), ("PATH001", "go"),
-    ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"), ("PATH001", "rb"),
+    ("LOG001", "py"), ("LOG001", "rb"), ("LS001", "js"), ("MASS001", "rb"), ("MSG001", "js"),
+    ("NOSQL001", "go"), ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"),
+    ("PATH001", "go"), ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"), ("PATH001", "rb"),
     ("PATH001", "rs"), ("PATH002", "go"), ("PATH002", "js"), ("PATH002", "php"),
     ("PATH002", "py"), ("PATH002", "rs"), ("PATH003", "py"), ("PERM001", "rs"),
     ("PPROF001", "go"), ("PROTO001", "js"), ("RAND001", "js"), ("RAND002", "py"),
@@ -409,10 +411,10 @@ PINNED_MATRIX = {
     ("SEC004", "rs"), ("SEC005", "go"), ("SEC005", "js"), ("SEC005", "php"),
     ("SEC005", "py"), ("SEC005", "rb"), ("SEC005", "rs"), ("SEC006", "rs"),
     ("SQLI001", "js"), ("SQLI002", "py"), ("SQLI003", "go"), ("SQLI004", "php"),
-    ("SQLI005", "rb"), ("SQLI006", "cs"), ("SQLI007", "rs"), ("SSRF001", "go"),
-    ("SSRF001", "js"), ("SSRF001", "php"), ("SSRF001", "py"), ("SSRF001", "rb"),
-    ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"), ("SSTI001", "py"),
-    ("TF001", "tf"), ("TF002", "tf"), ("TF003", "tf"), ("TF004", "tf"),
+    ("SQLI005", "rb"), ("SQLI006", "cs"), ("SQLI007", "rs"), ("SSH001", "py"),
+    ("SSRF001", "go"), ("SSRF001", "js"), ("SSRF001", "php"), ("SSRF001", "py"),
+    ("SSRF001", "rb"), ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"),
+    ("SSTI001", "py"), ("TF001", "tf"), ("TF002", "tf"), ("TF003", "tf"), ("TF004", "tf"),
     ("TIMEOUT001", "py"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
     ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "go"), ("TLS002", "js"),
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
@@ -427,16 +429,13 @@ PINNED_MATRIX = {
 }
 
 EXEMPT_MATRIX = {
-    ("ASSERT001", "py"), ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"),
-    ("BIND001", "py"), ("BIND001", "rb"), ("CLEAR001", "go"), ("CLEAR001", "js"),
-    ("CLEAR001", "php"), ("CLEAR001", "py"), ("DOCK001", "docker"), ("DOCK002", "docker"),
-    ("DOCK003", "docker"), ("DOCK004", "docker"), ("DOCK005", "docker"), ("EXC001", "php"),
-    ("EXC001", "py"), ("LS001", "js"), ("MSG001", "js"), ("PERM001", "go"),
+    ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"), ("BIND001", "py"),
+    ("BIND001", "rb"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
+    ("CLEAR001", "py"), ("EXC001", "php"), ("EXC001", "py"), ("PERM001", "go"),
     ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"), ("PERM001", "rb"),
     ("SEC003", "cs"), ("SEC004", "cs"), ("SEC005", "cs"), ("SEC006", "cs"),
     ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"), ("SEC006", "py"),
-    ("SEC006", "rb"), ("SSH001", "go"), ("SSH001", "js"), ("SSH001", "php"),
-    ("SSH001", "py"), ("SSH001", "rb"),
+    ("SEC006", "rb"), ("SSH001", "go"), ("SSH001", "js"), ("SSH001", "php"), ("SSH001", "rb"),
 }
 
 
@@ -959,11 +958,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 63)
+        self.assertEqual(len(lines), 65)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 46)
-        self.assertEqual(len(warnings), 17)
+        self.assertEqual(len(errors), 47)
+        self.assertEqual(len(warnings), 18)
         for line in lines:
             self.assertRegex(
                 line,
@@ -996,7 +995,7 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 46)
+        self.assertEqual(len(lines), 47)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_severity_filters_whole_run(self):

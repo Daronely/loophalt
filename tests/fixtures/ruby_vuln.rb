@@ -284,3 +284,7 @@ raw("Hello #{params[:name]}") # XSS007 (interpolation)
 params[:name].html_safe # XSS007 (direct source)
 bio.html_safe # XSS007 (tainted var)
 "Hello #{params[:name]}".html_safe # XSS007 (interpolation)
+# --- Issue #372: positive fixtures for rules that never fired on any fixture ---
+# Rails output escaping bypassed (XSS007).
+render html: user.bio.html_safe # XSS007
+raw_bio = raw(user.bio) # XSS007
