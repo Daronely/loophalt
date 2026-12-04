@@ -461,6 +461,7 @@ class TestFixtures(unittest.TestCase):
         rules = [
             ("tempfile", "tempfile.mktemp()", "PATH003"),
             ("sqlalchemy", 'sqlalchemy.text("SELECT * FROM t WHERE id = " + uid)', "SQLI002"),
+            ("flask", 'send_file(request.args.get("f"))', "PATH001"),
         ]
         imports = [
             ("import {module}", True),
@@ -843,6 +844,65 @@ class TestFixtures(unittest.TestCase):
                          "only user-built Regexp.new/compile calls fire")
         self.assertEqual({f["severity"] for f in findings
                           if f["rule_id"] == "REDOS002"}, {"high"})
+
+    def test_path001_flask(self):
+        """PATH001 (issue #487): Flask send_file / send_from_directory
+        fire on a user-controlled path and stay silent on a fixed
+        literal path, on a tainted base directory with a fixed
+        filename, and without a Flask import."""
+        _code, findings = scan(os.path.join(FIX, "path_py.py"))
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        with open(os.path.join(FIX, "path_py.py"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# PATH001" in line
+        }
+        self.assertEqual(path_lines, expected_lines,
+                         "Flask file sinks must fire exactly on the "
+                         "marked lines")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "PATH001"}, {"high"})
+        path2_lines = {f["line"] for f in findings
+                       if f["rule_id"] == "PATH002"}
+        expected2_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# PATH002" in line
+        }
+        self.assertEqual(path2_lines, expected2_lines,
+                         "the '..' split must fire PATH002, not PATH001")
+        # No Flask import anywhere: a local helper of the same name
+        # stays silent even with a tainted argument.
+
+        code = (
+            "def send_file(path):\n"                            # 1
+            "    return path\n"                                # 2
+            "p = request.args.get('f')\n"                       # 3
+            "send_file(p)\n"                                    # 4 silent
+            "send_from_directory('/srv/files', p)\n"            # 5 silent
+        )
+        findings = self._scan_source(code, ".py")
+        self.assertEqual(findings, [],
+                         "Flask sinks without a Flask import must stay "
+                         "silent")
+        # With a Flask import: a tainted base directory with a fixed
+        # filename stays silent, a fixed literal stays silent, and a
+        # tainted filename fires.
+        code = (
+            "from flask import send_file, send_from_directory\n"  # 1
+            "p = request.args.get('f')\n"                        # 2
+            "send_from_directory(p, 'report.pdf')\n"             # 3 silent
+            "send_file('static/report.pdf')\n"                   # 4 silent
+            "send_from_directory('/srv/files', p)\n"             # 5 PATH001
+        )
+        findings = self._scan_source(code, ".py")
+        path_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "PATH001"}
+        self.assertEqual(path_lines, {5},
+                         "only the tainted filename must fire")
+        self.assertEqual({f["line"] for f in findings}, path_lines,
+                         "the snippet must produce no other findings")
 
     def test_ruby_jwt002_interpolation_and_command_calls(self):
         code = (
@@ -8345,8 +8405,10 @@ class TestCache(unittest.TestCase):
         literals and escape()-wrapped values and gained fixture
         coverage (issue #216), and to 21 for comma-separated Python
         imports in PATH003/SQLI002 (issue #524), and to 22 when
-        REDOS002 was ported to Ruby (issue #294), and to 23 when
-        AUTH001 was ported to PHP (issue #164); the version-3
+        PATH001/PATH002 started checking Flask send_file /
+        send_from_directory (issue #487) and REDOS002 was
+        ported to Ruby (issue #294), and to 23 when AUTH001 was
+        ported to PHP (issue #164); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
