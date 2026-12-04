@@ -8766,6 +8766,49 @@ class TestScanTargetValidation(unittest.TestCase):
         finally:
             shutil.rmtree(base)
 
+    def test_history_rejects_diff(self):
+        """Issue #493: --history --diff can never report anything —
+        history findings live under a temp tree the diff filter cannot
+        match, so the combination silently reported a clean history
+        (exit 0). Reject it with a usage error instead, and keep each
+        flag working on its own."""
+        if shutil.which("git") is None:
+            self.skipTest("git not available")
+        base = tempfile.mkdtemp()
+        try:
+            def git(*a):
+                subprocess.run(["git", "-C", base] + list(a),
+                               capture_output=True, text=True, check=True)
+            git("init", "-q", ".")
+            git("config", "user.email", "t@t.t")
+            git("config", "user.name", "t")
+            app = os.path.join(base, "vuln.py")
+            with open(app, "w") as fh:
+                fh.write("import os, sys\nos.system(sys.argv[1])\n")
+            git("add", "-A")
+            git("commit", "-qm", "add vuln")
+            # line 2 changed vs HEAD, so --diff HEAD sees it too
+            with open(app, "w") as fh:
+                fh.write("import os, sys\n"
+                         "os.system(sys.argv[1])  # comment\n")
+            proc, report = run_scan_full(base, "--history")
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(len(report["findings"]), 1)
+            self.assertEqual(report["findings"][0]["rule_id"], "CMD002")
+            proc, report = run_scan_full(base, "--diff", "HEAD")
+            self.assertEqual(proc.returncode, 1)
+            self.assertEqual(len(report["findings"]), 1)
+            self.assertEqual(report["findings"][0]["rule_id"], "CMD002")
+            proc, report = run_scan_full(base, "--history",
+                                         "--diff", "HEAD")
+            self.assertEqual(proc.returncode, 2)
+            self.assertIsNone(report)
+            self.assertIn("--history cannot be combined with --diff",
+                          proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+        finally:
+            shutil.rmtree(base)
+
     def test_history_scan_accepts_a_file_inside_the_repo(self):
         """A file target audits the whole repository's committed history,
         just as a directory target does, not the uncommitted file."""
