@@ -106,6 +106,13 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `strings.HasPrefix` check) stays silent, as do fixed output paths and
   files with no archive import. Go fixtures extended and covered by
   selftest; 111 rules total, `CACHE_VERSION` 14.
+- **New rule EVAL009: PHP create_function() with user-controlled code (fixes #371)** —
+  `create_function('$args', $code)` compiles `$code` into a function at
+  runtime — `eval()` in disguise. A tainted or dynamically built code
+  body (superglobal, tainted variable, concatenation / interpolation)
+  now fires EVAL009 (critical, CWE-94); a fully literal body stays
+  silent. PHP fixtures extended and covered by selftest; 113 rules
+  total.
 - **EVAL005 (fixes #365)** — new rule: Node `vm` module executes
   user-controlled code — `vm.runInNewContext` / `runInThisContext` /
   `runInContext` / `compileFunction` with a tainted or dynamically
