@@ -6034,6 +6034,39 @@ class TestFixtures(unittest.TestCase):
                     f"{name} findings did not return after removing "
                     f".loophaltignore")
 
+    def test_exclude_directory_spellings(self):
+        """Issue #494: --exclude takes a directory as its bare name, with
+        a trailing slash, as a path from the scanned root, and as that
+        path with a trailing slash, as .loophaltignore does. A pattern
+        that names no directory excludes nothing, and a glob still
+        matches file names."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "src", "generated"))
+            for rel in (("src", "top.py"), ("src", "generated", "g.py"),
+                        ("src", "bundle.min.js")):
+                with open(os.path.join(d, *rel), "w") as fh:
+                    fh.write(vuln)
+
+            def reported(pattern):
+                proc, data = run_scan_full(d, "--exclude", pattern)
+                self.assertIsNotNone(data, proc.stderr)
+                return {os.path.basename(f["path"])
+                        for f in data["findings"]}
+
+            everything = {"top.py", "g.py", "bundle.min.js"}
+            for pattern in ("generated", "generated/", "src/generated",
+                            "src/generated/"):
+                with self.subTest(pattern=pattern):
+                    self.assertEqual(reported(pattern),
+                                     everything - {"g.py"})
+            with self.subTest(pattern="*.min.js"):
+                self.assertEqual(reported("*.min.js"),
+                                 everything - {"bundle.min.js"})
+            for pattern in ("other/", "other/generated", "gen/"):
+                with self.subTest(pattern=pattern):
+                    self.assertEqual(reported(pattern), everything)
+
     def test_loophaltignore_negation(self):
         """Issue #45: a '!pattern' line in .loophaltignore re-includes
         a file inside an ignored directory — the last matching pattern

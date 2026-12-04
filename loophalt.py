@@ -12378,6 +12378,35 @@ def _dir_identity(path):
     return (st.st_dev, st.st_ino)
 
 
+def _exclude_path_match(rel, excludes):
+    """True if a directory-form --exclude pattern matches `rel`, a
+    '/'-separated path relative to the scanned root. Two spellings
+    count, and both match the directory and everything under it:
+
+    - 'generated/': a directory with that name, at any depth (the
+      same as the bare name 'generated').
+    - 'src/generated' or 'src/generated/': that path from the root
+      ('src/gen*' works too).
+
+    A bare name or a glob without a '/' is handled by the name checks
+    in iter_source_files, so it is skipped here.
+    """
+    parts = rel.split("/")
+    for pat in excludes or []:
+        name = pat.rstrip("/")
+        if not name:
+            continue
+        if "/" not in name:
+            if pat.endswith("/") and any(
+                    fnmatch.fnmatch(p, name) for p in parts):
+                return True
+            continue
+        if any(fnmatch.fnmatch("/".join(parts[:i]), name)
+               for i in range(1, len(parts) + 1)):
+            return True
+    return False
+
+
 def _is_excluded_dir(name, path, excluded):
     if name in excluded:
         return True
@@ -12629,6 +12658,8 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
             rel = d if rel_dir == "." else rel_dir + "/" + d
             if _is_excluded_dir(d, child, excluded):
                 continue
+            if _exclude_path_match(rel, excludes):
+                continue
             if ignore_patterns and ignore_match(rel, ignore_patterns):
                 if not _negation_may_match(rel, ignore_patterns):
                     if stats is not None:
@@ -12648,6 +12679,8 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
             rel = os.path.relpath(p, root)
             if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(fn, pat)
                    for pat in (excludes or [])):
+                continue
+            if _exclude_path_match(rel, excludes):
                 continue
             if ignore_patterns and ignore_match(rel, ignore_patterns):
                 if stats is not None:
