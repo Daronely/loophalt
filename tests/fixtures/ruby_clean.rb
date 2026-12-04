@@ -172,3 +172,25 @@ masked = "****" + token[-4..]
 Rails.logger.info("token=#{masked}") # safe: redacted value
 logger.debug("user #{current_user.email} logged in") # safe: identity only
 puts "action: #{action}" # safe: plain action name
+# Zip extraction guarded by a destination-containment check (ZIP001).
+# Zip extraction guarded by a destination-containment check (ZIP001).
+require 'zip'
+dest = '/tmp/unpacked'
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    target = File.expand_path(File.join(dest, entry.name))
+    next unless target.start_with?(File.expand_path(dest) + File::SEPARATOR)
+    entry.extract(target)
+  end
+end
+# A fixed destination and read-only entry access stay clean (ZIP001).
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    entry.extract('/tmp/fixed.txt')
+    content = entry.get_input_stream.read
+    puts content
+  end
+end
+# A commented-out extract and a quoted example stay clean (ZIP001).
+# entry.extract(File.join(dest, entry.name))
+example = "entry.extract(File.join(dest, entry.name))"
