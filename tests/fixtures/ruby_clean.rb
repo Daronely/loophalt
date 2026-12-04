@@ -194,3 +194,12 @@ end
 # A commented-out extract and a quoted example stay clean (ZIP001).
 # entry.extract(File.join(dest, entry.name))
 example = "entry.extract(File.join(dest, entry.name))"
+
+require 'nokogiri'
+
+doc = Nokogiri::XML(File.read('users.xml'))
+results = doc.xpath("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.search("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.at_xpath("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.at("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.xpath('//user[name=\'#{q}\']') # XPATH001-safe: single quotes do not interpolate
