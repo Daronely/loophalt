@@ -531,31 +531,31 @@ ASSIGN_PATTERNS = {
         r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?![=>])(.+)",
     ],
     "py": [
-        r"([A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "go": [
-        r"([A-Za-z_]\w*)\s*:?=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*:?=\s*(.+)",
     ],
     "php": [
-        r"(\$[A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)(\$[A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "rb": [
         # sigiled (@ivar, @@cvar, $gvar) and bare locals; `||=`/`&&=`
         # conditional assignment counts as a source assignment too.
-        r"([@$]{1,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
-        r"([A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
+        r"(?<!\w)([@$]{1,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
     ],
     # C#: `string id = Request.Query["id"];` / `var x = ...` — the type
     # prefix is skipped by the search, which lands on `id = ...`.
     # Same shape as Java (issue #22) and Python.
     "cs": [
-        r"([A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "rs": [
         # let x = ... / let mut x: Type = ... (type annotation optional)
         r"let\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(.+)",
         # plain re-assign: x = ...
-        r"([A-Za-z_]\w*)\s*=\s*(?![=>])(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(?![=>])(.+)",
     ],
 }
 
