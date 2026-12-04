@@ -114,3 +114,6 @@ $out2 = `ls $safe`; // CMD004-safe: escapeshellarg-built argument
 $out3 = `ls \$dir`; // CMD004-safe: escaped dollar, no interpolation
 $note = "run `ls $dir` now"; // CMD004-safe: backtick inside a string
 // run `ls $dir` // CMD004-safe: backtick inside a comment
+
+// --- Issue #371: create_function() with a literal body stays clean (EVAL009-safe) ---
+$fn = create_function('$a', 'return $a * 2;'); // EVAL009-safe (literal body)
