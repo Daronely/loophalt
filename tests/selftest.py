@@ -76,7 +76,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "py_clean.py", "go_clean.go",
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-03 against current main (260 of 299 supported pairs).
+# 2026-12-03 against current main (261 of 300 supported pairs).
 # EXEMPT_MATRIX lists the 39 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -148,6 +148,7 @@ PINNED_MATRIX = {
     ("XSS004", "php"), ("XSS005", "go"), ("XSS005", "js"), ("XSS006", "py"),
     ("XSS008", "cs"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
     ("ZIP001", "go"), ("ZIP001", "js"), ("ZIP001", "php"), ("ZIP001", "py"),
+    ("ZIP001", "rb"),
 }
 
 EXEMPT_MATRIX = {
