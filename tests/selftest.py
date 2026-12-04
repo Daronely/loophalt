@@ -10450,19 +10450,28 @@ class TestIssue489AssignPatternLongLine(unittest.TestCase):
         with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as fh:
             fh.write("# " + "a" * 10240 + "\n")
             path = fh.name
+        text = "# " + "a" * 10240
+        # Calibrate on this machine: the unguarded pattern from the issue,
+        # run once over the same text, is the cost the guard must beat. A
+        # relative bound keeps the test stable on slow or loaded runners.
+        unguarded = re.compile(r"([A-Za-z_]\w*)\s*=\s*(.+)")
+        started = time.perf_counter()
+        unguarded.search(text)
+        baseline = time.perf_counter() - started
         try:
-            started = time.time()
+            started = time.perf_counter()
             findings = loophalt.scan_file(path)
-            elapsed = time.time() - started
+            elapsed = time.perf_counter() - started
         finally:
             os.unlink(path)
         self.assertEqual([f.rule_id for f in findings], [],
                          "a plain comment line must not produce findings")
         self.assertLess(
-            elapsed, 1.0,
-            "a 10 KB single-line file must scan in well under a second; "
-            "%.2fs means the assignment patterns backtrack quadratically "
-            "again" % elapsed)
+            elapsed, 0.9 * baseline,
+            "scanning a 10 KB single-line file took %.2fs, more than the "
+            "%.2fs the unguarded assignment pattern needs on the same text: "
+            "the assignment patterns backtrack quadratically again"
+            % (elapsed, baseline))
 
     def test_word_boundary_guard_keeps_ordinary_assignments(self):
         sys.path.insert(0, ROOT)
