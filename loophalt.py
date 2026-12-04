@@ -11902,6 +11902,9 @@ def _load_custom_rules(data, path):
     return rules
 
 
+_CONFIG_KEYS = frozenset({"exclude", "disable", "severity", "custom_rules"})
+
+
 def load_config(explicit_path, root):
     """Load scan config: {"exclude": [...], "disable": [rule ids],
     "severity": {rule id: level}, "custom_rules": [...]}.
@@ -11977,6 +11980,13 @@ def load_config(explicit_path, root):
                       f"invalid severity {level!r} for rule "
                       f"{rule} (choose from critical, high, "
                       f"medium)", file=sys.stderr)
+    # A typo'd top-level key (issue #492) would otherwise be dropped
+    # silently, so the user thinks the setting is active.
+    for key in sorted(k for k in data if k not in _CONFIG_KEYS):
+        escaped = key.encode("unicode_escape").decode("ascii")
+        print(f"loophalt: warning: config {path}: ignoring unknown key "
+              f'"{escaped}" (expected exclude, disable, severity, '
+              f"custom_rules)", file=sys.stderr)
     return cfg
 
 
