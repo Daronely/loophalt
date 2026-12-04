@@ -159,3 +159,7 @@ function logLabel(id) { const sql = "label: " + id; console.log(sql); }
 
 // --- Issue #161: XPath injection safe form (XPATH001-safe) ---
 document.evaluate("//user[username='alice']/email", document, null, XPathResult.ANY_TYPE, null);
+
+// --- Issue #484: CRY007 safe counterparts (must stay silent) ---
+const strongHash = bcrypt.hash(pw, 12); // CRY007-safe: recommended cost
+const strongSalt = bcrypt.genSalt(12); // CRY007-safe: recommended cost
