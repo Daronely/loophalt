@@ -333,7 +333,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006", "CRY007",
-                   "AUTH001"},
+                   "AUTH001", "NOSQL001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001"},
@@ -355,7 +355,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (284 of 309 supported pairs).
+# 2026-12-04 against current main (285 of 310 supported pairs).
 # EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -397,7 +397,7 @@ PINNED_MATRIX = {
     ("KUB004", "yaml"), ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"),
     ("LDAP001", "rb"), ("LOG001", "go"), ("LOG001", "js"), ("LOG001", "php"),
     ("LOG001", "py"), ("LOG001", "rb"), ("LS001", "js"), ("MASS001", "rb"), ("MSG001", "js"),
-    ("NOSQL001", "go"), ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"),
+    ("NOSQL001", "cs"), ("NOSQL001", "go"), ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"),
     ("PATH001", "go"), ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"), ("PATH001", "rb"),
     ("PATH001", "rs"), ("PATH002", "go"), ("PATH002", "js"), ("PATH002", "php"),
     ("PATH002", "py"), ("PATH002", "rs"), ("PATH003", "py"), ("PERM001", "rs"),
@@ -7637,6 +7637,64 @@ class TestNosqlGo(unittest.TestCase):
             "func b(filter bson.M) {\n"
             "\tusers.FindOne(context.Background(), filter)\n"
             "}\n")
+        self.assertNotIn("NOSQL001", got)
+
+
+class TestNosqlCs(unittest.TestCase):
+    """NOSQL001 on C# (issue #473): MongoDB.Driver queries only."""
+
+    def _nosql_ids(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app.cs")
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return rule_ids(findings)
+
+    _IMPORTS = ("using MongoDB.Bson;\n"
+                "using MongoDB.Driver;\n"
+                "var client = new MongoClient(\"mongodb://localhost\");\n"
+                "var users = client.GetDatabase(\"app\")"
+                ".GetCollection<User>(\"users\");\n")
+
+    def test_bson_document_parse_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var found = users.Find(BsonDocument.Parse("
+            "Request.Query[\"filter\"])).FirstOrDefault();\n")
+        self.assertIn("NOSQL001", got,
+                      f"expected NOSQL001 (got {sorted(got)})")
+
+    def test_builders_filter_tainted_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var id = Request.Query[\"id\"];\n"
+            "var byId = users.Find(Builders<User>.Filter"
+            ".Eq(u => u.Id, id)).FirstOrDefault();\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_update_one_tainted_filter_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var id = Request.Query[\"id\"];\n"
+            "users.UpdateOne(Builders<User>.Filter"
+            ".Eq(u => u.Id, id), "
+            "Builders<User>.Update.Set(u => u.Name, \"x\"));\n")
+        self.assertIn("NOSQL001", got)
+
+    def test_literal_filter_not_flagged(self):
+        got = self._nosql_ids(
+            self._IMPORTS +
+            "var safe = users.Find(Builders<User>.Filter"
+            ".Eq(u => u.Id, \"507f1f77bcf86cd799439011\"))"
+            ".FirstOrDefault();\n")
+        self.assertNotIn("NOSQL001", got)
+
+    def test_no_driver_reference_not_flagged(self):
+        got = self._nosql_ids(
+            "var id = Request.Query[\"id\"];\n"
+            "var repo = new Repo();\n"
+            "var found = repo.Find(id);\n")
         self.assertNotIn("NOSQL001", got)
 
 
