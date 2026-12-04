@@ -326,3 +326,10 @@ def check_login(user):
 import ftplib
 
 ftp = ftplib.FTP('ftp.example.com')  # CLEAR001
+
+# --- Issue #484: CRY007 weak bcrypt/argon2 cost factor ---
+import bcrypt
+import argon2
+
+h = bcrypt.hashpw(b"hunter2", bcrypt.gensalt(rounds=4))  # CRY007
+ph = argon2.PasswordHasher(time_cost=1)  # CRY007
