@@ -91,7 +91,7 @@ VERSION = "1.4.0"
 # so caches written before these changes are rescanned.
 # v16: %Q interpolated strings count as formatted strings (issue #202).
 # v17: DISP001 now checks PHP files, so previous caches need rescanning.
-CACHE_VERSION = 22
+CACHE_VERSION = 23
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -6512,11 +6512,369 @@ def _auth001_go(ctx):
     return out
 
 
+# Laravel route-registration methods whose first argument is the path
+# (``match`` takes the method list first, the path second).
+_LARAVEL_ROUTE_METHODS = (
+    "get", "post", "put", "patch", "delete", "any", "view",
+    "resource", "apiResource")
+
+# Middleware names that look like authentication in Laravel: 'auth',
+# 'auth:sanctum', 'auth.basic', Authenticate::class, ...
+_PHP_AUTH_MIDDLEWARE = re.compile(
+    r"(?i)\bauth\b|authenticat|\blogin\b|\bjwt\b|\bpassport\b|\bsanctum\b")
+
+_PHP_STRING_RE = re.compile(r"\s*(['\"])((?:\\.|(?!\1).)*)\1", re.DOTALL)
+
+
+def _php_mask_comments(text):
+    """``text`` with PHP comments blanked out, offsets preserved.
+
+    ``//``, ``#`` and ``/* */`` comments become spaces (newlines kept),
+    so a route named only in a comment cannot fire and a trailing
+    ``// AUTH001`` fixture note cannot masquerade as middleware.
+    Strings are kept — route paths and middleware names live in them —
+    and ``#[`` opens a PHP 8 attribute, not a comment.
+    """
+    out = list(text)
+    i, n = 0, len(text)
+    in_str = None
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in "'\"":
+            in_str = ch
+            i += 1
+            continue
+        if text.startswith("//", i) or (
+                ch == "#" and not text.startswith("#[", i)):
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            for j in range(i, end):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _php_string_spans(code):
+    """[(start, end)] of quoted strings in comment-masked PHP code."""
+    spans = []
+    i, n = 0, len(code)
+    in_str = None
+    start = 0
+    while i < n:
+        ch = code[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                spans.append((start, i + 1))
+                in_str = None
+            i += 1
+            continue
+        if ch in "'\"":
+            in_str = ch
+            start = i
+        i += 1
+    if in_str:
+        spans.append((start, n))
+    return spans
+
+
+def _php_in_string(spans, pos):
+    """True if pos lies inside one of the string spans."""
+    lo, hi = 0, len(spans)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if spans[mid][1] <= pos:
+            lo = mid + 1
+        elif spans[mid][0] > pos:
+            hi = mid
+        else:
+            return True
+    return False
+
+
+def _php_span(text, open_idx, opener="(", closer=")"):
+    """(inner_text, end_idx) for the bracket at open_idx, string-aware.
+
+    end_idx is just past the matching closer, or len(text) if the
+    bracket never closes.
+    """
+    depth = 0
+    in_str = None
+    i = open_idx
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch in "'\"":
+            in_str = ch
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1:i], i + 1
+        i += 1
+    return text[open_idx + 1:], len(text)
+
+
+def _php_string_arg(arg):
+    """The string literal at the start of a PHP argument, or None.
+
+    A concatenated path (``'/admin/' . $id``) yields its literal head,
+    which is enough to judge sensitivity; a bare variable yields None.
+    """
+    m = _PHP_STRING_RE.match(arg or "")
+    return m.group(2) if m else None
+
+
+def _php_join_path(prefixes, path):
+    """Join route prefixes and a path into one normalised path."""
+    parts = []
+    for part in list(prefixes) + [path]:
+        part = (part or "").strip("/")
+        if part:
+            parts.append(part)
+    return "/" + "/".join(parts)
+
+
+def _auth001_laravel(ctx, code, spans):
+    """Laravel branch of AUTH001: ``Route::`` registrations.
+
+    Each ``Route::`` chain is parsed into its segments (verb, prefix,
+    middleware, group, ...). A route's effective path joins its chain
+    prefix and any enclosing ``->group(...)`` prefixes; it is covered
+    when auth-shaped middleware appears anywhere in its chain or on an
+    enclosing group, in either the fluent form
+    (``->middleware('auth')``) or the group-array form
+    (``['middleware' => 'auth']``).
+    """
+    out = []
+    groups = []   # (body_start, body_end, prefix, auth)
+    routes = []   # (offset, path, chain_prefix, chain_auth)
+    for m in re.finditer(r"\bRoute::", code):
+        if _php_in_string(spans, m.start()):
+            continue
+        pos = m.end()
+        segments = []   # (name, args, args_start)
+        first = True
+        while True:
+            if first:
+                sm = re.match(r"\s*(\w+)\s*\(", code[pos:])
+            else:
+                sm = re.match(r"\s*->\s*(\w+)\s*\(", code[pos:])
+            if not sm:
+                break
+            paren = pos + sm.end() - 1
+            args, pos = _php_span(code, paren)
+            segments.append((sm.group(1), args, paren + 1))
+            first = False
+        if not segments:
+            continue
+        prefix = ""
+        auth = False
+        for name, args, _start in segments:
+            if name == "prefix":
+                prefix = _php_string_arg(_first_arg(args)) or prefix
+            elif name == "middleware":
+                auth = auth or bool(_PHP_AUTH_MIDDLEWARE.search(args))
+        for name, args, args_start in segments:
+            if name == "group":
+                gprefix, gauth = prefix, auth
+                pm = re.search(
+                    r"['\"]prefix['\"]\s*=>\s*(['\"])((?:\\.|(?!\1).)*)\1",
+                    args)
+                if pm:
+                    gprefix = pm.group(2)
+                mm = re.search(
+                    r"['\"]middleware['\"]\s*=>\s*(\[[^\]]*\]|"
+                    r"(['\"])(?:\\.|(?!\2).)*\2)", args)
+                if mm and _PHP_AUTH_MIDDLEWARE.search(mm.group(1)):
+                    gauth = True
+                fm = re.search(r"\bfunction\s*\(", args)
+                if fm:
+                    brace = args.find("{", fm.end())
+                    if brace != -1:
+                        _body, body_end = _php_span(
+                            code, args_start + brace, "{", "}")
+                        groups.append((args_start + brace, body_end,
+                                       gprefix, gauth))
+                break
+            if name in _LARAVEL_ROUTE_METHODS or name == "match":
+                parts = _split_top_level_args(args)
+                if name == "match":
+                    arg = parts[1] if len(parts) > 1 else ""
+                else:
+                    arg = parts[0] if parts else ""
+                path = _php_string_arg(arg)
+                if path is not None:
+                    routes.append((m.start(), path, prefix, auth))
+                break
+    for offset, path, prefix, auth in routes:
+        enclosing = sorted(
+            (g for g in groups if g[0] < offset < g[1]),
+            key=lambda g: g[0])
+        full = _php_join_path([g[2] for g in enclosing] + [prefix], path)
+        if _SENSITIVE_PATH.search(full) and not (
+                auth or any(g[3] for g in enclosing)):
+            out.append(ctx.hit(
+                "AUTH001", "medium",
+                "Sensitive Laravel route without auth middleware?",
+                code.count("\n", 0, offset) + 1,
+                "A Laravel route under /admin (or similar) shows no auth "
+                "middleware on the route or its group — it may be exposed "
+                "to anonymous users. (Heuristic: verify manually.)",
+                "Add authentication middleware (e.g. ->middleware('auth')) "
+                "to the route or its group."))
+    return out
+
+
+def _php_attr_attaches(code, attr_end, decl_start):
+    """True if an attribute directly precedes a declaration.
+
+    The gap between the attribute's closing ``]`` and the declaration
+    may hold further attributes and visibility keywords, but no ``;``
+    or braces — those would mean the attribute belonged to an earlier
+    declaration (a property, say) instead.
+    """
+    gap = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"",
+                 "''", code[attr_end:decl_start])
+    return not re.search(r"[;{}]", gap)
+
+
+def _auth001_symfony(ctx, code, spans):
+    """Symfony branch of AUTH001: ``#[Route]`` attributes.
+
+    A method's effective path joins its class-level ``#[Route]``
+    prefix; it is covered by ``#[IsGranted]`` / ``#[Security]`` on the
+    method or its class. An invokable controller routed by its
+    class-level attribute alone is checked the same way.
+    """
+    out = []
+    attrs = []   # (start, end, kind, path)
+    for am in re.finditer(r"#\[\s*(Route|IsGranted|Security)\s*\(", code):
+        if _php_in_string(spans, am.start()):
+            continue
+        args, end = _php_span(code, am.end() - 1)
+        if end < len(code) and code[end] == "]":
+            end += 1
+        if am.group(1) == "Route":
+            pm = re.search(r"\bpath\s*:\s*(['\"])((?:\\.|(?!\1).)*)\1", args)
+            path = pm.group(2) if pm else _php_string_arg(_first_arg(args))
+            attrs.append((am.start(), end, "route", path))
+        else:
+            attrs.append((am.start(), end, "auth", None))
+    if not any(kind == "route" for _s, _e, kind, _p in attrs):
+        return out
+    classes = []   # (body_start, body_end, prefix, auth, route_offset)
+    for cm in re.finditer(r"(?<![\w:])class\s+(\w+)", code):
+        if cm.group(1) in ("extends", "implements") or \
+                _php_in_string(spans, cm.start()):
+            continue
+        brace = code.find("{", cm.end())
+        if brace == -1:
+            continue
+        _body, body_end = _php_span(code, brace, "{", "}")
+        prefix, auth, route_off = "", False, None
+        for start, end, kind, path in attrs:
+            if end <= cm.start() and _php_attr_attaches(code, end,
+                                                        cm.start()):
+                if kind == "route" and path is not None:
+                    prefix, route_off = path, start
+                elif kind == "auth":
+                    auth = True
+        classes.append((brace, body_end, prefix, auth, route_off))
+    for fm in re.finditer(r"\bfunction\s+(\w+)\s*\(", code):
+        if _php_in_string(spans, fm.start()):
+            continue
+        enclosing = None
+        for cls in classes:
+            if cls[0] < fm.start() < cls[1] and (
+                    enclosing is None or cls[0] > enclosing[0]):
+                enclosing = cls
+        prefix = enclosing[2] if enclosing else ""
+        auth = enclosing[3] if enclosing else False
+        routes = []
+        for start, end, kind, path in attrs:
+            if end <= fm.start() and _php_attr_attaches(code, end,
+                                                        fm.start()):
+                if kind == "route":
+                    routes.append((start, path))
+                elif kind == "auth":
+                    auth = True
+        if routes:
+            for start, path in routes:
+                if path is None:
+                    continue
+                full = _php_join_path([prefix], path)
+                if _SENSITIVE_PATH.search(full) and not auth:
+                    out.append(ctx.hit(
+                        "AUTH001", "medium",
+                        "Sensitive Symfony route without IsGranted?",
+                        code.count("\n", 0, start) + 1,
+                        "A Symfony route under /admin (or similar) has no "
+                        "#[IsGranted] (or #[Security]) on the method or "
+                        "its class. (Heuristic: verify manually.)",
+                        "Add #[IsGranted('ROLE_ADMIN')] (or the fitting "
+                        "role) to the method or class, or protect the "
+                        "path in security.yaml access_control."))
+        elif fm.group(1) == "__invoke" and enclosing and \
+                enclosing[4] is not None:
+            full = _php_join_path([], prefix)
+            if _SENSITIVE_PATH.search(full) and not auth:
+                out.append(ctx.hit(
+                    "AUTH001", "medium",
+                    "Sensitive Symfony route without IsGranted?",
+                    code.count("\n", 0, enclosing[4]) + 1,
+                    "A Symfony route under /admin (or similar) has no "
+                    "#[IsGranted] (or #[Security]) on the method or "
+                    "its class. (Heuristic: verify manually.)",
+                    "Add #[IsGranted('ROLE_ADMIN')] (or the fitting "
+                    "role) to the method or class, or protect the "
+                    "path in security.yaml access_control."))
+    return out
+
+
+def _auth001_php(ctx):
+    """PHP branch of AUTH001: Laravel routes and Symfony attributes."""
+    code = _php_mask_comments("\n".join(ctx.lines))
+    spans = _php_string_spans(code)
+    out = []
+    if re.search(r"\bRoute::", code):
+        out.extend(_auth001_laravel(ctx, code, spans))
+    if re.search(r"#\[\s*Route\b", code):
+        out.extend(_auth001_symfony(ctx, code, spans))
+    return out
+
+
 def rule_AUTH001(ctx):
     """Sensitive route without visible auth middleware (heuristic)."""
     out = []
     if ctx.lang == "go":
         return _auth001_go(ctx)
+    if ctx.lang == "php":
+        return _auth001_php(ctx)
     for i, line in enumerate(ctx.lines, 1):
         # Express-style: app.get('/admin/...', handler) or with middleware
         m = re.search(
@@ -11706,7 +12064,7 @@ RULES = [
     ("EVAL006", ("py",), rule_EVAL006),
     ("EVAL009", ("php",), rule_EVAL009),
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
-    ("AUTH001", ("js", "py", "go"), rule_AUTH001),
+    ("AUTH001", ("js", "py", "go", "php"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),

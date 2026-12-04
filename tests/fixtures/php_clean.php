@@ -99,6 +99,19 @@ $safe = 'name';
 $$safe = 'x'; // DISP001-safe: literal-assigned variable name
 call_user_func([$svc, 'save'], $name); // DISP001-safe: array callable, literal method
 
+// --- Issue #164: AUTH001-safe (auth middleware / IsGranted present) ---
+Route::get("/admin/reports", [AdminController::class, "reports"])->middleware("auth"); // AUTH001-safe
+Route::middleware("auth")->group(function () {
+    Route::get("/admin/audit", [AdminController::class, "audit"]); // AUTH001-safe (group middleware)
+});
+Route::get("/home", [HomeController::class, "index"]); // AUTH001-safe (not sensitive)
+
+#[Route("/admin/panel")]
+#[IsGranted("ROLE_ADMIN")]
+class SafeAdminController {
+    #[Route("/users")]
+    public function users() {} // AUTH001-safe (class IsGranted)
+}
 // --- Issue #363: ASSERT001-safe (real validation / internal invariants) ---
 if (!$user->isAdmin()) {
     throw new ForbiddenException();
