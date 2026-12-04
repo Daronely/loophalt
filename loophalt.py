@@ -7650,6 +7650,13 @@ _NOSQL_SINKS = {
     "go": r"\.(Find|FindOne|FindOneAndUpdate|FindOneAndDelete|"
           r"FindOneAndReplace|UpdateOne|UpdateMany|DeleteOne|DeleteMany|"
           r"ReplaceOne|Aggregate|CountDocuments)\s*\(",
+    # C# (MongoDB.Driver, issue #473): same method set as Go, plus
+    # BsonDocument.Parse, which turns a raw string straight into the
+    # query document — user input there is injection by construction.
+    "cs": r"\.(Find|FindOne|FindOneAndUpdate|FindOneAndDelete|"
+          r"FindOneAndReplace|UpdateOne|UpdateMany|DeleteOne|DeleteMany|"
+          r"ReplaceOne|Aggregate|CountDocuments)\s*\(|"
+          r"BsonDocument\.Parse\s*\(",
 }
 
 # PHP scalar casts of a superglobal read ((int)$_GET['x'], intval($_GET['x'])):
@@ -7936,6 +7943,12 @@ def rule_NOSQL001(ctx):
     # the file imports mongo-driver (issue #157 review #10). Checking
     # the receiver's type is a separate design decision, not done here.
     if ctx.lang == "go" and not any("mongo-driver" in l for l in ctx.lines):
+        return out
+    # Same gate for C#: .Find/.FindOne/... exist on other types too, so
+    # only files using the MongoDB driver are in scope (issue #473).
+    if ctx.lang == "cs" and not any(
+            s in l for l in ctx.lines
+            for s in ("MongoDB.Driver", "IMongoCollection<", "MongoClient")):
         return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(sink, line)
@@ -12325,7 +12338,7 @@ RULES = [
     ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
     ("DESER001", ("js", "py", "php"), rule_DESER001),
-    ("NOSQL001", ("js", "py", "php", "go"), rule_NOSQL001),
+    ("NOSQL001", ("js", "py", "php", "go", "cs"), rule_NOSQL001),
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),

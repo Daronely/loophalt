@@ -9,6 +9,8 @@ using System.Runtime.Serialization.Formatters.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web;
+using MongoDB.Bson;
+using MongoDB.Driver;
 
 public class Vulnerable
 {
@@ -69,6 +71,13 @@ public class Vulnerable
         var des = DES.Create(); // CRY003
         var tripleDes = TripleDES.Create(); // CRY003
         var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper")); // safe: SHA-256 of a static string, not a password
+
+        // NOSQL001 (issue #473): MongoDB.Driver queries built from user input
+        var client = new MongoClient("mongodb://localhost");
+        var users = client.GetDatabase("app").GetCollection<User>("users");
+        var found = users.Find(BsonDocument.Parse(Request.Query["filter"])).FirstOrDefault(); // NOSQL001 (BsonDocument.Parse of request data)
+        var byId = users.Find(Builders<User>.Filter.Eq(u => u.Id, id)).FirstOrDefault(); // NOSQL001 (tainted filter)
+        var safeUser = users.Find(Builders<User>.Filter.Eq(u => u.Id, "507f1f77bcf86cd799439011")).FirstOrDefault(); // safe: literal filter
     }
 
     public static void Main(string[] args)
