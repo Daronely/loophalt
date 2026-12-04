@@ -154,3 +154,9 @@ $out = `ls $dir`; // CMD004 (backtick, tainted var)
 $out2 = `ls $_GET['dir']`; // CMD004 (backtick, direct superglobal)
 $out3 = `ls ${dir}`; // CMD004 (backtick, braced interpolation)
 echo `ls $dir`; // CMD004 (backtick via echo)
+
+// --- Issue #371: create_function() with user-controlled code (EVAL009) ---
+$fn = create_function('$a', $_GET['code']); // EVAL009 (direct superglobal)
+$fn2 = create_function('$a', 'return ' . $_GET['expr'] . ';'); // EVAL009 (concatenated)
+$body = $_POST['body']; // tainted
+$fn3 = create_function('$a', $body); // EVAL009 (tainted var)
