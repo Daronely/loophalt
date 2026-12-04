@@ -6,6 +6,14 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **CRY006 (fixes #162)** — flags SHA-256/SHA-512 used for password
+  hashing (Python `hashlib.sha256`/`sha512`, JS
+  `createHash('sha256'|'sha512')`, Go `sha256.Sum256`/`sha512.Sum512`,
+  PHP `hash('sha256'|'sha512', …)`, Ruby `Digest::SHA256`/`SHA512`):
+  fast, unsalted hashes are the exact thing developers reach for after
+  "fixing" an MD5/SHA-1 finding. SHA-256 on non-password data (file
+  checksums, HMAC, cache keys) stays silent, as does `hash_hmac`.
+
 - **CMD004 extended to PHP backticks (fixes #482)** — the backtick
   operator (`` `ls $dir` ``, exactly equivalent to `shell_exec()`) now
   fires CMD004 (critical, CWE-78) when the span is built from user
@@ -521,18 +529,6 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   with the same id-list semantics as the same-line form. The two forms
   stack, and an above-line comment reaches only the next line, so it
   never leaks onto findings two lines down.
-
-## Unreleased
-
-### New rules
-
-- **CRY006 (fixes #162)** — flags SHA-256/SHA-512 used for password
-  hashing (Python `hashlib.sha256`/`sha512`, JS
-  `createHash('sha256'|'sha512')`, Go `sha256.Sum256`/`sha512.Sum512`,
-  PHP `hash('sha256'|'sha512', …)`, Ruby `Digest::SHA256`/`SHA512`):
-  fast, unsalted hashes are the exact thing developers reach for after
-  "fixing" an MD5/SHA-1 finding. SHA-256 on non-password data (file
-  checksums, HMAC, cache keys) stays silent, as does `hash_hmac`.
 
 ## 1.3.0 — 2026-11-30
 
