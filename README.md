@@ -143,6 +143,16 @@ exit code. `--fail-on` then decides the exit code among the findings that
 survive `--severity`, so `--severity critical --fail-on medium` exits 1 only
 when a critical finding survives. Usage errors still exit 2.
 
+Colour is switched off automatically when stdout is not a TTY, so piped and
+redirected output already carries no ANSI escapes. Use `--no-color` to force
+plain text even on a terminal — when you `tee` a run into a log file, or when a
+CI runner allocates a pseudo-TTY and you want the captured log to stay readable.
+The GitHub Action passes it on every run for the same reason:
+
+```bash
+python3 loophalt.py scan ./src --no-color | tee scan.log
+```
+
 When several paths are given, each root is scanned with its own
 `.loophalt.json` and `.loophaltignore`, and all findings are merged into
 the single report pipeline (text / JSON / SARIF / HTML / JUnit / GitLab /
