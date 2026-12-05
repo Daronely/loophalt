@@ -9,6 +9,8 @@ using System.Runtime.Serialization.Formatters.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Web;
+using MongoDB.Bson;
+using MongoDB.Driver;
 
 public class Vulnerable
 {
@@ -65,9 +67,21 @@ public class Vulnerable
         var hash = MD5.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY001
         var hash2 = SHA1.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY002
         var hash3 = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes(password)); // CRY006
+        var weakHash = BCrypt.Net.BCrypt.HashPassword(password, 4); // CRY007
         var des = DES.Create(); // CRY003
         var tripleDes = TripleDES.Create(); // CRY003
         var sha = SHA256.Create().ComputeHash(Encoding.UTF8.GetBytes("static-pepper")); // safe: SHA-256 of a static string, not a password
+
+        // NOSQL001 (issue #473): MongoDB.Driver queries built from user input
+        var client = new MongoClient("mongodb://localhost");
+        var users = client.GetDatabase("app").GetCollection<User>("users");
+        var found = users.Find(BsonDocument.Parse(Request.Query["filter"])).FirstOrDefault(); // NOSQL001 (BsonDocument.Parse of request data)
+        var byId = users.Find(Builders<User>.Filter.Eq(u => u.Id, id)).FirstOrDefault(); // NOSQL001 (tainted filter)
+        var safeUser = users.Find(Builders<User>.Filter.Eq(u => u.Id, "507f1f77bcf86cd799439011")).FirstOrDefault(); // safe: literal filter
+        // --- Issue #499: positive fixtures for SEC003/SEC004/SEC005 on C# ---
+        var privateKey = "-----BEGIN PRIVATE KEY-----"; // SEC003
+        var awsAccessKey = "AKIAIOSFODNN7EXAMPLE"; // SEC004
+        var apiToken = "Zx9kQ2mV7pL4tR8wB3nF6yH1cJ5dG0sA"; // SEC005
     }
 
     public static void Main(string[] args)
@@ -76,5 +90,34 @@ public class Vulnerable
         var first = args[0]; // tainted
         Process.Start("cmd.exe", "/c " + input); // CMD006 (shell via stdin)
         Response.Write(first); // XSS008 (tainted via args)
+    }
+}
+
+// AUTH001: ASP.NET Core controller on a sensitive route with no [Authorize]
+[Route("admin/users")]
+public class AdminController : ControllerBase
+{
+    public IActionResult ListUsers() // AUTH001
+    {
+        return Ok();
+    }
+
+    [HttpGet("admin/settings")]
+    public IActionResult GetSettings() // AUTH001
+    {
+        return Ok();
+    }
+
+    [AllowAnonymous]
+    [HttpGet("admin/public-list")]
+    public IActionResult PublicList() // AUTH001 ([AllowAnonymous])
+    {
+        return Ok();
+    }
+
+    [Authorize]
+    public IActionResult SafeAction()
+    {
+        return Ok();
     }
 }

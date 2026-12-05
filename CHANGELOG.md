@@ -6,6 +6,160 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **CRY007 (fixes #484)** — flags an explicitly low bcrypt/argon2
+  cost factor: `bcrypt.gensalt(rounds=N)` / `bcrypt.hash(pw, N)` /
+  `BCrypt.HashPassword(pw, N)` with N < 10 (high at N <= 4, medium
+  at 5-9), and `argon2.PasswordHasher` with `time_cost` < 2 or
+  `memory_cost` < 19456 (medium). The message names the cost found.
+  The library default (no explicit cost), the recommended cost
+  (rounds 12) and a non-numeric cost stay silent. Python, JS and C#
+  fixtures extended and covered by selftest; `scan --rules` lists
+  CRY007 with `js,py,cs`.
+
+- **REDOS002 ported to Ruby (fixes #294)** — `Regexp.new` /
+  `Regexp.compile` now fire REDOS002 (high) when the pattern is
+  built from user input — a tainted variable, a request parameter
+  used directly, concatenation, or `#{...}` interpolation. A fixed
+  literal pattern stays clean, as does input wrapped in
+  `Regexp.escape()` (the Ruby analogue of `re.escape()`). Ruby
+  fixtures extended and covered by selftest; `scan --rules` lists
+  REDOS002 with `rb`; `CACHE_VERSION` 22.
+- **PATH001 extended to Flask file serving (fixes #487)** — Flask's
+  `send_file(path)` and `send_from_directory(directory, filename)`
+  now fire PATH001 (high) when the served path comes from user
+  input, the same way `open()` already does. Only the second
+  argument of `send_from_directory` is checked — the first is the
+  trusted base directory and a tainted directory with a fixed
+  filename stays silent. The sinks only count in a file that imports
+  Flask (`import flask` / `from flask import ... send_file`), so an
+  unrelated local helper of the same name stays silent, and a fixed
+  literal path stays silent. `..` combined with user input in either
+  sink fires PATH002 instead. Flask fixtures added and covered by
+  selftest; `CACHE_VERSION` 22.
+
+- **SEC003/SEC004/SEC005 fixtures for C# (fixes #499)** — `cs_vuln.cs`
+  now has a private-key line (`-----BEGIN PRIVATE KEY-----`), an AWS
+  access key ID (`AKIAIOSFODNN7EXAMPLE`) and a high-entropy token
+  (`apiToken`, 32 chars), so the three rules fire on C# for the first
+  time; `EXPECTED` entries added and the three pairs moved from
+  `EXEMPT_MATRIX` to `PINNED_MATRIX`.
+
+- **XPATH001 ported to Ruby (fixes #357)** — Nokogiri
+  `.xpath()` / `.search()` / `.at_xpath()` / `.at()` with a user-controlled
+  expression (tainted variable, direct source, `#{...}` interpolation, or
+  string concatenation) now fires XPATH001 (high, CWE-643), mirroring the
+  Python branch. A file only counts when it uses Nokogiri
+  (`require "nokogiri"` / `Nokogiri::`), and `.search()` / `.at()` — generic
+  names also used by Net::LDAP — only count on a known Nokogiri receiver,
+  so `ldap.search(filter: ...)` stays silent. A static literal expression
+  and single-quoted `'#{...}'` (no interpolation) stay silent. Ruby
+  fixtures extended and covered by selftest.
+
+- **CRY006 (fixes #162)** — flags SHA-256/SHA-512 used for password
+  hashing (Python `hashlib.sha256`/`sha512`, JS
+  `createHash('sha256'|'sha512')`, Go `sha256.Sum256`/`sha512.Sum512`,
+  PHP `hash('sha256'|'sha512', …)`, Ruby `Digest::SHA256`/`SHA512`):
+  fast, unsalted hashes are the exact thing developers reach for after
+  "fixing" an MD5/SHA-1 finding. SHA-256 on non-password data (file
+  checksums, HMAC, cache keys) stays silent, as does `hash_hmac`.
+
+- **XSS007 rewritten taint-aware (fixes #216)** — the Rails
+  `raw()` / `html_safe` escaping-bypass rule was a bare regex that
+  fired on any `.html_safe`, including a static literal
+  (`"<b>hi</b>".html_safe`) and an `escape()`-wrapped value, and it
+  never fired on any fixture. It now mirrors `rule_XSS006`
+  (`mark_safe`): `raw(<expr>)` / `<expr>.html_safe` in `.rb` and
+  `.erb` fire when `<expr>` is tainted or non-literal (direct source,
+  tainted variable, concatenation, `#{...}` interpolation), while a
+  literal string, a literal concatenation, an `escape()`-wrapped
+  value, and plain `<%= params[:name] %>` (default-escaped output)
+  stay silent, as does sink-shaped text in a comment or a string.
+  Ruby/ERB fixtures extended and covered by selftest; `scan --rules`
+  lists XSS007 with `rb`; `CACHE_VERSION` 20.
+- **CMD004 extended to PHP backticks (fixes #482)** — the backtick
+  operator (`` `ls $dir` ``, exactly equivalent to `shell_exec()`) now
+  fires CMD004 (critical, CWE-78) when the span is built from user
+  input — a tainted variable, a direct superglobal, or `${...}`
+  interpolation. A constant-only span (`` `ls -la` ``), a span whose
+  arguments are all built with `escapeshellarg()`, an escaped `\$`,
+  and backticks inside strings or comments stay silent. PHP fixtures
+  extended and covered by selftest; `CACHE_VERSION` 19.
+- **ASSERT001 ported to PHP (fixes #363)** — `assert()` calls guarding
+  user input, auth or permissions (`assert($user->isAdmin())`,
+  `assert($_GET['token'] === $expected)`) now fire ASSERT001 (medium,
+  CWE-617), because PHP compiles out `assert()` when `zend.assertions`
+  is `-1` in the production `php.ini`. A real `if (!...) throw ...`
+  check, internal-invariant asserts (`assert($count > 0)`),
+  `assert_options()`, and assert-shaped text in strings or comments
+  stay silent. PHP fixtures extended and covered by selftest;
+  `scan --rules` lists ASSERT001 with `php`; `CACHE_VERSION` 18.
+- **AUTH001 ported to PHP (fixes #164)** — Laravel `Route::`
+  registrations (`get`/`post`/`put`/`patch`/`delete`/`any`/`view`/
+  `resource`/`apiResource`/`match`) and Symfony `#[Route]` attributes
+  under a sensitive path (`/admin`, `/dashboard`, `/settings`, …) now
+  fire AUTH001 (medium, CWE-306) when no auth covers them. Laravel
+  coverage resolves chain middleware (`->middleware('auth')`,
+  `'auth:sanctum'`, array forms, multiline chains), `->prefix(...)`
+  and enclosing `->group(...)` prefixes and middleware in both the
+  fluent and group-array (`['middleware' => 'auth']`) forms; Symfony
+  coverage joins class-level `#[Route]` prefixes and honours
+  `#[IsGranted]` / `#[Security]` on the method or its class,
+  including invokable controllers routed by the class attribute
+  alone. Commented-out or quoted route text, non-auth middleware
+  (`throttle`), public routes, and plain PHP files with no
+  `Route::` / `#[Route]` stay silent. PHP fixtures extended and
+  covered by selftest; `scan --rules` lists AUTH001 with `php`;
+  `CACHE_VERSION` 23.
+- **DISP001 ported to PHP (fixes #360)** — `call_user_func()` /
+  `call_user_func_array()` with a tainted callable (variable, direct
+  superglobal, concatenation with user input, or an array callable
+  holding a tainted method name), variable method calls
+  (`$obj->$method()` / `$obj->{$method}()`) and variable variables
+  (`$$var` / `${$var}`, read or write) now fire DISP001 (high,
+  CWE-470) when the name is user-controlled. Literal callables
+  (`'strtolower'`), literal-assigned names, fixed method names
+  (`$obj->save()`), method calls (`$obj->call_user_func()`), and
+  sink-shaped text in strings or comments stay silent. PHP fixtures
+  extended and covered by selftest; `scan --rules` lists DISP001
+  with `php`; `CACHE_VERSION` 17.
+
+- **LOG001 ported to Ruby (fixes #285)** — `Rails.logger.*` / `logger.*`
+  calls (parentheses optional in Ruby), `STDOUT.puts` / `$stdout.puts`
+  and plain `puts` now fire LOG001 (medium, CWE-532) when the logged
+  value names a password/token/secret — as a bare variable, a
+  `params[...]` value, or interpolated (`#{...}`, `#@var` / `#$var`).
+  Logging a user id or a redacted value stays clean. Ruby fixtures
+  extended and covered by selftest; `scan --rules` lists LOG001
+  with `rb`.
+- **SSRF001 ported to Ruby (fixes #354)** — `Net::HTTP.get/post/...`,
+  `URI.open` / `URI.parse(...).open`, `HTTParty.get/post/...`,
+  `RestClient.get/post/...` and `Faraday.get/post/...` now fire SSRF001
+  (high) when the URL carries request data (`params[...]`, a tainted
+  variable, or `#{...}` interpolation of user input). A bare `open(...)`
+  (Kernel#open with open-uri) is covered too, gated on
+  `require 'open-uri'` so a plain file open stays out. A fixed literal
+  URL and `URI.parse` without `.open` stay silent, as does a sink named
+  only in a comment. Ruby fixtures extended and covered by selftest;
+  `scan --rules` lists SSRF001 with `rb`.
+
+- **HDR001 ported to PHP (fixes #300)** — a PHP file that handles
+  requests (superglobal use, a `header("Location: ...")` redirect, or
+  output) with no Content-Security-Policy / X-Frame-Options /
+  X-Content-Type-Options / HSTS header anywhere in the file now fires
+  HDR001 (medium) once, at the first request-handling line. A file
+  that sends the baseline headers, or that handles no requests, stays
+  silent. PHP fixtures extended and covered by selftest; `scan
+  --rules` lists HDR001 with `php`.
+
+- **TIMEOUT001 ported to Ruby (fixes #362)** — `HTTParty.<verb>(...)`
+  calls with no `timeout:` option now fire TIMEOUT001 (medium, CWE-400):
+  HTTParty sets no default timeout, so a stalled server hangs the
+  calling thread/worker indefinitely. Calls with an explicit `timeout:`
+  (or `:timeout =>`) stay silent, as do commented-out calls, calls named
+  inside a string, and `Net::HTTP` (which already defaults to a 60s
+  timeout). Multiline calls are judged on their full argument list. Ruby
+  fixtures extended and covered by selftest; `scan --rules` lists
+  TIMEOUT001 with `py, rb`.
 - **NOSQL001 ported to Go (fixes #157)** — `collection.(Find|FindOne|
   FindOneAndUpdate|FindOneAndDelete|FindOneAndReplace|UpdateOne|
   UpdateMany|DeleteOne|DeleteMany|ReplaceOne|Aggregate|
@@ -21,6 +175,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   filter and a filter rebuilt from literals stay clean, as does a
   `Find` on a non-mongo type. Go fixtures extended and covered by
   selftest; `scan --rules` lists NOSQL001 with `go`.
+- **ZIP001 ported to Ruby (fixes #213)** — `entry.extract(...)` /
+  `zip.extract(...)` inside a `Zip::File.open` block now fire ZIP001
+  (high, CWE-22) when the target path is built from the entry name
+  (`entry.name`, directly or through a variable, or interpolated),
+  including the bare `entry.extract` form (the destination defaults
+  to the entry name) and sink calls split across lines. A guarded
+  extraction (resolved path verified to stay inside the destination
+  with `File.expand_path` + `start_with?`, or an entry-name `..`
+  check) stays silent, as do fixed destinations, read-only entry
+  access, and files with no rubyzip use. Ruby fixtures extended and
+  covered by selftest; `scan --rules` lists ZIP001 with `rb`.
 - **ZIP001 ported to Go (fixes #158)** — `os.Create` / `os.OpenFile` /
   `os.WriteFile` whose path is built from a zip/tar member name (`f.Name`,
   `hdr.Name`, or a variable assigned from one) now fire ZIP001 (high,
@@ -30,6 +195,13 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   `strings.HasPrefix` check) stays silent, as do fixed output paths and
   files with no archive import. Go fixtures extended and covered by
   selftest; 111 rules total, `CACHE_VERSION` 14.
+- **New rule EVAL009: PHP create_function() with user-controlled code (fixes #371)** —
+  `create_function('$args', $code)` compiles `$code` into a function at
+  runtime — `eval()` in disguise. A tainted or dynamically built code
+  body (superglobal, tainted variable, concatenation / interpolation)
+  now fires EVAL009 (critical, CWE-94); a fully literal body stays
+  silent. PHP fixtures extended and covered by selftest; 113 rules
+  total.
 - **EVAL005 (fixes #365)** — new rule: Node `vm` module executes
   user-controlled code — `vm.runInNewContext` / `runInThisContext` /
   `runInContext` / `compileFunction` with a tainted or dynamically
@@ -199,6 +371,27 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   back to `ReadTimeout` instead of silencing the rule, and same-line
   literals, assignments and declarations are judged by position.
 
+### Performance
+
+- **Minified / very long lines scan ~2.7x faster (fixes #141)** — a
+  983 KB one-line JS bundle took ~3.6 s and now takes ~1.3 s on the
+  same machine, with findings byte-identical on the full fixture
+  corpus (604 findings) and on the scanner's own code. Three
+  changes: (1) a DNF literal pre-filter (`_required_literals` /
+  `_gated_search`) that parses each regex into the literal pieces a
+  match must contain and skips the scan when no conjunction's pieces
+  occur — applied in `regex_rule`, `call_args`, `_iter_call_args`,
+  `_formatted_sites` and the file-level marker/guard searches, and
+  proven sound over ~8.7M (pattern, line) checks against the fixture
+  corpus; (2) the per-character walks in `_in_string`,
+  `_call_args_at`, `_split_top_level_args` and
+  `_js_hardcoded_cipher_ivs` now jump between interesting characters
+  with regex/`str.find`, and `_strip_strings` is a single regex pass;
+  (3) a benchmark fixture `tests/fixtures/js_minified_bundle.js`
+  (regenerate with `scripts/gen_minified_fixture.py`) holding three
+  planted sinks (SQLI001, XSS001, EVAL001) that must still fire, now
+  covered by `TestIssue141LongLines` in selftest.
+
 ### Bug fixes
 
 - **Stdin scan review fixes (follow-up to #417)** — the CodeRabbit /
@@ -218,6 +411,35 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   cover the fixes, including a language-distinguishing
   `--stdin-lang` precedence test (the old one passed even when the
   flag was ignored).
+
+- **`--write-baseline` is rejected on stdin (fixes #495)** — `scan - --write-baseline` stored paths relative to a directory named `-`, so a later scan of the real file still reported every finding and the command had printed "Baseline written". The combination now exits 2 with a clear message and writes nothing. File and directory scans are unchanged.
+
+- **`--diff` now sees untracked files** (fixes #490): `--diff REF`
+  took its changed lines from `git diff REF`, which lists tracked files
+  only, so a new file that was not `git add`ed yet was never scanned.
+  Every line of an untracked file now counts as changed. Files that
+  `.gitignore` and the git excludes ignore stay out, and the tracked
+  change handling is unchanged.
+
+- **`--write-baseline` with `--diff` is now rejected (fixes #496)** — the
+  baseline only recorded findings on changed lines, so a later full scan
+  still reported every pre-existing one. The combination now exits 2 with
+  a clear message and writes nothing.
+
+- **`--history` with `--diff` is now rejected (fixes #493)** — history
+  findings live under a temp tree the `--diff` changed-line filter can
+  never match, so the combination printed "No loophalts found" (exit 0)
+  even when the history held findings — a false clean in CI. The two
+  flags also compare different line-number spaces (blob versions vs the
+  ref's version), so there is no correct combined semantics to implement
+  yet. The combination now exits 2 with a clear message. `--history`
+  alone and `--diff` alone behave exactly as before. Covered by
+  `test_history_rejects_diff` in selftest.
+
+- **`--exclude` takes a directory with a trailing slash or as a path (fixes #494)** — `--exclude generated/`, `--exclude src/generated` and `--exclude src/generated/` were silently ignored, so only the bare name `generated` excluded the directory. Each spelling now excludes the directory and everything under it, as `.loophaltignore` does: `generated/` matches a directory of that name at any depth, `src/generated` is a path from the scanned root and may contain a glob (`src/gen*`). Bare names and globs such as `*.min.js` behave as before. Covered by `test_exclude_directory_spellings` in selftest.
+
+- **A FIFO in the tree no longer hangs the scan (fixes #491)** — `skip_reason()` opened every scannable file to sniff its first 8 KB, and `open()` on a FIFO blocks until a writer appears, so a tree holding `fifo.py` made `scan` hang for ever, with no output and no way out but a kill. A file that is not a regular file is now skipped and counted in `summary.skipped` instead: `stat.S_ISREG` is read from `os.stat`, so a symlink is judged by what it points at and a symlink to a regular file is still scanned. Sockets and device nodes are skipped the same way, and the console line that counts the skipped files now says "not a regular file" beside binary and oversized, because a FIFO is neither.
+- **GitLab vulnerability ids are stable across path spellings (fixes #380)** — the id is a hash of rule + file + snippet, but the file was folded in exactly as the scan was invoked, so the same code scanned by a relative, absolute or `./`-prefixed path got disjoint id sets and GitLab treated every vulnerability as new on each differently-spelled scan. The file is now folded in root-relative to the working directory (the same normalisation the baseline uses), falling back to the supplied spelling for files outside the working directory, so the three spellings produce identical id sets while the common relative-path spelling keeps its existing ids; duplicate findings still get unique ids.
 - **CMD002 reports every sink on a line (fixes #386)** — only the
   first `os.system()` / `os.popen()` / `subprocess` sink call on a
   line was reported, so `os.system(a); os.system(b)` produced one
@@ -312,6 +534,21 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   that needs type knowledge the scanner does not have, and the
   double-quoted form behaves the same way today.
 
+### Fixes
+
+- **CMD003 allowlist recognition (Go)** — the high-severity
+  tainted-arg variant no longer fires when the argument was first
+  validated against an explicit allowlist: a map-membership check
+  with early exit (`if !allowed[mode]`, comma-ok form, or
+  `slices.Contains`) or a `switch` over the value (fixes #264).
+  The check must come before the sink; routing the value through
+  `sh -c` still fires at critical. The guard is now strict: its
+  rejection branch (or the switch's `default:`) must exit, the guard
+  must be in the same function as the sink, the value must not be
+  reassigned between guard and sink, and every tainted argument must
+  be allowlisted. The allowlist patterns are precompiled literals,
+  so the scanner no longer flags itself with REDOS002.
+
 ## 1.4.0 — 2026-12-01
 
 ### Renamed
@@ -363,6 +600,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   (Go/JS/PHP), and EVAL001 (Go, contrived pinning line — Go has no
   `eval()`); `EXPECTED` entries added and the `py_vuln.py`
   annotation counts updated (55 → 57 findings).
+- **Fixture coverage for issue #372** — the 10 rules that still never
+  fired on any fixture now do: SSH001 (`paramiko.AutoAddPolicy()`)
+  and ASSERT001 (`assert user.is_authenticated`) in Python, LS001
+  (`localStorage.setItem('access_token', …)`) and MSG001
+  (`postMessage(…, '*')`) in JavaScript, XSS007 (`html_safe` /
+  `raw()`) in Ruby and ERB, and DOCK001–DOCK005 in a new
+  `Dockerfile_vuln` fixture (with a clean `Dockerfile_clean`
+  counterpart: digest-pinned `FROM`, unprivileged `USER`, no secrets);
+  `EXPECTED` entries added. (SEC006, PERM001 and BIND001 from the
+  same issue were already covered by the Rust fixture.)
 - **MCP server (`loophole_mcp.py`)** — a zero-dependency stdio MCP
   server exposing `scan` (full / `--diff` / `--history`),
   `explain_rule` and `list_rules` tools to MCP clients such as
@@ -432,18 +679,6 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   with the same id-list semantics as the same-line form. The two forms
   stack, and an above-line comment reaches only the next line, so it
   never leaks onto findings two lines down.
-
-## Unreleased
-
-### New rules
-
-- **CRY006 (fixes #162)** — flags SHA-256/SHA-512 used for password
-  hashing (Python `hashlib.sha256`/`sha512`, JS
-  `createHash('sha256'|'sha512')`, Go `sha256.Sum256`/`sha512.Sum512`,
-  PHP `hash('sha256'|'sha512', …)`, Ruby `Digest::SHA256`/`SHA512`):
-  fast, unsalted hashes are the exact thing developers reach for after
-  "fixing" an MD5/SHA-1 finding. SHA-256 on non-password data (file
-  checksums, HMAC, cache keys) stays silent, as does `hash_hmac`.
 
 ## 1.3.0 — 2026-11-30
 

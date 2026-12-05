@@ -18,7 +18,7 @@ This project is tested with BrowserStack.
 **Loophalt** is a zero-dependency static security scanner that finds the holes
 in your code — hardcoded secrets, SQL injection, XSS, command injection, weak
 crypto and more — across **JavaScript/TypeScript, Python, Go, PHP, Ruby, Rust, C#
-and Dockerfiles, plus Terraform and Kubernetes manifests**. 112 rules, taint tracking, SARIF output — one Python file,
+and Dockerfiles, plus Terraform and Kubernetes manifests**. 115 rules, taint tracking, SARIF output — one Python file,
 no dependencies, no network calls.
 It also explains *why* each finding matters, suggests a fix, and can print
 mechanical fix suggestions as diffs without ever touching your files.
@@ -406,7 +406,7 @@ Loophalt found 3 issue(s): 1 critical, 2 high, 0 medium
   (no shell). Never concatenate input into a command string.
 ```
 
-## Rules (112)
+## Rules (115)
 
 The catalogue is also available as JSON — the same fields
 `scan --explain` shows — so docs and tooling need not maintain the
@@ -441,11 +441,11 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cmd001"></a>CMD001 | critical | JS `child_process.exec/spawn` with dynamic command |
 | <a name="rule-cmd002"></a>CMD002 | critical | Python `os.system` / `shell=True` with dynamic command |
 | <a name="rule-cmd003"></a>CMD003 | critical | Go `exec.Command("sh","-c", …)` / tainted args |
-| <a name="rule-cmd004"></a>CMD004 | critical | PHP `system/exec/shell_exec/passthru` with `$` input |
+| <a name="rule-cmd004"></a>CMD004 | critical | PHP `system/exec/shell_exec/passthru`/backtick operator with `$` input |
 | <a name="rule-cmd005"></a>CMD005 | critical | Ruby `system`/backticks/`exec`/`Open3` with interpolated or tainted command (critical) or dynamic command of unknown origin (high) |
 | <a name="rule-cmd006"></a>CMD006 | critical | C# `Process.Start` / `ProcessStartInfo` with user-controlled input, especially `cmd.exe /c` / `powershell` (critical for a shell, high for a tainted argument) |
 | <a name="rule-cmd007"></a>CMD007 | critical | Rust `Command::new("sh").arg("-c", …)` with tainted input (critical) / tainted program or argument (high) |
-| <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path (JS/TS, Python, Go, PHP, Ruby `File.read`/`File.open`/`IO.read`/`send_file`, Rust `fs::read`/`File::open`) |
+| <a name="rule-path001"></a>PATH001 | high | File operation on user-influenced path (JS/TS, Python `open()` / Flask `send_file` / `send_from_directory`, Go, PHP, Ruby `File.read`/`File.open`/`IO.read`/`send_file`, Rust `fs::read`/`File::open`) |
 | <a name="rule-path002"></a>PATH002 | medium | `..` traversal combined with user input |
 | <a name="rule-path003"></a>PATH003 | high | Predictable temp file name via `tempfile.mktemp()` (Python) |
 | <a name="rule-rand001"></a>RAND001 | medium | `Math.random()` for tokens/secrets (JS) |
@@ -454,6 +454,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cry001"></a>CRY001 | high | MD5 for password hashing |
 | <a name="rule-cry002"></a>CRY002 | high | SHA-1 for password hashing |
 | <a name="rule-cry006"></a>CRY006 | high | SHA-256/SHA-512 for password hashing |
+| <a name="rule-cry007"></a>CRY007 | high | Weak bcrypt/argon2 cost factor (rounds < 10; rounds <= 4 is high) |
 | <a name="rule-cry003"></a>CRY003 | medium | DES / 3DES cipher use |
 | <a name="rule-cry004"></a>CRY004 | medium | Hardcoded IV |
 | <a name="rule-eval001"></a>EVAL001 | critical | `eval()` / `exec()` / `compile()` with dynamic input (Python only for `exec()`/`compile()`) |
@@ -462,9 +463,11 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-eval004"></a>EVAL004 | critical | Ruby `eval`/`instance_eval` with dynamic input |
 | <a name="rule-eval005"></a>EVAL005 | high | Node `vm` module executes user-controlled code (`vm.runInNewContext` / `runInThisContext` / `runInContext` / `compileFunction`) |
 | <a name="rule-eval006"></a>EVAL006 | critical | Python dynamic import (`importlib.import_module` / `__import__`) of a user-controlled module name |
-| <a name="rule-disp001"></a>DISP001 | high | Ruby dynamic dispatch — `send`/`public_send`/`__send__` with a user-controlled method name, or `.constantize` on a user-controlled class name (literal and allowlisted names stay silent) |
+| <a name="rule-eval008"></a>EVAL008 | critical | JS dynamic `require()` / `import()` of a user-controlled module name |
+| <a name="rule-eval009"></a>EVAL009 | critical | PHP `create_function()` with user-controlled code (eval in disguise) |
+| <a name="rule-disp001"></a>DISP001 | high | Dynamic dispatch on user-controlled input — Ruby `send`/`public_send`/`__send__` with a user-controlled method name, or `.constantize` on a user-controlled class name; PHP `call_user_func()` / `call_user_func_array()` with a tainted callable, variable method calls (`$obj->$method()`), and variable variables (`$$var` / `${$var}`) (literal and allowlisted names stay silent) |
 | <a name="rule-ssrf001"></a>SSRF001 | high | HTTP request URL built from user input |
-| <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth (heuristic) |
+| <a name="rule-auth001"></a>AUTH001 | medium | Sensitive route without visible auth — Express, Flask, Go (gin/chi/mux), Laravel `Route::` and Symfony `#[Route]` (heuristic) |
 | <a name="rule-cors001"></a>CORS001 | medium | Wildcard CORS (`Access-Control-Allow-Origin: *`) |
 | <a name="rule-jwt001"></a>JWT001 | high | JWT decoded without verification (`jwt.decode`; Go `ParseUnverified` / nil key function) |
 | <a name="rule-tls001"></a>TLS001 | high | Disabled TLS verification (JS, Python, PHP, Ruby `verify_mode = OpenSSL::SSL::VERIFY_NONE`, Rust `danger_accept_invalid_certs(true)`) |
@@ -472,21 +475,21 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-err001"></a>ERR001 | medium | Stack traces / exception details sent to client |
 | <a name="rule-proto001"></a>PROTO001 | high | Prototype pollution via deep-merge of user input (JS/TS) |
 | <a name="rule-deser001"></a>DESER001 | high | Unsafe deserialization (`pickle`, `shelve`, `unserialize`, `yaml.load`) — PHP `unserialize()` on dynamic data of unknown origin is medium |
-| <a name="rule-nosql001"></a>NOSQL001 | high | NoSQL injection — input flowing into MongoDB-style queries (JS/TS, Python, PHP, Go mongo-driver) |
+| <a name="rule-nosql001"></a>NOSQL001 | high | NoSQL injection — input flowing into MongoDB-style queries (JS/TS, Python, PHP, Go mongo-driver, C# MongoDB.Driver) |
 | <a name="rule-xxe001"></a>XXE001 | high | XML external entity — XML parsers without hardening |
 | <a name="rule-redir001"></a>REDIR001 | medium | Open redirect — target taken from user input (JS/TS, Python, Go, PHP, Ruby `redirect_to`) |
-| <a name="rule-zip001"></a>ZIP001 | high | Zip Slip — archive extraction without path validation (Go: `archive/zip` / `archive/tar` member names) |
+| <a name="rule-zip001"></a>ZIP001 | high | Zip Slip — archive extraction without path validation (Go: `archive/zip` / `archive/tar` member names; Ruby: rubyzip `entry.extract` / `zip.extract` with entry-name paths) |
 | <a name="rule-csrf001"></a>CSRF001 | medium | State-changing routes, no CSRF protection (Express, Flask, Go net/http; app-level heuristic, entrypoint files only) |
 | <a name="rule-upl001"></a>UPL001 | high | File upload accepted without type validation |
 | <a name="rule-redos001"></a>REDOS001 | medium | ReDoS — regex with nested quantifiers |
-| <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS, Python, Go, PHP) |
+| <a name="rule-redos002"></a>REDOS002 | high | ReDoS / pattern injection — `RegExp` built from user input (JS, Python, Go, PHP, Ruby) |
 | <a name="rule-jwt002"></a>JWT002 | high | JWT `none` algorithm / weak secret / verification disabled — Go: `WithValidMethods(["none"])`, `WithoutClaimsValidation()` |
 | <a name="rule-tls002"></a>TLS002 | medium | Weak/outdated TLS versions (SSLv3, TLS 1.0/1.1; Ruby `ssl_version = :TLSv1`) |
 | <a name="rule-cry005"></a>CRY005 | medium | ECB mode or zero/static IV |
 | <a name="rule-log001"></a>LOG001 | medium | Sensitive data (passwords/tokens) written to logs |
 | <a name="rule-ldap001"></a>LDAP001 | high | LDAP injection via unescaped input (JS, Python, PHP, Ruby) |
-| <a name="rule-xpath001"></a>XPATH001 | high | XPath injection — user input concatenated into an XPath expression (Python lxml, JS `document.evaluate`, PHP `DOMXPath::query`) |
-| <a name="rule-hdr001"></a>HDR001 | medium | Missing security headers (Express/Flask/Go net/http, app-level heuristic, entrypoint files only) |
+| <a name="rule-xpath001"></a>XPATH001 | high | XPath injection — user input concatenated into an XPath expression (Python lxml, JS `document.evaluate`, PHP `DOMXPath::query`, Ruby Nokogiri `.xpath`/`.search`/`.at_xpath`/`.at`) |
+| <a name="rule-hdr001"></a>HDR001 | medium | Missing security headers (Express/Flask/Go net/http/PHP request handlers, app-level heuristic) |
 | <a name="rule-ssti001"></a>SSTI001 | high | Server-side template injection — input used AS the template (EJS/Pug/Jinja2/Go templates/Twig) |
 | <a name="rule-cookie001"></a>COOKIE001 | medium | Cookie set without HttpOnly, or HttpOnly/Secure explicitly disabled |
 | <a name="rule-rand004"></a>RAND004 | medium | `rand()`/`mt_rand()`/`uniqid()` for tokens/secrets (PHP) |
@@ -508,10 +511,10 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-perm001"></a>PERM001 | medium | World-writable file permissions — `chmod` with 0777/0666 (ordinary 0644/0755 stay silent) |
 | <a name="rule-bind001"></a>BIND001 | medium | Service bound to `0.0.0.0` (all network interfaces) instead of `127.0.0.1` |
 | <a name="rule-ssh001"></a>SSH001 | high | SSH host-key verification disabled — paramiko `AutoAddPolicy`, Go `InsecureIgnoreHostKey`, `StrictHostKeyChecking=no`, Rails `verify_host_key: false` |
-| <a name="rule-timeout001"></a>TIMEOUT001 | medium | Python `requests` call with no `timeout` (can hang forever) |
+| <a name="rule-timeout001"></a>TIMEOUT001 | medium | Python `requests` / Ruby `HTTParty` call with no `timeout` (can hang forever) |
 | <a name="rule-dos001"></a>DOS001 | medium | Go `io.ReadAll` / `ioutil.ReadAll` on a request body with no size limit — `http.MaxBytesReader` / `io.LimitReader` stay silent |
 | <a name="rule-exc001"></a>EXC001 | medium | Exception silently swallowed: Python `except: pass`, JavaScript empty `catch` blocks and `.catch()` handlers, and PHP empty `catch` blocks |
-| <a name="rule-assert001"></a>ASSERT001 | medium | Python `assert` used as runtime validation (stripped under `-O`) |
+| <a name="rule-assert001"></a>ASSERT001 | medium | `assert` used as runtime validation — Python `assert` (stripped under `-O`) and PHP `assert()` guarding user input, auth or permissions (compiled out when `zend.assertions=-1`) |
 | <a name="rule-clear001"></a>CLEAR001 | medium | Cleartext FTP/Telnet protocol use |
 | <a name="rule-dock001"></a>DOCK001 | medium | Dockerfile with no `USER` (container runs as root) |
 | <a name="rule-dock002"></a>DOCK002 | medium | Base image unpinned or `:latest` |
@@ -763,6 +766,8 @@ the filename's directory (or the working directory), `--severity`,
 writers all behave exactly as for a file scan, and the exit-code
 contract is the same. `-` cannot be combined with file paths, and the
 `--max-size` cap applies to the piped bytes as it does to a file.
+`--write-baseline` is rejected: a baseline written from stdin is keyed
+against a path that no later file scan can match.
 
 `--stdin-filename` also decides the baseline key, the `--exclude` and
 `.loophaltignore` match, and the app-entrypoint filename heuristic
@@ -877,8 +882,10 @@ python3 loophalt.py scan ./src --gitlab gl-sast-report.json
 
 Produces a GitLab SAST report (schema 15.x) for the Security
 Dashboard and the merge request widget: one `vulnerability` per
-finding, with a stable `id` (a hash of rule + file + snippet, so the
-same finding keeps the same id across scans; when the same construct
+finding, with a stable `id` (a hash of rule + file + snippet, the
+file folded in relative to the working directory, so the same
+finding keeps the same id across scans whatever path spelling the
+scan was invoked with; when the same construct
 is flagged on two lines, the later findings hash in their occurrence
 rank among the identical findings, so every id in the report stays
 unique and survives line shifts), `category: "sast"`,

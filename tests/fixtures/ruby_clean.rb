@@ -71,7 +71,7 @@ klass_name.constantize # safe: class name validated against an allowlist
 'User'.constantize # safe: literal class name
 URI.open("https://example.com/feed.xml").read # safe: fixed URL
 feed = Net::HTTP.get(URI("https://example.com/api")) # safe: fixed URL
-HTTParty.get("https://example.com/status") # safe: fixed URL
+HTTParty.get("https://example.com/status", timeout: 10) # safe: fixed URL, explicit timeout
 RestClient.get("https://example.com/status") # safe: fixed URL
 Faraday.get("https://example.com/health") # safe: fixed URL
 open("https://example.com/feed.xml") # safe: fixed URL (open-uri)
@@ -122,10 +122,10 @@ OpenSSL::SSL::SSLContext.new.tap { |c| c.verify_mode = OpenSSL::SSL::VERIFY_PEER
 example = 'http.verify_mode = OpenSSL::SSL::VERIFY_NONE'
 
 # HTTP clients that keep verification on stay clean (TLS003).
-resp = HTTParty.get("https://api.example.com/v1/ping")
+resp = HTTParty.get("https://api.example.com/v1/ping", timeout: 10)
 http = Net::HTTP.new(uri.host, uri.port)
 http.use_ssl = true
-resp = HTTParty.get(url, verify: true)
+resp = HTTParty.get(url, verify: true, timeout: 10)
 body = URI.open(url, ssl_verify_mode: OpenSSL::SSL::VERIFY_PEER).read
 
 # Pinning TLS 1.2+ stays clean (TLS002).
@@ -165,3 +165,57 @@ secret_key = ENV.fetch("XK9fQ2mV7pL4tR8wB3nF6yH1cJ5dG0sA")
 PHONE_RE = /\A\d{3}-\d{4}\z/
 WORD_RE = %r{\A\w+\z}
 input.match?(/\A[a-z]+\z/) # safe: no repeated group at all
+
+# Regexes built from fixed patterns stay clean (REDOS002).
+Regexp.new("^abc$") # safe: literal pattern
+Regexp.compile("^\\d+$") # safe: literal pattern
+Regexp.new(Regexp.escape(params[:q])) # safe: escaped input
+# Regexp.new(params[:q]) in a comment must stay silent
+
+# Logging ordinary values stays clean (LOG001).
+Rails.logger.info("user #{user.id} signed in") # safe: user id only
+masked = "****" + token[-4..]
+Rails.logger.info("token=#{masked}") # safe: redacted value
+logger.debug("user #{current_user.email} logged in") # safe: identity only
+puts "action: #{action}" # safe: plain action name
+# Zip extraction guarded by a destination-containment check (ZIP001).
+# Zip extraction guarded by a destination-containment check (ZIP001).
+require 'zip'
+dest = '/tmp/unpacked'
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    target = File.expand_path(File.join(dest, entry.name))
+    next unless target.start_with?(File.expand_path(dest) + File::SEPARATOR)
+    entry.extract(target)
+  end
+end
+# A fixed destination and read-only entry access stay clean (ZIP001).
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    entry.extract('/tmp/fixed.txt')
+    content = entry.get_input_stream.read
+    puts content
+  end
+end
+# A commented-out extract and a quoted example stay clean (ZIP001).
+# entry.extract(File.join(dest, entry.name))
+example = "entry.extract(File.join(dest, entry.name))"
+
+require 'nokogiri'
+
+doc = Nokogiri::XML(File.read('users.xml'))
+results = doc.xpath("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.search("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.at_xpath("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.at("//user[@role='admin']") # XPATH001-safe (literal)
+results = doc.xpath('//user[name=\'#{q}\']') # XPATH001-safe: single quotes do not interpolate
+
+# Static literals and escape()-wrapped values marked safe stay clean (XSS007).
+raw("<b>hi</b>")
+"<b>hi</b>".html_safe
+raw("Hello " + "world")
+raw(escape(params[:name]))
+escape(params[:name]).html_safe
+raw(%q{<b>hi</b>})
+# raw(params[:x]) in a comment must stay silent
+xss_example = "raw(params[:x])"

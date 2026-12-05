@@ -33,6 +33,22 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Check VERSION matches the release tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          version="$(sed -n 's/^VERSION = "\(.*\)"/\1/p' loophalt.py)"
+          pyproject="$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)"
+          if [ "$version" != "$tag" ]; then
+            echo "::error::loophalt.py VERSION ($version) does not match release tag ($tag)" >&2
+            exit 1
+          fi
+          if [ "$pyproject" != "$tag" ]; then
+            echo "::error::pyproject.toml version ($pyproject) does not match release tag ($tag)" >&2
+            exit 1
+          fi
+          echo "Version check passed: $tag"
       - name: Install PyInstaller
         run: pip install pyinstaller
       - name: Build one-file binary
@@ -42,7 +58,16 @@ jobs:
         run: cp "dist/${{ matrix.pyinstaller_name }}" "dist/${{ matrix.artifact }}"
       - name: Smoke test
         shell: bash
-        run: ./dist/${{ matrix.artifact }} scan tests/fixtures/py_vuln.py || true
+        run: |
+          set +e
+          ./dist/${{ matrix.artifact }} scan tests/fixtures/py_vuln.py
+          rc=$?
+          set -e
+          if [ "$rc" -ne 1 ]; then
+            echo "Expected exit code 1 for tests/fixtures/py_vuln.py, got $rc" >&2
+            exit 1
+          fi
+          ./dist/${{ matrix.artifact }} scan tests/fixtures/py_clean.py
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2

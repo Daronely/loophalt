@@ -1,5 +1,11 @@
 <?php
 // Fixture: clean PHP — the scanner must report ZERO findings here.
+// Issue #300: baseline security headers sent on every response.
+header("Content-Security-Policy: default-src 'self'");
+header("X-Frame-Options: DENY");
+header("X-Content-Type-Options: nosniff");
+header("Strict-Transport-Security: max-age=31536000; includeSubDomains");
+
 $api_key = getenv('API_KEY');
 
 $stmt = $conn->prepare("SELECT * FROM users WHERE id = ?");
@@ -82,3 +88,45 @@ $safe = $xpath->query("//user[username='alice']/email");
 $re = $_GET['re'] ?? '';
 preg_match('/^abc$/', $s); // REDOS002-safe (literal)
 preg_match('/^' . preg_quote($re, '/') . '$/', $s); // REDOS002-safe (escaped)
+
+// --- Issue #360: DISP001-safe (literal callables / fixed names / literal-assigned) ---
+call_user_func('strtolower', $name); // DISP001-safe: literal callable
+call_user_func_array('trim', [$name]); // DISP001-safe: literal callable
+$handler = 'strtolower';
+call_user_func($handler, $name); // DISP001-safe: literal-assigned callable
+$svc->save(); // DISP001-safe: fixed method name
+$safe = 'name';
+$$safe = 'x'; // DISP001-safe: literal-assigned variable name
+call_user_func([$svc, 'save'], $name); // DISP001-safe: array callable, literal method
+
+// --- Issue #164: AUTH001-safe (auth middleware / IsGranted present) ---
+Route::get("/admin/reports", [AdminController::class, "reports"])->middleware("auth"); // AUTH001-safe
+Route::middleware("auth")->group(function () {
+    Route::get("/admin/audit", [AdminController::class, "audit"]); // AUTH001-safe (group middleware)
+});
+Route::get("/home", [HomeController::class, "index"]); // AUTH001-safe (not sensitive)
+
+#[Route("/admin/panel")]
+#[IsGranted("ROLE_ADMIN")]
+class SafeAdminController {
+    #[Route("/users")]
+    public function users() {} // AUTH001-safe (class IsGranted)
+}
+// --- Issue #363: ASSERT001-safe (real validation / internal invariants) ---
+if (!$user->isAdmin()) {
+    throw new ForbiddenException();
+}
+assert($count > 0); // ASSERT001-safe: internal invariant, no request/auth data
+assert(is_string($name)); // ASSERT001-safe: type check on a local value
+
+// --- Issue #482: CMD004-safe backtick forms (must stay silent) ---
+$out = `ls -la`; // CMD004-safe: constant backtick command
+$f = $_GET['f'] ?? '';
+$safe = escapeshellarg($f);
+$out2 = `ls $safe`; // CMD004-safe: escapeshellarg-built argument
+$out3 = `ls \$dir`; // CMD004-safe: escaped dollar, no interpolation
+$note = "run `ls $dir` now"; // CMD004-safe: backtick inside a string
+// run `ls $dir` // CMD004-safe: backtick inside a comment
+
+// --- Issue #371: create_function() with a literal body stays clean (EVAL009-safe) ---
+$fn = create_function('$a', 'return $a * 2;'); // EVAL009-safe (literal body)

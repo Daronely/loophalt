@@ -61,6 +61,7 @@ import bisect
 import difflib
 from datetime import datetime, timezone
 import fnmatch
+from functools import lru_cache
 import hashlib
 import html
 import json
@@ -69,6 +70,7 @@ import multiprocessing
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -92,7 +94,12 @@ VERSION = "1.4.0"
 # too, nested sinks are reported, sink-shaped text in strings/comments
 # stays silent, and distinct same-line sinks keep separate findings —
 # so caches written before these changes are rescanned.
-CACHE_VERSION = 16
+# v16: %Q interpolated strings count as formatted strings (issue #202).
+# v17: DISP001 now checks PHP files, so previous caches need rescanning.
+# v22: PATH001/PATH002 now check Flask send_file / send_from_directory
+# (issue #487), so previously silent Flask file-serving sinks are now
+# reported and caches need rescanning.
+CACHE_VERSION = 23
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -536,31 +543,31 @@ ASSIGN_PATTERNS = {
         r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*(?![=>])(.+)",
     ],
     "py": [
-        r"([A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "go": [
-        r"([A-Za-z_]\w*)\s*:?=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*:?=\s*(.+)",
     ],
     "php": [
-        r"(\$[A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)(\$[A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "rb": [
         # sigiled (@ivar, @@cvar, $gvar) and bare locals; `||=`/`&&=`
         # conditional assignment counts as a source assignment too.
-        r"([@$]{1,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
-        r"([A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
+        r"(?<!\w)([@$]{1,2}[A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*(?:\|\|=|&&=|=)\s*(.+)",
     ],
     # C#: `string id = Request.Query["id"];` / `var x = ...` — the type
     # prefix is skipped by the search, which lands on `id = ...`.
     # Same shape as Java (issue #22) and Python.
     "cs": [
-        r"([A-Za-z_]\w*)\s*=\s*(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(.+)",
     ],
     "rs": [
         # let x = ... / let mut x: Type = ... (type annotation optional)
         r"let\s+(?:mut\s+)?([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(.+)",
         # plain re-assign: x = ...
-        r"([A-Za-z_]\w*)\s*=\s*(?![=>])(.+)",
+        r"(?<!\w)([A-Za-z_]\w*)\s*=\s*(?![=>])(.+)",
     ],
 }
 
@@ -1440,6 +1447,13 @@ def _code_line(line, lang):
     return line
 
 
+# Tokens that can change quote/comment state while scanning a line.
+# Used by _in_string to jump between interesting positions instead of
+# walking every character (issue #141: a 1 MB minified line makes the
+# per-character walk quadratic when called for each match on the line).
+_IN_STR_RE = re.compile(r"""//|/\*|\*/|["'`\\]""")
+
+
 def _in_string(line, pos, lang=None):
     """True if pos lies inside a quoted string on this line.
 
@@ -1453,34 +1467,39 @@ def _in_string(line, pos, lang=None):
     in_str = None
     in_block_comment = False
     i = 0
+    c_like = lang in ("js", "go", "php", "cs", "rs")
     while i < pos:
+        m = _IN_STR_RE.search(line, i)
+        if m is None or m.start() >= pos:
+            break
+        j = m.start()
+        tok = m.group(0)
         if in_block_comment:
-            if line.startswith("*/", i):
+            if tok == "*/":
                 in_block_comment = False
-                i += 2
-                continue
-            i += 1
+            i = m.end()
             continue
-        ch = line[i]
         if in_str:
-            if ch == "\\":
-                i += 2
+            if tok == "\\":
+                i = j + 2
                 continue
-            if ch == in_str:
+            if tok == in_str:
                 in_str = None
-        elif lang in ("js", "go", "php", "cs", "rs") and line.startswith("//", i):
-            return True  # rest of the line is a comment
-        elif lang in ("js", "go", "php", "cs", "rs") and line.startswith("/*", i):
-            in_block_comment = True
-            i += 2
+            i = m.end()
             continue
-        elif ch in "\"'`":
-            if ch == "'" and lang == "rs" \
-                    and not _rs_char_literal(line, i):
+        if c_like and tok == "//":
+            return True  # rest of the line is a comment
+        if c_like and tok == "/*":
+            in_block_comment = True
+            i = m.end()
+            continue
+        if tok in "\"'`":
+            if tok == "'" and lang == "rs" \
+                    and not _rs_char_literal(line, j):
                 pass  # Rust lifetime (e.g. &'static): not a string
             else:
-                in_str = ch
-        i += 1
+                in_str = tok
+        i = m.end()
     return in_str is not None or in_block_comment
 
 
@@ -1719,6 +1738,14 @@ _FUNC_DECL = {
     "rs": re.compile(r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+"
                      r"([A-Za-z_]\w*)\s*\("),
 }
+# JS class / object methods have no `function` keyword: `run(cmd) { ... }`.
+# A line starting with a name followed by `(...) {` is a method definition
+# unless the name is a control keyword (issue #387).
+_JS_METHOD_DECL = re.compile(
+    r"^\s*(?:(?:static|async|get|set|private|public|protected|readonly|"
+    r"override)\s+)*\*?\s*([A-Za-z_$][\w$]*)\s*\(")
+_JS_CTRL_KEYWORDS = {"if", "for", "while", "switch", "catch", "with",
+                     "do", "else", "try", "return", "class", "function"}
 _FUNC_HEAD = {
     "py": r"\bdef\s+",
     "js": r"\bfunction\s*\*?\s*",
@@ -1746,11 +1773,30 @@ def _function_spans(lines, lang):
     """
     spans = []
     for i, line in enumerate(lines):
-        m = _FUNC_DECL[lang].match(_code_line(line, lang))
+        code = _code_line(line, lang)
+        m = _FUNC_DECL[lang].match(code)
+        args = None
+        if m:
+            args = call_args(line, _FUNC_HEAD[lang] + re.escape(m.group(1)))
+        elif lang == "js":
+            # Class / object methods have no `function` keyword:
+            # `run(cmd) { ... }` (issue #387). A bare call `run(cmd);`
+            # must not become a span, so the declaration must open a
+            # block — `)` followed by `{`, allowing a TS return type.
+            mm = _JS_METHOD_DECL.match(code)
+            if mm and mm.group(1) not in _JS_CTRL_KEYWORDS:
+                m = mm
+                args, nxt = _call_args_at(
+                    line, r"(?<![\w$])" + re.escape(mm.group(1)))
+                if (args is None or nxt is None
+                        or not re.match(r"(?::[^;{]*)?\{",
+                                        line[nxt:].lstrip())):
+                    m = None
         if not m:
             continue
         name = m.group(1)
-        args = call_args(line, _FUNC_HEAD[lang] + re.escape(name))
+        if args is None:
+            args = call_args(line, _FUNC_HEAD[lang] + re.escape(name))
         params = []
         if args and args.strip():
             for part in _split_top_level_args(args):
@@ -1789,13 +1835,17 @@ def _brace_end(lines, idx, lang):
     return len(lines) - 1
 
 
-def _call_sites(lines, lang, name):
-    """Argument lists (top-level split) of each plain call `name(...)`.
+def _call_sites(lines, lang, name, method=False):
+    """Argument lists (top-level split) of each call `name(...)`.
 
     Declarations are skipped; `obj.name(...)` is not a call of a
-    file-level helper and is ignored.
+    file-level helper and is ignored — unless method=True, which
+    collects exactly those `obj.name(...)` calls (issue #387).
     """
-    pat = r"(?<![\w.$])" + re.escape(name)
+    if method:
+        pat = r"\." + re.escape(name)
+    else:
+        pat = r"(?<![\w.$])" + re.escape(name)
     sites = []
     for i, line in enumerate(lines):
         code = _code_line(line, lang)
@@ -1807,9 +1857,17 @@ def _call_sites(lines, lang, name):
 
 
 def _returner_desc(text, returners):
-    """Source description if text calls a tainted-return helper, else None."""
+    """Source description if text calls a tainted-return helper, else None.
+
+    Plain helpers match `name(`; a helper recorded under "method:name"
+    (issue #387) matches `obj.name(` instead, so a plain `get(` call is
+    never tainted by a method returner of the same name.
+    """
     for name, desc in returners.items():
-        if re.search(r"(?<![\w.$])" + re.escape(name) + r"\s*\(", text):
+        if name.startswith("method:"):
+            if re.search(r"\." + re.escape(name[7:]) + r"\s*\(", text):
+                return desc
+        elif re.search(r"(?<![\w.$])" + re.escape(name) + r"\s*\(", text):
             return desc
     return None
 
@@ -1824,6 +1882,58 @@ def _flow_desc(text, tainted, lang, returners):
     return _returner_desc(text, returners)
 
 
+def _span_is_method(lines, lang, start, name, params):
+    """True if the function span starting at `start` is a method.
+
+    py: a `def` indented inside a `class` block; go: a `func` with a
+    receiver `(...)` before the name; js: a span matched as a class /
+    object method rather than a `function` declaration; rs: a first
+    parameter that is `self` (issue #387).
+    """
+    decl = _code_line(lines[start], lang)
+    if lang == "go":
+        return bool(re.match(r"^\s*func\s+\(", decl))
+    if lang == "js":
+        return not _FUNC_DECL["js"].match(decl)
+    if lang == "rs":
+        args = call_args(lines[start], _FUNC_HEAD["rs"] + re.escape(name))
+        if args:
+            first = _split_top_level_args(args)[0].strip()
+            return bool(re.match(r"^&?\s*(?:mut\s+)?self\b", first))
+        return False
+    if lang == "py":
+        ind = _indent(lines[start])
+        if ind == 0:
+            return False
+        for j in range(start - 1, -1, -1):
+            if not lines[j].strip():
+                continue
+            if _indent(lines[j]) < ind:
+                return bool(re.match(r"^\s*class\s+[A-Za-z_]", lines[j]))
+        return False
+    return False
+
+
+def _method_arg_offset(lines, lang, start, name, params):
+    """Call-arg index of the first real parameter of a method span.
+
+    Python methods carry their receiver (`self`/`cls`) as params[0]
+    while call sites pass no receiver, so their arguments start at
+    params[1]. Go receivers are already stripped by _FUNC_DECL and
+    JS methods have none, so both use 0 (issue #387).
+    """
+    if lang == "py":
+        return 1 if params and params[0] in ("self", "cls") else 0
+    if lang == "rs":
+        args = call_args(lines[start], _FUNC_HEAD["rs"] + re.escape(name))
+        if args:
+            first = _split_top_level_args(args)[0].strip()
+            if re.match(r"^&?\s*(?:mut\s+)?self\b", first):
+                return 1
+        return 0
+    return 0
+
+
 def _interproc_facts(lines, lang):
     """(scoped, returners) for helpers defined and called in this file.
 
@@ -1834,6 +1944,11 @@ def _interproc_facts(lines, lang):
     returns tainted data on some path. Functions with no call sites keep
     clean parameters, and so does a parameter passed clean on any call,
     to avoid false positives. Iterated to a fixpoint, bounded.
+
+    Methods are matched by name to `obj.method(...)` call sites, with
+    the receiver skipped when mapping arguments to parameters, and a
+    method that returns tainted data is recorded under "method:name"
+    so it only taints `obj.name(` calls (issue #387).
     """
     returners = {}
     if lang not in _FUNC_DECL:
@@ -1863,25 +1978,36 @@ def _interproc_facts(lines, lang):
         tainted = find_tainted_vars(lines, lang, returners, flat)
         new_rets = dict(returners)
         for name, start, end, _params in funcs:
-            if name in new_rets:
+            # Method returners are keyed "method:name" so _returner_desc
+            # only matches them as `obj.name(` calls (issue #387).
+            key = ("method:" + name if _span_is_method(
+                lines, lang, start, name, _params) else name)
+            if key in new_rets:
                 continue
             for idx in range(start, end + 1):
                 m = re.search(r"\breturn\b(.*)", _code_line(lines[idx], lang))
                 if m:
                     desc = _flow_desc(m.group(1), tainted, lang, returners)
                     if desc:
-                        new_rets[name] = desc
+                        new_rets[key] = desc
                         break
         new_seeded = dict(seeded)
-        for fi, (name, _start, _end, params) in enumerate(funcs):
-            sites = _call_sites(lines, lang, name)
+        for fi, (name, start, _end, params) in enumerate(funcs):
+            is_method = _span_is_method(lines, lang, start, name, params)
+            sites = _call_sites(lines, lang, name, method=is_method)
             if not sites:
                 continue
+            # Method call sites pass no receiver: their arguments start
+            # at params[offset] (issue #387).
+            offset = (_method_arg_offset(lines, lang, start, name, params)
+                      if is_method else 0)
             for k, pname in enumerate(params):
-                if not pname or (fi, k) in new_seeded:
+                if not pname or (fi, k) in new_seeded or k < offset:
                     continue
-                descs = [_flow_desc(args[k], tainted, lang, returners)
-                         if k < len(args) else None for args in sites]
+                descs = [_flow_desc(args[k - offset], tainted, lang,
+                                    returners)
+                         if k - offset < len(args) else None
+                         for args in sites]
                 if all(descs):
                     new_seeded[(fi, k)] = descs[0]
         if new_rets == returners and new_seeded == seeded:
@@ -2034,6 +2160,10 @@ def _php_tainted_asof(lines, upto_line):
         m = re.search(pat, code)
         if not m:
             continue
+        if m.start() > 0 and code[m.start() - 1] == "$":
+            # $$var = ... writes through a variable variable, not to
+            # $var itself (issue #360): it must not untaint $var.
+            continue
         lhs, rhs = m.group(1), m.group(2)
         # avoid `==`, `!=`, `<=`, `>=` false matches
         before = code[m.start():]
@@ -2115,6 +2245,12 @@ def _py_comment_at(line):
     return None
 
 
+# Characters that can change paren/string state while scanning a call's
+# arguments. _call_args_at jumps between them instead of walking every
+# character (issue #141).
+_PAREN_SCAN_RE = re.compile(r"""["'`\\()]""")
+
+
 def _call_args_at(line, func_pat, pos=0, lang=None):
     """Argument text of the first func_pat( ... ) call at or after pos.
 
@@ -2132,6 +2268,15 @@ def _call_args_at(line, func_pat, pos=0, lang=None):
     for py; without it only string literals are skipped.
     """
     comment_at = _py_comment_at(line) if lang == "py" else None
+    dnf, ci = _required_literals(func_pat)
+    if dnf is not None:
+        # the function name must occur at or after pos, or no call
+        # can match here (issue #141: skips a whole-line finditer
+        # scan for every sink name the line never mentions)
+        hay = line[pos:]
+        if not _dnf_matches(hay, dnf, ci,
+                            hay.lower() if ci else None):
+            return None, None
     for m in re.finditer(func_pat + r"\s*\(", line[pos:]):
         start = pos + m.start()
         if comment_at is not None and start >= comment_at:
@@ -2145,23 +2290,33 @@ def _call_args_at(line, func_pat, pos=0, lang=None):
     depth = 1
     start = i
     in_str = None
-    while i < len(line):
-        ch = line[i]
+    n = len(line)
+    while i < n:
+        m2 = _PAREN_SCAN_RE.search(line, i)
+        if m2 is None:
+            break
+        j = m2.start()
+        ch = line[j]
         if in_str:
             if ch == "\\":
-                i += 2
+                i = j + 2
                 continue
             if ch == in_str:
                 in_str = None
+            i = j + 1
         elif ch in "\"'`":
             in_str = ch
+            i = j + 1
         elif ch == "(":
             depth += 1
+            i = j + 1
         elif ch == ")":
             depth -= 1
             if depth == 0:
-                return line[start:i], i + 1
-        i += 1
+                return line[start:j], j + 1
+            i = j + 1
+        else:  # backslash outside a string: plain character
+            i = j + 1
     return line[start:], len(line)  # unterminated; return what we have
 
 
@@ -2212,6 +2367,12 @@ def _first_arg(args):
     return parts[0] if parts else args
 
 
+# Characters that can change nesting/string state while splitting
+# arguments. _split_top_level_args jumps between them instead of
+# walking every character (issue #141).
+_SPLIT_SCAN_RE = re.compile(r"""["'`\\(),\[\]{}]""")
+
+
 def _split_top_level_args(args):
     """Split argument text on top-level commas (nesting/string aware)."""
     parts = []
@@ -2219,24 +2380,35 @@ def _split_top_level_args(args):
     in_str = None
     start = 0
     i = 0
-    while i < len(args):
-        ch = args[i]
+    n = len(args)
+    while i < n:
+        m = _SPLIT_SCAN_RE.search(args, i)
+        if m is None:
+            break
+        j = m.start()
+        ch = args[j]
         if in_str:
             if ch == "\\":
-                i += 2
+                i = j + 2
                 continue
             if ch == in_str:
                 in_str = None
+            i = j + 1
         elif ch in "\"'`":
             in_str = ch
+            i = j + 1
         elif ch in "([{":
             depth += 1
+            i = j + 1
         elif ch in ")]}":
             depth -= 1
+            i = j + 1
         elif ch == "," and depth == 0:
-            parts.append(args[start:i])
-            start = i + 1
-        i += 1
+            parts.append(args[start:j])
+            start = j + 1
+            i = j + 1
+        else:  # backslash outside a string: plain character
+            i = j + 1
     parts.append(args[start:])
     return parts
 
@@ -2248,6 +2420,11 @@ def _iter_call_args(lines, start_line, func_pat):
     """
     text = "\n".join(lines[start_line - 1:])
     first_line = lines[start_line - 1]
+    dnf, ci = _required_literals(func_pat)
+    if dnf is not None and not _dnf_matches(
+            first_line, dnf, ci,
+            first_line.lower() if ci else None):
+        return
     for m in re.finditer(func_pat + r"\s*\(", first_line):
         start = m.end()  # just after '('; same offset in joined text
         depth = 1
@@ -2360,6 +2537,10 @@ def _formatted_sites(lines, lang):
     lang_pats = pats.get(lang)
     if not lang_pats:
         return sites
+    # DNF pre-filter per pattern, computed once (issue #141: each
+    # pattern scan over a minified line costs ~0.15 s).
+    gated = [(_required_literals(p), p) for p in lang_pats]
+    need_lower = any(ci for (_dnf, ci), _p in gated)
     for idx, line in enumerate(lines):
         code = _code_line(line, lang)
         if lang == "rs" and re.search(r"(?<![=!<>])=\s*$", code) \
@@ -2367,7 +2548,11 @@ def _formatted_sites(lines, lang):
             # rustfmt puts the format! on the next line (`let q =\n
             # format!(...)`); join it so the site is still found.
             code = code + " " + _code_line(lines[idx + 1], lang).strip()
-        for pat in lang_pats:
+        code_lower = code.lower() if need_lower else None
+        for (dnf, ci), pat in gated:
+            if dnf is not None \
+                    and not _dnf_matches(code, dnf, ci, code_lower):
+                continue
             m = re.search(pat, code)
             if m:
                 sites.append((m.group(1), idx))
@@ -2755,6 +2940,350 @@ class Ctx:
         return _flow_in(args, tainted, self.lang)
 
 
+_LITERAL_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "f": "\f",
+                    "v": "\v", "a": "\a"}
+_ZERO_WIDTH_ESCAPES = set("bBAZz")
+_CLASS_ESCAPES = set("dDwWsS")
+# Caps for the DNF pre-filter (issue #141): a pattern with more
+# branches than this is left unfiltered rather than slowing every line.
+_DNF_MAX_CONJ = 64
+_DNF_MAX_PIECES = 8
+
+
+def _regex_skip_class(src, i):
+    """Index just past the [...] starting at src[i] == '['."""
+    j = i + 1
+    if j < len(src) and src[j] == "^":
+        j += 1
+    if j < len(src) and src[j] == "]":
+        j += 1
+    while j < len(src) and src[j] != "]":
+        if src[j] == "\\":
+            j += 1
+        j += 1
+    return j + 1
+
+
+def _regex_matching_paren(src, i):
+    """Index just past the ')' matching the '(' at src[i], or None."""
+    depth = 0
+    j = i
+    while j < len(src):
+        c = src[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "[":
+            j = _regex_skip_class(src, j)
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return None
+
+
+def _regex_split_top_alts(src):
+    """Split a pattern into top-level alternatives (depth-0 `|`)."""
+    alts, depth, start, i = [], 0, 0, 0
+    while i < len(src):
+        c = src[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == "[":
+            i = _regex_skip_class(src, i)
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        elif c == "|" and depth == 0:
+            alts.append(src[start:i])
+            start = i + 1
+        i += 1
+    alts.append(src[start:])
+    return alts
+
+
+def _regex_quant_allows_zero(src, i):
+    """(allows_zero, end_index) for the quantifier at src[i], or None
+    if src[i] does not start a quantifier."""
+    c = src[i]
+    if c == "*":
+        return True, i + 1
+    if c == "?":
+        return True, i + 1
+    if c == "+":
+        return False, i + 1
+    if c == "{":
+        m = re.match(r"\{(\d+)(?:,(\d*))?\}", src[i:])
+        if not m:
+            return None
+        return int(m.group(1)) == 0, i + m.end()
+    return None
+
+
+def _regex_parse_seq(src, i, stop_at_paren):
+    """Parse one alternative's sequence starting at i.
+
+    Returns (dnf, next_i) where dnf is a list of conjunctions (each a
+    list of literal pieces that must all occur in any match of this
+    sequence), or (None, next_i) if this sequence cannot be
+    pre-filtered. Stops at `|`/`(`/`)` per stop_at_paren, or end.
+
+    Soundness rests on two rules: a piece is only ever a run of
+    literal characters that must appear consecutively in the match,
+    and a quantifier always ends the current piece — the quantified
+    character may repeat (ab+c matches "abbbc", not "abc") or vanish
+    (ab?c matches "ac") — so text after it is never adjacent to text
+    before it. A group contributes its own DNF (cross-product); a
+    zero-allowing quantifier after a group drops the group entirely.
+    """
+    dnf = [[]]          # list of conjunctions; each is a list of pieces
+    run = ""            # literal chars not yet flushed into a piece
+    last_was_literal = False
+
+    def flush():
+        nonlocal run
+        if run:
+            for conj in dnf:
+                conj.append(run)
+            run = ""
+
+    while i < len(src):
+        c = src[i]
+        if c == "|" and not stop_at_paren:
+            break
+        if c == ")" and stop_at_paren:
+            break
+        if c in "^$":
+            i += 1
+            continue
+        if c == ".":
+            flush()
+            last_was_literal = False
+            i += 1
+            continue
+        if c == "[":
+            flush()
+            last_was_literal = False
+            i = _regex_skip_class(src, i)
+            continue
+        if c == "\\":
+            if i + 1 >= len(src):
+                break
+            e = src[i + 1]
+            if e in _ZERO_WIDTH_ESCAPES:
+                i += 2
+                continue
+            if e in _LITERAL_ESCAPES:
+                run += _LITERAL_ESCAPES[e]
+                last_was_literal = True
+                i += 2
+                continue
+            if e in _CLASS_ESCAPES or e.isdigit() or e in "xuU" \
+                    or e.isalnum():
+                # a character class, backreference or hex escape:
+                # consumes text but fixes no literal
+                flush()
+                last_was_literal = False
+                i += 2
+                continue
+            run += e
+            last_was_literal = True
+            i += 2
+            continue
+        if c == "(":
+            end = _regex_matching_paren(src, i)
+            if end is None:
+                return None, i
+            head = src[i:end]
+            if head.startswith(("(?=", "(?!", "(?<=", "(?<!")):
+                # zero-width lookaround: contributes nothing
+                flush()
+                last_was_literal = False
+                i = end
+                continue
+            if re.match(r"\(\?[A-Za-z]*\)$", head):
+                # inline-flags group (?i) etc.: zero-width
+                i = end
+                continue
+            if head.startswith("(?("):
+                return None, i  # conditional group: bail
+            # consuming group: parse its contents (after the header)
+            inner_start = i + 1
+            if head.startswith("(?P<"):
+                gt = src.find(">", i)
+                if gt == -1 or gt >= end:
+                    return None, i
+                inner_start = gt + 1
+            elif head.startswith("(?"):
+                colon = src.find(":", i)
+                if colon == -1 or colon >= end:
+                    return None, i
+                inner_start = colon + 1
+            sub_dnf = []
+            group_has_literal = True
+            for alt in _regex_split_top_alts(src[inner_start:end - 1]):
+                alt_dnf, _ = _regex_parse_seq(alt, 0, False)
+                if alt_dnf is None:
+                    # a branch with no literal: a match can go through
+                    # it, so the group as a whole requires nothing
+                    group_has_literal = False
+                    break
+                sub_dnf.extend(alt_dnf)
+            if not group_has_literal:
+                # the group contributes nothing: skip it (and a
+                # following quantifier, which is then meaningless)
+                q = _regex_quant_allows_zero(src, end) \
+                    if end < len(src) else None
+                flush()
+                i = q[1] if q is not None else end
+                last_was_literal = False
+                continue
+            if not sub_dnf:
+                return None, i
+            # a zero-allowing quantifier after the group drops it
+            q = _regex_quant_allows_zero(src, end) \
+                if end < len(src) else None
+            if q is not None and q[0]:
+                flush()  # the group's optionality splits the piece
+                i = q[1]
+                last_was_literal = False
+                continue
+            if q is not None:
+                i = q[1]
+            else:
+                i = end
+            flush()
+            if len(dnf) * len(sub_dnf) > _DNF_MAX_CONJ:
+                return None, i
+            dnf = [conj + list(sub) for conj in dnf for sub in sub_dnf]
+            last_was_literal = False
+            continue
+        if c in "*+?":
+            # a quantifier breaks adjacency (see docstring)
+            if c in "*?" and last_was_literal and run:
+                run = run[:-1]  # the quantified char may be absent
+            flush()
+            i += 1
+            last_was_literal = False
+            continue
+        if c == "{":
+            q = _regex_quant_allows_zero(src, i)
+            if q is None:
+                run += c  # literal brace, not a quantifier
+                last_was_literal = True
+                i += 1
+                continue
+            if q[0] and last_was_literal and run:
+                run = run[:-1]
+            elif last_was_literal and run:
+                # {n,m} with n >= 1: the char repeats n times
+                m2 = re.match(r"\{(\d+)", src[i:])
+                if m2:
+                    run += run[-1] * (int(m2.group(1)) - 1)
+            flush()
+            i = q[1]
+            last_was_literal = False
+            continue
+        run += c
+        last_was_literal = True
+        i += 1
+    flush()
+    out = []
+    for conj in dnf:
+        pieces = [p for p in conj if p]
+        if not pieces:
+            return None, i
+        pieces.sort(key=len, reverse=True)
+        out.append(tuple(pieces[:_DNF_MAX_PIECES]))
+    if len(out) > _DNF_MAX_CONJ:
+        return None, i
+    return out, i
+
+
+@lru_cache(maxsize=4096)
+def _required_literals(pattern):
+    """(dnf, ignore_case) a regex must match, or (None, ci).
+
+    dnf is a tuple of conjunctions (each a tuple of literal pieces);
+    a line can match the pattern only if at least one conjunction's
+    pieces all occur in it. Returns None when the pattern cannot be
+    pre-filtered (a branch with no literal, verbose mode, a
+    non-ASCII literal under IGNORECASE, or too many branches).
+
+    This is the pre-filter behind issue #141: a 1 MB minified line
+    makes every regex search cost ~10-100 ms, and most rules have no
+    business running on it at all. A conjunction is only ever built
+    from literal runs that must appear in the match, so skipping a
+    line that fails every conjunction can never drop a finding.
+    """
+    if hasattr(pattern, "pattern"):
+        src = pattern.pattern
+        ci = bool(pattern.flags & re.IGNORECASE)
+    else:
+        src = pattern
+        ci = False
+    if re.search(r"\(\?[^):]*i", src):
+        ci = True  # an inline (?i) anywhere: check case-insensitively
+    # leading inline-flags group, e.g. (?i) / (?im-s) / (?x) (bail on x)
+    m = re.match(r"\(\?([A-Za-z]*)(-[A-Za-z]*)?\)", src)
+    if m:
+        flags = (m.group(1) or "") + (m.group(2) or "")
+        if "x" in flags:
+            return None, False  # verbose mode: spaces/comments not literal
+        src = src[m.end():]
+    dnf = []
+    for alt in _regex_split_top_alts(src):
+        alt_dnf, _ = _regex_parse_seq(alt, 0, False)
+        if alt_dnf is None:
+            return None, ci
+        dnf.extend(alt_dnf)
+    if not dnf or len(dnf) > _DNF_MAX_CONJ:
+        return None, ci
+    if ci:
+        for conj in dnf:
+            for piece in conj:
+                if not piece.isascii():
+                    return None, ci
+    return tuple(dnf), ci
+
+
+def _dnf_matches(line, dnf, ci, line_lower=None):
+    """True if some conjunction's pieces all occur in the line."""
+    hay = line_lower if ci else line
+    for conj in dnf:
+        ok = True
+        for piece in conj:
+            if (piece.lower() if ci else piece) not in hay:
+                ok = False
+                break
+        if ok:
+            return True
+    return False
+
+
+def _gated_search(pattern, text):
+    """re.search with a DNF pre-filter (issue #141).
+
+    `pattern` may be a string or a compiled pattern. Returns the
+    match or None, exactly like re.search — the pre-filter only skips
+    the scan when no conjunction's literals occur in the text, which
+    can never drop a match. Use it for searches over whole files or
+    very long lines, where a bare regex scan costs ~10-100 ms.
+    """
+    dnf, ci = _required_literals(pattern)
+    if dnf is not None and not _dnf_matches(
+            text, dnf, ci, text.lower() if ci else None):
+        return None
+    return re.search(pattern, text)
+
+
 def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
                exclude=None, cwe_cb=None):
     """Generic regex-per-line rule. patterns: {lang: [regex, ...]}.
@@ -2763,10 +3292,25 @@ def regex_rule(ctx, rule_id, severity, title, patterns, why, fix,
     matched line and may return a per-finding CWE id that overrides
     the rule's CWE (e.g. CRY004: GCM nonce CWE-323 vs CBC IV
     CWE-329); returning None keeps the rule default.
+
+    Each pattern is first checked against the literal text it must
+    contain (see _required_literals): a line that fails every
+    conjunction cannot match, so the regex never runs on it. On
+    ordinary lines this is a no-op substring check; on a minified
+    line it skips most of the per-pattern regex scans (issue #141).
     """
     findings = []
+    compiled = []
+    for pat in patterns.get(ctx.lang, []):
+        dnf, ci = _required_literals(pat)
+        compiled.append((pat, dnf, ci))
+    need_lower = any(ci and dnf for _p, dnf, ci in compiled)
     for i, line in enumerate(ctx.lines, 1):
-        for pat in patterns.get(ctx.lang, []):
+        line_lower = line.lower() if need_lower else None
+        for pat, dnf, ci in compiled:
+            if dnf is not None \
+                    and not _dnf_matches(line, dnf, ci, line_lower):
+                continue
             if re.search(pat, line):
                 if exclude and exclude(line):
                     continue
@@ -2945,9 +3489,9 @@ def rule_SEC005(ctx):
     findings = []
     lit = str_pat[ctx.lang]
     for i, line in enumerate(ctx.lines, 1):
-        if not name_pat.search(line):
+        if not _gated_search(name_pat, line):
             continue
-        if re.search(r"(?i)(process\.env|os\.environ|getenv|getpass)", line):
+        if _gated_search(r"(?i)(process\.env|os\.environ|getenv|getpass)", line):
             continue
         if ctx.lang == "rb":
             line = _rb_without_env_names(line)
@@ -3007,6 +3551,19 @@ def _sqli_js(ctx):
     return out
 
 
+def _py_imports_module(lines, module):
+    for line in lines:
+        statement = line.split("#", 1)[0].split(";", 1)[0]
+        parts = statement.split(None, 1)
+        if len(parts) != 2 or parts[0] != "import":
+            continue
+        for item in parts[1].split(","):
+            names = item.split()
+            if names and names[0].split(".", 1)[0] == module:
+                return True
+    return False
+
+
 def _sqli_py(ctx):
     # SQLAlchemy text() is a sink only when the file imports it — a bare
     # text() elsewhere (e.g. an lxml element) is not SQL at all. The
@@ -3015,8 +3572,7 @@ def _sqli_py(ctx):
         re.search(r"^\s*from\s+sqlalchemy[\w.]*\s+import\b[^\n#]*\btext\b",
                   line)
         for line in ctx.lines)
-    sa_module = sa_text_imported or any(
-        re.search(r"^\s*import\s+sqlalchemy\b", line) for line in ctx.lines)
+    sa_module = sa_text_imported or _py_imports_module(ctx.lines, "sqlalchemy")
     out = []
     for i, line in enumerate(ctx.lines, 1):
         sink = None
@@ -3028,7 +3584,17 @@ def _sqli_py(ctx):
             # when the receiver looks like a Django manager/queryset (a
             # .objects. chain or a model class); .extra() is
             # Django-specific on its own.
-            m = re.search(r"([\w.]+)\.(raw|extra)\s*\(", line)
+            # Gate the unbounded receiver match on a cheap literal-anchored
+            # search, and bound the receiver itself: the unanchored
+            # ([\w.]+) pattern is quadratic on long lines (a 50 KB line
+            # took ~8 s) because the engine retries at every position.
+            # The gate fails in ~0.1 ms when .raw/.extra is absent; the
+            # {1,200} bound caps the cost when one is present (a real
+            # Django manager/queryset chain is far shorter) and the
+            # engine can still start the match later in the line, so
+            # captures are preserved (#522).
+            m = (re.search(r"([\w.]{1,200})\.(raw|extra)\s*\(", line)
+                 if re.search(r"\.(?:raw|extra)\s*\(", line) else None)
             if m:
                 receiver, method = m.group(1), m.group(2)
                 if (method == "extra" or ".objects" in receiver
@@ -3786,6 +4352,238 @@ def rule_CMD002(ctx):
     return out
 
 
+# Literal patterns for Go allowlist guards (issue #264). The identifier
+# is never interpolated into a pattern: each regex captures a generic
+# identifier and the code compares it in Python, so this module no
+# longer trips its own REDOS002 rule the way the old
+# `re.search(... + esc + tail ...)` lines did.
+_GO_ALLOW_MAP_RE = re.compile(r"!\s*(\w+)\s*\[\s*(\w+)\s*\]")
+_GO_ALLOW_COMMA_OK_RE = re.compile(
+    r",\s*ok\s*:?=\s*(\w+)\s*\[\s*(\w+)\s*\]\s*;\s*!ok\b")
+_GO_ALLOW_CONTAINS_RE = re.compile(
+    r"!\s*slices\.Contains\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)")
+_GO_ALLOW_SWITCH_RE = re.compile(r"^\s*switch\s+(\w+)\s*\{")
+_GO_EXIT_RE = re.compile(
+    r"\breturn\b|\bpanic\s*\(|\bos\.Exit\s*\(|\blog\.Fatal\w*\s*\("
+    r"|\blog\.Panic\w*\s*\(")
+_GO_STRING_RE = re.compile(
+    r'"(?:[^"\\]|\\.)*"|`[^`]*`|\'(?:[^\'\\]|\\.)*\'')
+_GO_FUNC_RE = re.compile(r"\bfunc\s*(\(|[A-Za-z_])")
+_GO_CASE_RE = re.compile(r"\bcase\s")
+_GO_DEFAULT_RE = re.compile(r"\bdefault\s*:")
+_GO_ASSIGN_OP_RE = re.compile(r":=|(?<![=!<>])=(?!=)")
+
+
+def _strip_go_strings(line):
+    """Go line with string and rune literals blanked, so a guard (or an
+    exit) mentioned inside a literal is not mistaken for code."""
+    return _GO_STRING_RE.sub('""', line)
+
+
+def _go_block_end_and_exits(lines, start, open_col):
+    """(end_line, exits) for the { ... } block opening at
+    lines[start][open_col].
+
+    end_line is the 0-based index of the line holding the matching `}`.
+    exits is True when a top-level statement of the block exits
+    (return / panic / os.Exit / log.Fatal* / log.Panic*); an exit
+    nested inside an inner if/for/switch does not count, since it may
+    not run.
+    """
+    depth = 0
+    exits = False
+    started = False
+    for j in range(start, len(lines)):
+        code = _strip_go_strings(_code_line(lines[j], "go"))
+        k = open_col if j == start else 0
+        while k < len(code):
+            ch = code[k]
+            if ch == "{":
+                depth += 1
+                started = True
+            elif ch == "}":
+                depth -= 1
+                if started and depth == 0:
+                    return j, exits
+            elif started and depth == 1 and _GO_EXIT_RE.match(code, k):
+                exits = True
+            k += 1
+    return len(lines) - 1, exits
+
+
+def _go_switch_has_exiting_default(lines, start, open_col):
+    """True if the switch opening at lines[start][open_col] has a
+    `default:` clause whose body exits at its top level AND every
+    `case` clause lists only string literals — an unmatched value can
+    then never reach a sink after the switch (issue #264). A switch
+    with no default, a default that only logs, or a non-literal case
+    (a value the switch does not constrain) does not count: any other
+    value falls through to the sink unvalidated."""
+    depth = 0
+    in_default = False
+    default_exits = False
+    all_literal = True
+    for j in range(start, len(lines)):
+        code = _strip_go_strings(_code_line(lines[j], "go"))
+        k = open_col if j == start else 0
+        while k < len(code):
+            ch = code[k]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return default_exits and all_literal
+            elif depth == 1:
+                m = _GO_DEFAULT_RE.match(code, k)
+                if m:
+                    in_default = True
+                    k += len(m.group(0))
+                    continue
+                m = _GO_CASE_RE.match(code, k)
+                if m:
+                    in_default = False
+                    colon = code.find(":", m.end())
+                    if colon < 0:
+                        all_literal = False
+                        k = len(code)
+                    else:
+                        rest = code[m.end():colon].replace(
+                            '""', "").replace(",", "").strip()
+                        if rest:
+                            all_literal = False
+                        k = colon + 1
+                    continue
+                if in_default and _GO_EXIT_RE.match(code, k):
+                    default_exits = True
+            k += 1
+    return default_exits and all_literal
+
+
+def _go_reassigned(line, name):
+    """True if this line assigns to `name` (`:=`, `=`, `+=`, `++`, ...).
+
+    A guard validated the old value; after a reassignment the sink
+    sees a new, unvalidated one (issue #264). Comparisons (`==`,
+    `!=`) are not assignments."""
+    code = _strip_go_strings(_code_line(line, "go"))
+    for stmt in code.split(";"):
+        m = _GO_ASSIGN_OP_RE.search(stmt)
+        if m and word_in(stmt[:m.start()], name):
+            return True
+        # `++` / `--` are statements, not expressions, in Go: a plain
+        # substring search is enough (and avoids a regex Sonar flags
+        # for super-linear backtracking).
+        for op in ("++", "--"):
+            idx = stmt.find(op)
+            if idx >= 0 and word_in(stmt[:idx], name):
+                return True
+    return False
+
+
+def _go_collection_tainted(lines, start, upto, collection, name):
+    """True if the allowlist `collection` is built from `name` before
+    line `upto` — e.g. `allowed := []string{mode}` or
+    `allowed[mode] = true` — so membership in it proves nothing about
+    the value (issue #264)."""
+    for j in range(start, upto):
+        code = _strip_go_strings(_code_line(lines[j], "go"))
+        for stmt in code.split(";"):
+            m = _GO_ASSIGN_OP_RE.search(stmt)
+            if (m and word_in(stmt[:m.start()], collection)
+                    and word_in(stmt, name)):
+                return True
+    return False
+
+
+def _go_allowlist_hit(code, name):
+    """(shape, brace, collection) of the allowlist guard on this line
+    for `name`, or (None, -1, None). `brace` is the index of the guard
+    block's opening `{` in `code`; `collection` is the allowlist
+    variable for the map / comma-ok / slices.Contains shapes (None for
+    a switch). `code` must already be comment- and string-stripped;
+    the identifier must match exactly, so a guard for `mode` never
+    validates `mode2` (issue #264).
+
+    Recognised shapes:
+    - map-membership check: `if !allowed[name] { ... }`
+    - comma-ok form: `if _, ok := allowed[name]; !ok { ... }`
+    - slice membership: `if !slices.Contains(allowed, name) { ... }`
+    - switch over the value: `switch name {`
+    A positive check (`if allowed[name] {`) does not count: execution
+    reaches a sink after the block whether or not the check passed.
+    Whether the guard actually validates is decided by the caller:
+    the rejection branch (or the switch's default) must exit, the
+    guard must be in the same function as the sink, and the value
+    must not be reassigned before the sink.
+    """
+    m = _GO_ALLOW_MAP_RE.search(code)
+    if m and m.group(2) == name:
+        return "map", code.find("{", m.end()), m.group(1)
+    m = _GO_ALLOW_COMMA_OK_RE.search(code)
+    if m and m.group(2) == name:
+        return "comma-ok", code.find("{", m.end()), m.group(1)
+    m = _GO_ALLOW_CONTAINS_RE.search(code)
+    if m and m.group(2) == name:
+        return "contains", code.find("{", m.end()), m.group(1)
+    m = _GO_ALLOW_SWITCH_RE.search(code)
+    if m and m.group(1) == name:
+        return "switch", m.end() - 1, None  # the `{` is the last char matched
+    return None, -1, None
+
+
+def _go_allowlisted(ctx, expr, var, lineno):
+    """True if `var` was checked against an allowlist before the sink
+    at lineno (issue #264).
+
+    The guard must be in the same function as the sink — a guard in
+    an earlier, unrelated function does not count. A map / comma-ok /
+    slices.Contains guard counts only when its rejection branch exits
+    (return / panic / os.Exit / log.Fatal*), its `if` carries no extra
+    `&&` conjunct, and the allowlist collection was not itself built
+    from the value. A switch counts only when it has a `default:`
+    whose body exits and every `case` lists string literals. A guard
+    stops counting once the value is reassigned. A check after the sink
+    never counts.
+    """
+    names = []
+    for n in (var, expr.strip()):
+        if n and n not in names:
+            names.append(n)
+    start = 0
+    for j in range(lineno - 2, -1, -1):
+        if _GO_FUNC_RE.search(
+                _strip_go_strings(_code_line(ctx.lines[j], "go"))):
+            start = j
+            break
+    for j in range(start, lineno - 1):  # lines strictly before the sink
+        code = _strip_go_strings(_code_line(ctx.lines[j], "go"))
+        for name in names:
+            shape, brace, collection = _go_allowlist_hit(code, name)
+            if shape is None or brace < 0:
+                continue
+            hdr = code[:brace]
+            m_if = re.search(r"\bif\b", hdr)
+            if m_if and "&&" in hdr[m_if.start():]:
+                # Extra conjunct: the exit needs more than the
+                # allowlist check (e.g. `if !allowed[mode] && enforce`),
+                # so an unallowlisted value can still reach the sink.
+                continue
+            if shape == "switch":
+                if not _go_switch_has_exiting_default(ctx.lines, j, brace):
+                    continue
+            elif not _go_block_end_and_exits(ctx.lines, j, brace)[1]:
+                continue
+            if (collection is not None and _go_collection_tainted(
+                    ctx.lines, start, j, collection, name)):
+                continue
+            if any(_go_reassigned(ctx.lines[k], name)
+                   for k in range(j + 1, lineno - 1)):
+                continue
+            return True
+    return False
+
+
 def rule_CMD003(ctx):
     """Go exec.Command with dynamic args / sh -c."""
     out = []
@@ -3808,6 +4606,23 @@ def rule_CMD003(ctx):
                 "and never route user input through sh -c.",
                 taint=_taint_note(taint_var, taint_src, "exec.Command")))
         elif taint_var or taint_src:
+            tainted_vars = [v for v in ctx.taint_asof(i)
+                            if word_in(args, v)]
+            direct = any(re.search(p, _strip_go_strings(args))
+                         for p in TAINT_SOURCES["go"])
+            if (not direct and tainted_vars
+                    and all(_go_allowlisted(ctx, args, v, i)
+                            for v in tainted_vars)):
+                # Every tainted argument was validated against an
+                # explicit allowlist before the sink (issue #264): each
+                # value can only be one of the listed literals, so it
+                # cannot inject an argument. One unvalidated argument —
+                # or a taint source written inline in the call — keeps
+                # the finding. (A bare source such as os.Args[1] is
+                # caught by `direct` above, issue #384; taint_src is
+                # the source description and is set whenever any taint
+                # flows, so it must not gate the silence.)
+                continue
             out.append(ctx.hit(
                 "CMD003", "high", "Tainted arg to exec.Command (Go)", i,
                 "User input reaches a process argument. Lower risk than "
@@ -3876,8 +4691,91 @@ def _php_var_shell_safe(ctx, var, upto):
     return cleaned == "" or cleaned.isdigit()
 
 
+def _php_backtick_spans(line):
+    """Backtick shell-exec spans on one PHP line, as (start, end, content).
+
+    A backtick outside a string literal or comment opens a shell-exec
+    span (PHP's backtick operator, equivalent to shell_exec()); the
+    span closes at the next unescaped backtick. Backticks inside '...'
+    / "..." strings or //, # and /* */ comments are literal text, not
+    execution (issue #482). A span left open at end of line is read to
+    end of line: like the named-function branch of rule_CMD004,
+    detection is per line, and the opening line is the right one to
+    report.
+    """
+    spans = []
+    i, n = 0, len(line)
+    in_str = None
+    in_block = False
+    while i < n:
+        ch = line[i]
+        if in_block:
+            if line.startswith("*/", i):
+                in_block = False
+                i += 2
+                continue
+            i += 1
+            continue
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if line.startswith("/*", i):
+            in_block = True
+            i += 2
+            continue
+        if line.startswith("//", i) or ch == "#":
+            break  # rest of the line is a comment
+        if ch in "\"'":
+            in_str = ch
+            i += 1
+            continue
+        if ch == "`":
+            j = i + 1
+            content = []
+            while j < n:
+                if line[j] == "\\" and j + 1 < n:
+                    content.append(line[j:j + 2])
+                    j += 2
+                    continue
+                if line[j] == "`":
+                    break
+                content.append(line[j])
+                j += 1
+            spans.append((i, j, "".join(content)))
+            i = j + 1
+            continue
+        i += 1
+    return spans
+
+
+def _php_backtick_judge(content):
+    """Backtick span content with escape sequences neutralised.
+
+    Inside a backtick span, ``\\$`` is a literal dollar (no
+    interpolation) while ``\\\\$`` is a literal backslash followed by
+    a live ``$`` — so blank each escape pair (keeping positions) and
+    let the callers judge the result: a ``$`` that survives is a real
+    interpolation, and taint flow sees only real variables.
+    """
+    out = []
+    i, n = 0, len(content)
+    while i < n:
+        if content[i] == "\\" and i + 1 < n:
+            out.append("  ")
+            i += 2
+            continue
+        out.append(content[i])
+        i += 1
+    return "".join(out)
+
+
 def rule_CMD004(ctx):
-    """PHP exec/system/shell_exec/passthru with dynamic command."""
+    """PHP exec/system/shell_exec/passthru/backtick with dynamic command."""
     pats = {"php": [r"(?i)\b(exec|system|shell_exec|passthru|popen|"
                     r"proc_open)\s*\("]}
     out = []
@@ -3905,6 +4803,38 @@ def rule_CMD004(ctx):
                 "functions entirely.",
                 taint=_taint_note(taint_var, taint_src,
                                      m.group(1) + "()")))
+    # PHP backtick operator: `cmd` is exactly shell_exec(cmd), so a
+    # span built from user input is command injection (issue #482).
+    # A span holding only a constant literal stays silent, matching
+    # the is_string_literal exemption above; a span whose value is
+    # built only from escapeshellarg() stays silent too (issue #263).
+    for i, line in enumerate(ctx.lines, 1):
+        for _start, _end, content in _php_backtick_spans(line):
+            if not content.strip():
+                continue
+            clean = _strip_php_shell_sanitizers(content)
+            judge = _php_backtick_judge(clean)
+            # Unlike a named call, a backtick span is a whole command:
+            # the variable is one argument among literal words, so the
+            # bare-variable exemption above does not apply. Instead the
+            # span stays silent when every $var it interpolates is
+            # shell-safe (built only from literals / escapeshellarg(),
+            # issue #263) — e.g. `ls $safe` with $safe escaped.
+            span_vars = re.findall(r"\$\{?([A-Za-z_]\w*)\}?", judge)
+            if span_vars and all(
+                    _php_var_shell_safe(ctx, "$" + v, i)
+                    for v in span_vars):
+                continue
+            taint_var, taint_src = ctx.flow(judge, i)
+            if "$" in judge or taint_var:
+                out.append(ctx.hit(
+                    "CMD004", "critical",
+                    "Command injection via backtick operator (PHP)", i,
+                    CMD_WHY,
+                    "Use escapeshellarg() on every argument, or avoid "
+                    "shell execution entirely.",
+                    taint=_taint_note(taint_var, taint_src,
+                                         "backtick operator")))
     return out
 
 
@@ -4149,10 +5079,36 @@ def rule_CMD007(ctx):
 # PATH — path traversal / local file inclusion
 # ---------------------------------------------------------------------------
 
+def _py_uses_flask(ctx):
+    """True when the file imports Flask (issue #487).
+
+    send_file / send_from_directory are Flask helpers; a bare call in a
+    file that never imports Flask is some other function of the same
+    name and must stay silent. Mirrors the sqlalchemy.text gate in
+    _sqli_py: `import flask` counts, as does
+    `from flask import ... send_file` / `... send_from_directory`.
+    """
+    if _py_imports_module(ctx.lines, "flask"):
+        return True
+    return any(
+        re.search(
+            r"^\s*from\s+flask[\w.]*\s+import\b[^#]*"
+            r"\b(send_file|send_from_directory)\b",
+            line)
+        for line in ctx.lines)
+
+
 FILE_SINKS = {
     "js": [r"(?:fs\.)?(readFile|readFileSync|writeFile|writeFileSync|"
            r"createReadStream|createWriteStream)\s*\("],
-    "py": [r"(?<![\w.])open\s*\("],
+    # Python (issue #487): Flask's send_file(path) and
+    # send_from_directory(directory, filename) serve a file chosen by
+    # the caller — the standard way a Flask app serves user-chosen
+    # files. The Flask gate in rule_PATH001 / rule_PATH002 keeps an
+    # unrelated local helper of the same name silent.
+    "py": [r"(?<![\w.])open\s*\(",
+           r"(?<![\w.])send_file\s*\(",
+           r"(?<![\w.])send_from_directory\s*\("],
     "go": [r"(?:os|ioutil)\.(Open|OpenFile|ReadFile|WriteFile|Create)\s*\("],
     "php": [r"(?i)\b(file_get_contents|file_put_contents|fopen|readfile|"
             r"include|include_once|require|require_once)\s*\(?"],
@@ -4236,6 +5192,7 @@ def rule_PATH001(ctx):
             if hit is not None:
                 out.append(hit)
         return out
+    flask = _py_uses_flask(ctx) if ctx.lang == "py" else False
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -4254,6 +5211,18 @@ def rule_PATH001(ctx):
                 # PHP allows paren-less: include $file; / require "x.php";
                 rest = line[m.end():].strip().rstrip(";").strip()
                 args = rest if rest else None
+            if ctx.lang == "py" and fname in ("send_file",
+                                               "send_from_directory"):
+                # Flask-only sinks (issue #487). Only the second
+                # argument of send_from_directory is the
+                # user-controlled filename — the first is the trusted
+                # base directory and must not by itself trigger.
+                if not flask:
+                    continue
+                if fname == "send_from_directory":
+                    parts = _split_top_level_args(args) if args else []
+                    args = (parts[1].strip()
+                            if len(parts) > 1 else None)
             if args is None or is_string_literal(args):
                 continue
             taint_var, taint_src = ctx.flow(args, i)
@@ -4278,6 +5247,7 @@ def rule_PATH001(ctx):
 def rule_PATH002(ctx):
     """'..' traversal sequence combined with user input."""
     out = []
+    flask = _py_uses_flask(ctx) if ctx.lang == "py" else False
     for i, line in enumerate(ctx.lines, 1):
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
@@ -4296,6 +5266,18 @@ def rule_PATH002(ctx):
                 # PHP allows paren-less: include $file;
                 rest = line[m.end():].strip().rstrip(";").strip()
                 args = rest if rest else None
+            if ctx.lang == "py" and fname in ("send_file",
+                                               "send_from_directory"):
+                # Flask-only sinks (issue #487). Only the second
+                # argument of send_from_directory is the
+                # user-controlled filename — the first is the trusted
+                # base directory and must not by itself trigger.
+                if not flask:
+                    continue
+                if fname == "send_from_directory":
+                    parts = _split_top_level_args(args) if args else []
+                    args = (parts[1].strip()
+                            if len(parts) > 1 else None)
             if args is None or ".." not in args:
                 continue
             taint_var, taint_src = ctx.flow(args, i)
@@ -4317,9 +5299,8 @@ def rule_PATH003(ctx):
     """tempfile.mktemp() returns a predictable name (race/symlink attack)."""
     if ctx.lang != "py":
         return []
-    imported = any(
-        re.search(r"^\s*import\s+tempfile\b", line)
-        or re.search(r"^\s*from\s+tempfile\s+import\b", line)
+    imported = _py_imports_module(ctx.lines, "tempfile") or any(
+        re.search(r"^\s*from\s+tempfile\s+import\b", line)
         for line in ctx.lines
     )
     if not imported:
@@ -4561,6 +5542,118 @@ def rule_CRY006(ctx):
     return findings
 
 
+def rule_CRY007(ctx):
+    """Weak bcrypt/argon2 cost factor (fixes #484)."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "py":
+            m = re.search(
+                r"\bbcrypt\.gensalt\s*\(\s*(?:rounds\s*=\s*)?(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial cost factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the cost: bcrypt.gensalt(rounds=12) or "
+                            "higher (OWASP recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low cost factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the cost: bcrypt.gensalt(rounds=12) or "
+                            "higher (OWASP recommends at least 10)."))
+                continue
+            if re.search(r"\bargon2\.PasswordHasher\s*\(", line):
+                tm = re.search(r"time_cost\s*=\s*(\d+)", line)
+                mm = re.search(r"memory_cost\s*=\s*(\d+)", line)
+                if tm and int(tm.group(1)) < 2:
+                    out.append(ctx.hit(
+                        "CRY007", "medium",
+                        f"argon2 time cost {tm.group(1)} (below the "
+                        f"recommended minimum of 2)", i,
+                        "An Argon2 hasher with time_cost below 2 does too "
+                        "little work — password hashes fall to brute force.",
+                        "Raise argon2 to at least time_cost=2 and "
+                        "memory_cost=19456 (OWASP minimums)."))
+                elif mm and int(mm.group(1)) < 19456:
+                    out.append(ctx.hit(
+                        "CRY007", "medium",
+                        f"argon2 memory cost {mm.group(1)} KiB (below the "
+                        f"recommended minimum of 19456 KiB)", i,
+                        "An Argon2 hasher with memory_cost below 19456 KiB "
+                        "does too little work — password hashes fall to "
+                        "brute force.",
+                        "Raise argon2 to at least time_cost=2 and "
+                        "memory_cost=19456 (OWASP minimums)."))
+        elif ctx.lang == "js":
+            m = re.search(
+                r"\bbcrypt(?:js)?\.(?:hash|genSalt)(?:Sync)?\s*\(\s*"
+                r"[^,]+,\s*(\d+)", line)
+            if not m:
+                m = re.search(
+                    r"\bbcrypt(?:js)?\.genSalt(?:Sync)?\s*\(\s*(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial cost factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the cost: bcrypt.hash(pw, 12) or higher "
+                            "(OWASP recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt cost factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low cost factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the cost: bcrypt.hash(pw, 12) or higher "
+                            "(OWASP recommends at least 10)."))
+        elif ctx.lang == "cs":
+            m = re.search(
+                r"\bBCrypt\.HashPassword\s*\(\s*[^,]+,\s*"
+                r"(?:workFactor\s*[:=]\s*)?(\d+)", line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    if n <= 4:
+                        out.append(ctx.hit(
+                            "CRY007", "high",
+                            f"bcrypt work factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a trivial work factor is "
+                            "barely better than a fast hash — 2^4 iterations "
+                            "fall to brute force on modern hardware.",
+                            "Raise the work factor: "
+                            "BCrypt.HashPassword(pw, 12) or higher (OWASP "
+                            "recommends at least 10)."))
+                    else:
+                        out.append(ctx.hit(
+                            "CRY007", "medium",
+                            f"bcrypt work factor {n} (below the recommended "
+                            f"minimum of 10)", i,
+                            "A bcrypt hash with a low work factor is cheaper "
+                            "to brute-force than the recommended minimum.",
+                            "Raise the work factor: "
+                            "BCrypt.HashPassword(pw, 12) or higher (OWASP "
+                            "recommends at least 10)."))
+    return out
+
+
 def rule_CRY003(ctx):
     """DES / 3DES / RC4 / deprecated ciphers."""
     pats = {
@@ -4691,39 +5784,53 @@ def _js_static_string(source, start, end):
     return None
 
 
+# Tokens the CRY004 JS lexer can act on. _js_hardcoded_cipher_ivs jumps
+# between them instead of walking every character (issue #141: the old
+# loop visited each character of a minified line even when the file
+# never mentions createCipheriv).
+_JS_CIPHER_TOKEN_RE = re.compile(
+    r"//|/\*|['\"`]|createCipheriv|[A-Za-z_$][A-Za-z0-9_$]*")
+
+
 def _js_hardcoded_cipher_ivs(source):
     """Yield (offset, algorithm) for static third arguments to
     createCipheriv calls; algorithm is the call's static first
     argument, or None when it is not a static string."""
+    if "createCipheriv" not in source:
+        return
     end = len(source)
     i = 0
     while i < end:
-        if source.startswith("//", i):
-            newline = source.find("\n", i + 2)
+        m = _JS_CIPHER_TOKEN_RE.search(source, i)
+        if m is None:
+            break
+        j = m.start()
+        tok = m.group(0)
+        if tok == "//":
+            newline = source.find("\n", j + 2)
             i = end if newline < 0 else newline + 1
             continue
-        if source.startswith("/*", i):
-            close = source.find("*/", i + 2)
+        if tok == "/*":
+            close = source.find("*/", j + 2)
             i = end if close < 0 else close + 2
             continue
-        if source[i] in "'\"":
-            i = _js_string_end(source, i, end) or end
+        if tok in "'\"":
+            i = _js_string_end(source, j, end) or end
             continue
-        if source[i] == "`":
-            i = _js_template_end(source, i, end) or end
+        if tok == "`":
+            i = _js_template_end(source, j, end) or end
             continue
-        if source[i].isalpha() or source[i] in "_$":
-            token_start = i
-            i += 1
-            while i < end and (source[i].isalnum() or source[i] in "_$"):
-                i += 1
-            if source[token_start:i] != "createCipheriv":
+        if tok == "createCipheriv":
+            # a longer identifier (xcreateCipheriv / createCipherivx)
+            # is a different token, not a call
+            if (j and (source[j - 1].isalnum() or source[j - 1] in "_$")) \
+                    or (m.end() < end and (source[m.end()].isalnum()
+                                           or source[m.end()] in "_$")):
+                i = m.end()
                 continue
-            if token_start and (source[token_start - 1].isalnum()
-                                or source[token_start - 1] in "_$"):
-                continue
-            open_paren = _js_skip_space_comments(source, i, end)
+            open_paren = _js_skip_space_comments(source, m.end(), end)
             if open_paren >= end or source[open_paren] != "(":
+                i = m.end()
                 continue
             args = _js_call_args(source, open_paren)
             if args and len(args) >= 3:
@@ -4731,9 +5838,10 @@ def _js_hardcoded_cipher_ivs(source):
                 value = _js_static_string(source, arg_start, arg_end)
                 if value is not None and len(value) >= 8:
                     algorithm = _js_static_string(source, *args[0])
-                    yield token_start, algorithm
+                    yield j, algorithm
+            i = m.end()
             continue
-        i += 1
+        i = m.end()
 
 # Sentinel for _cry004_cwe: no algorithm was supplied, so the call is
 # not a createCipheriv finding and the nearby-lines heuristic applies.
@@ -4806,7 +5914,7 @@ def rule_EVAL001(ctx):
                   ("compile", r"(?<![\w.])compile")]
     for i, line in enumerate(ctx.lines, 1):
         for name, pat in sinks:
-            if not re.search(pat + r"\s*\(", line):
+            if not _gated_search(pat + r"\s*\(", line):
                 continue
             args = call_args(line, pat)
             if args is None:
@@ -4838,7 +5946,7 @@ def rule_EVAL006(ctx):
     ]
     for i, line in enumerate(ctx.lines, 1):
         for name, pat in sinks:
-            if not re.search(pat + r"\s*\(", line):
+            if not _gated_search(pat + r"\s*\(", line):
                 continue
             args = call_args(line, pat)
             if args is None:
@@ -4870,6 +5978,54 @@ def rule_EVAL006(ctx):
                 "arbitrary code execution.",
                 "Never import a user-controlled module name. Use an "
                 "allowlist of permitted modules and import only those.",
+                taint=_taint_note(taint_var, taint_src, name)))
+    return out
+
+
+def rule_EVAL008(ctx):
+    """JS dynamic require / import of a user-controlled module name (issue #370)."""
+    out = []
+    sinks = [
+        ("require", r"(?<![\w.])require"),
+        ("import", r"(?<![\w.])import"),
+    ]
+    for i, line in enumerate(ctx.lines, 1):
+        for name, pat in sinks:
+            if not re.search(pat + r"\s*\(", line):
+                continue
+            args = call_args(line, pat)
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            first = first.strip()
+            if not first:
+                continue
+            if is_string_literal(first):
+                continue
+            # is_single_string_literal() treats a template literal as one
+            # literal even when it interpolates ${...}, so an interpolated
+            # template must not be skipped here.
+            if is_single_string_literal(first) and "${" not in first:
+                continue
+            taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (
+                re.search(r"\$\{", first) is not None
+                or re.search(r"""['"`]\s*\+\s*|\+\s*['"`]""", first) is not None
+                or first in ctx.formatted_at(i)
+            )
+            if not (dynamic or taint_var or taint_src):
+                continue
+            out.append(ctx.hit(
+                "EVAL008", "critical",
+                "Dynamic require / import of user-controlled module",
+                i,
+                "require() and dynamic import() load and execute an "
+                "arbitrary module — a user-controlled module name gives "
+                "arbitrary code execution.",
+                "Never require or import a user-controlled module name. "
+                "Use an allowlist of permitted modules and load only those.",
                 taint=_taint_note(taint_var, taint_src, name)))
     return out
 
@@ -4949,7 +6105,7 @@ def rule_EVAL005(ctx):
     ]
     for i, line in enumerate(ctx.lines, 1):
         for name, pat in sinks:
-            if not re.search(pat + r"\s*\(", line):
+            if not _gated_search(pat + r"\s*\(", line):
                 continue
             args = call_args(line, pat)
             if args is None or not _dynamic_arg(ctx, args, i):
@@ -5065,7 +6221,98 @@ def _disp_flow(ctx, expr, lineno):
 def rule_DISP001(ctx):
     """Ruby dynamic dispatch on user-controlled input: send /
     public_send / __send__ with a tainted method name, and
-    String#constantize on a tainted class name."""
+    String#constantize on a tainted class name. PHP: call_user_func /
+    call_user_func_array with a tainted callable, variable method calls
+    ($obj->$method()), and variable variables ($$var / ${$var})."""
+    if ctx.lang == "php":
+        out = []
+        for i, line in enumerate(ctx.lines, 1):
+            # Comment stripping comes first, so a sink named only in a
+            # comment stays silent.
+            code = _strip_line_comment(line, ("//", "#"))
+            # call_user_func / call_user_func_array with a tainted
+            # callable. A literal callable ('strtolower',
+            # "Class::method") is safe; a tainted variable, a direct
+            # superglobal, a concatenation with user input, or an array
+            # callable holding a tainted method name is not.
+            # Method/static calls ($obj->call_user_func(),
+            # Foo::call_user_func()) are not the global function and
+            # are skipped by the lookbehind, as in EVAL003.
+            cuf = [m for m in re.finditer(
+                r"(?<![\w>:])call_user_func(?:_array)?\s*\(", code)
+                if not _in_string(code, m.start(), "php")]
+            if cuf:
+                for args in _iter_call_args(
+                        ctx.lines, i,
+                        r"(?<![\w>:])call_user_func(?:_array)?"):
+                    parts = _split_top_level_args(args)
+                    first = parts[0].strip() if parts else ""
+                    if not first or _is_constant_payload(first):
+                        continue
+                    tainted_here = _php_tainted_asof(ctx.lines, i)
+                    taint_var, taint_src = _flow_in(
+                        first, tainted_here, "php")
+                    if taint_var is None and taint_src is None:
+                        continue
+                    out.append(ctx.hit(
+                        "DISP001", "high",
+                        "call_user_func() with user-controlled callable", i,
+                        "call_user_func() turns a string into a function "
+                        "call, so a user-controlled callable hands the "
+                        "attacker every function in scope.",
+                        "Only dispatch callables from an allowlist, or map "
+                        "the input to a fixed set of callables.",
+                        taint=_taint_note(taint_var, taint_src,
+                                         "call_user_func()")))
+            # Variable method calls: $obj->$method() / $obj->{$method}()
+            # with a tainted method name. A fixed name ($obj->save())
+            # never matches: the pattern requires $ after ->.
+            for m in re.finditer(
+                    r"->\s*(?:\$([A-Za-z_]\w*)"
+                    r"|\{\s*([^}]+?)\s*\})\s*\(",
+                    code):
+                if _in_string(code, m.start(), "php"):
+                    continue
+                expr = ("$" + m.group(1)) if m.group(1) else m.group(2)
+                tainted_here = _php_tainted_asof(ctx.lines, i)
+                taint_var, taint_src = _flow_in(
+                    expr, tainted_here, "php")
+                if taint_var is None and taint_src is None:
+                    continue
+                out.append(ctx.hit(
+                    "DISP001", "high",
+                    "variable method call with user-controlled name", i,
+                    "$obj->$method() turns a string into a method call, "
+                    "so a user-controlled method name hands the attacker "
+                    "every method on the object.",
+                    "Only dispatch method names from an allowlist, or map "
+                    "the input to a fixed set of methods.",
+                    taint=_taint_note(taint_var, taint_src,
+                                     "variable method call")))
+            # Variable variables: $$var / ${$var} on tainted input —
+            # the attacker picks which variable is read or overwritten.
+            for m in re.finditer(
+                    r"\$\{\s*([^}]+?)\s*\}|\$\$([A-Za-z_]\w*)",
+                    code):
+                if _in_string(code, m.start(), "php"):
+                    continue
+                inner = m.group(1) or ("$" + m.group(2))
+                tainted_here = _php_tainted_asof(ctx.lines, i)
+                taint_var, taint_src = _flow_in(
+                    inner, tainted_here, "php")
+                if taint_var is None and taint_src is None:
+                    continue
+                out.append(ctx.hit(
+                    "DISP001", "high",
+                    "variable variable with user-controlled name", i,
+                    "$$var turns a string into a variable name, so a "
+                    "user-controlled name hands the attacker any "
+                    "variable in scope.",
+                    "Never build variable names from user input; read "
+                    "named keys explicitly.",
+                    taint=_taint_note(taint_var, taint_src,
+                                     "variable variable")))
+        return out
     if ctx.lang != "rb":
         return []
     out = []
@@ -5211,6 +6458,63 @@ def rule_EVAL003(ctx):
 
 
 # ---------------------------------------------------------------------------
+# EVAL009 — PHP create_function() with user-controlled code (issue #371)
+# ---------------------------------------------------------------------------
+
+def rule_EVAL009(ctx):
+    """create_function() compiling user-controlled code (PHP)."""
+    if ctx.lang != "php":
+        return []
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        # Skip method/static calls ($obj->create_function(),
+        # Foo::create_function()): only the global function compiles
+        # code at runtime.
+        if re.search(r"(->|::)\s*create_function\s*\(", line):  # loophalt: skip=REDOS002
+            continue
+        # Every create_function() call starting on this line, with its
+        # full argument list even when the call spans lines.
+        for args in _iter_call_args(ctx.lines, i,
+                                   r"(?<![\w>:])create_function"):
+            parts = _split_top_level_args(args)
+            if len(parts) < 2:
+                continue
+            # The second argument is the code body; the first (the
+            # parameter list) is inert.
+            second = parts[1].strip()
+            if not second:
+                continue
+            if _is_constant_payload(second):
+                continue  # literal body — smelly but not exploitable
+            # Taint as of this call only: assignments after it, and
+            # reassignments to trusted data before it, do not count.
+            tainted_here = _php_tainted_asof(ctx.lines, i)
+            taint_var, taint_src = _flow_in(second, tainted_here,
+                                            ctx.lang)
+            dynamic = (
+                # concatenation: '...' . $x / $x . '...' / $a . $b
+                re.search(r"""['"]\s*\.\s*|\.\s*['"]|\.\s*\$""", second)
+                is not None
+                # double-quoted interpolation: "...$x..." / "...{$x}..."
+                or re.search(r'"[^"]*\$[A-Za-z_{]', second) is not None
+            )
+            if not (dynamic or taint_var or taint_src):
+                continue
+            out.append(ctx.hit(
+                "EVAL009", "critical",
+                "create_function() with user-controlled code",
+                i,
+                "create_function() compiles its second argument into a "
+                "function at runtime — it is eval() in disguise. A "
+                "user-controlled body gives arbitrary code execution.",
+                "Never pass user-controlled code to create_function(). "
+                "Use a closure or a named function instead.",
+                taint=_taint_note(taint_var, taint_src,
+                                 "create_function()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # SSRF — server-side request forgery
 # ---------------------------------------------------------------------------
 
@@ -5227,6 +6531,12 @@ def rule_SSRF001(ctx):
                r"http\.NewRequest\s*\("],
         "php": [r"curl_init\s*\(",
                 r"file_get_contents\s*\(\s*['\"]https?://"],
+        "rb": [r"Net::HTTP\.(get|post|put|delete|head|request)\s*\(",
+               r"URI\.open\s*\(",
+               r"URI\.parse\s*\(",
+               r"HTTParty\.(get|post|put|delete|patch|head)\s*\(",
+               r"RestClient\.(get|post|put|delete|patch)\s*\(",
+               r"Faraday\.(get|post|put|delete|patch)\s*\("],
     }
     pats = list(sinks[ctx.lang])
     # Client-object sinks, gated on the client library being imported so a
@@ -5247,17 +6557,36 @@ def rule_SSRF001(ctx):
         # named `http` is an http.Client field; the package-level `http.Get`
         # is already a sink, and the loop reports one finding per line.
         pats.append(r"\b(client|http)\.(Get|Post|Do)\s*\(")
+    if ctx.lang == "rb" and any(
+            re.search(r"require\s+['\"]open-uri['\"]", l)
+            for l in ctx.lines):
+        # Kernel#open fetches a URL only with open-uri loaded; without it
+        # a bare open() is a plain file open (PATH001's territory), so the
+        # bare form is gated on the require like the Python aiohttp gate
+        # above. The lookbehind keeps File.open / URI.open out (they have
+        # their own patterns or are file opens).
+        pats.append(r"(?<![\w.])open\s*\(")
     out = []
     for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "rb":
+            line = _code_line(line, "rb")  # a sink named in a comment is silent
         for pat in pats:
             m = re.search(pat, line)
             if not m:
                 continue
             fname = re.sub(r"\s*\($", "", m.group(0))
+            if fname == "URI.parse" and not re.search(
+                    r"\)\s*\.open\b", line[m.end():]):
+                # URI.parse alone fetches nothing; only parse(...).open does.
+                continue
             args = call_args(line, re.escape(fname))
             if args is None:
                 continue
-            if is_string_literal(args):
+            if is_string_literal(args) and not (
+                    ctx.lang == "rb" and _rb_interp_present(args)):
+                # A double-quoted string only counts as a fixed literal
+                # when it has no live #{...}: "https://x/#{params[:id]}"
+                # is dynamic, not fixed.
                 continue  # fixed URL: safe
             taint_var, taint_src = ctx.flow(args, i)
             dynamic = (taint_var is not None or taint_src is not None
@@ -5407,11 +6736,481 @@ def _auth001_go(ctx):
     return out
 
 
+# Laravel route-registration methods whose first argument is the path
+# (``match`` takes the method list first, the path second).
+_LARAVEL_ROUTE_METHODS = (
+    "get", "post", "put", "patch", "delete", "any", "view",
+    "resource", "apiResource")
+
+# Middleware names that look like authentication in Laravel: 'auth',
+# 'auth:sanctum', 'auth.basic', Authenticate::class, ...
+_PHP_AUTH_MIDDLEWARE = re.compile(
+    r"(?i)\bauth\b|authenticat|\blogin\b|\bjwt\b|\bpassport\b|\bsanctum\b")
+
+_PHP_STRING_RE = re.compile(r"\s*(['\"])((?:\\.|(?!\1).)*)\1", re.DOTALL)
+
+
+def _php_mask_comments(text):
+    """``text`` with PHP comments blanked out, offsets preserved.
+
+    ``//``, ``#`` and ``/* */`` comments become spaces (newlines kept),
+    so a route named only in a comment cannot fire and a trailing
+    ``// AUTH001`` fixture note cannot masquerade as middleware.
+    Strings are kept — route paths and middleware names live in them —
+    and ``#[`` opens a PHP 8 attribute, not a comment.
+    """
+    out = list(text)
+    i, n = 0, len(text)
+    in_str = None
+    while i < n:
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+            i += 1
+            continue
+        if ch in "'\"":
+            in_str = ch
+            i += 1
+            continue
+        if text.startswith("//", i) or (
+                ch == "#" and not text.startswith("#[", i)):
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            end = n if end == -1 else end + 2
+            for j in range(i, end):
+                if out[j] != "\n":
+                    out[j] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
+def _php_string_spans(code):
+    """[(start, end)] of quoted strings in comment-masked PHP code."""
+    spans = []
+    i, n = 0, len(code)
+    in_str = None
+    start = 0
+    while i < n:
+        ch = code[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                spans.append((start, i + 1))
+                in_str = None
+            i += 1
+            continue
+        if ch in "'\"":
+            in_str = ch
+            start = i
+        i += 1
+    if in_str:
+        spans.append((start, n))
+    return spans
+
+
+def _php_in_string(spans, pos):
+    """True if pos lies inside one of the string spans."""
+    lo, hi = 0, len(spans)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if spans[mid][1] <= pos:
+            lo = mid + 1
+        elif spans[mid][0] > pos:
+            hi = mid
+        else:
+            return True
+    return False
+
+
+def _php_span(text, open_idx, opener="(", closer=")"):
+    """(inner_text, end_idx) for the bracket at open_idx, string-aware.
+
+    end_idx is just past the matching closer, or len(text) if the
+    bracket never closes.
+    """
+    depth = 0
+    in_str = None
+    i = open_idx
+    while i < len(text):
+        ch = text[i]
+        if in_str:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == in_str:
+                in_str = None
+        elif ch in "'\"":
+            in_str = ch
+        elif ch == opener:
+            depth += 1
+        elif ch == closer:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1:i], i + 1
+        i += 1
+    return text[open_idx + 1:], len(text)
+
+
+def _php_string_arg(arg):
+    """The string literal at the start of a PHP argument, or None.
+
+    A concatenated path (``'/admin/' . $id``) yields its literal head,
+    which is enough to judge sensitivity; a bare variable yields None.
+    """
+    m = _PHP_STRING_RE.match(arg or "")
+    return m.group(2) if m else None
+
+
+def _php_join_path(prefixes, path):
+    """Join route prefixes and a path into one normalised path."""
+    parts = []
+    for part in list(prefixes) + [path]:
+        part = (part or "").strip("/")
+        if part:
+            parts.append(part)
+    return "/" + "/".join(parts)
+
+
+def _auth001_laravel(ctx, code, spans):
+    """Laravel branch of AUTH001: ``Route::`` registrations.
+
+    Each ``Route::`` chain is parsed into its segments (verb, prefix,
+    middleware, group, ...). A route's effective path joins its chain
+    prefix and any enclosing ``->group(...)`` prefixes; it is covered
+    when auth-shaped middleware appears anywhere in its chain or on an
+    enclosing group, in either the fluent form
+    (``->middleware('auth')``) or the group-array form
+    (``['middleware' => 'auth']``).
+    """
+    out = []
+    groups = []   # (body_start, body_end, prefix, auth)
+    routes = []   # (offset, path, chain_prefix, chain_auth)
+    for m in re.finditer(r"\bRoute::", code):
+        if _php_in_string(spans, m.start()):
+            continue
+        pos = m.end()
+        segments = []   # (name, args, args_start)
+        first = True
+        while True:
+            if first:
+                sm = re.match(r"\s*(\w+)\s*\(", code[pos:])
+            else:
+                sm = re.match(r"\s*->\s*(\w+)\s*\(", code[pos:])
+            if not sm:
+                break
+            paren = pos + sm.end() - 1
+            args, pos = _php_span(code, paren)
+            segments.append((sm.group(1), args, paren + 1))
+            first = False
+        if not segments:
+            continue
+        prefix = ""
+        auth = False
+        for name, args, _start in segments:
+            if name == "prefix":
+                prefix = _php_string_arg(_first_arg(args)) or prefix
+            elif name == "middleware":
+                auth = auth or bool(_PHP_AUTH_MIDDLEWARE.search(args))
+        for name, args, args_start in segments:
+            if name == "group":
+                gprefix, gauth = prefix, auth
+                pm = re.search(
+                    r"['\"]prefix['\"]\s*=>\s*(['\"])((?:\\.|(?!\1).)*)\1",
+                    args)
+                if pm:
+                    gprefix = pm.group(2)
+                mm = re.search(
+                    r"['\"]middleware['\"]\s*=>\s*(\[[^\]]*\]|"
+                    r"(['\"])(?:\\.|(?!\2).)*\2)", args)
+                if mm and _PHP_AUTH_MIDDLEWARE.search(mm.group(1)):
+                    gauth = True
+                fm = re.search(r"\bfunction\s*\(", args)
+                if fm:
+                    brace = args.find("{", fm.end())
+                    if brace != -1:
+                        _body, body_end = _php_span(
+                            code, args_start + brace, "{", "}")
+                        groups.append((args_start + brace, body_end,
+                                       gprefix, gauth))
+                break
+            if name in _LARAVEL_ROUTE_METHODS or name == "match":
+                parts = _split_top_level_args(args)
+                if name == "match":
+                    arg = parts[1] if len(parts) > 1 else ""
+                else:
+                    arg = parts[0] if parts else ""
+                path = _php_string_arg(arg)
+                if path is not None:
+                    routes.append((m.start(), path, prefix, auth))
+                break
+    for offset, path, prefix, auth in routes:
+        enclosing = sorted(
+            (g for g in groups if g[0] < offset < g[1]),
+            key=lambda g: g[0])
+        full = _php_join_path([g[2] for g in enclosing] + [prefix], path)
+        if _SENSITIVE_PATH.search(full) and not (
+                auth or any(g[3] for g in enclosing)):
+            out.append(ctx.hit(
+                "AUTH001", "medium",
+                "Sensitive Laravel route without auth middleware?",
+                code.count("\n", 0, offset) + 1,
+                "A Laravel route under /admin (or similar) shows no auth "
+                "middleware on the route or its group — it may be exposed "
+                "to anonymous users. (Heuristic: verify manually.)",
+                "Add authentication middleware (e.g. ->middleware('auth')) "
+                "to the route or its group."))
+    return out
+
+
+def _php_attr_attaches(code, attr_end, decl_start):
+    """True if an attribute directly precedes a declaration.
+
+    The gap between the attribute's closing ``]`` and the declaration
+    may hold further attributes and visibility keywords, but no ``;``
+    or braces — those would mean the attribute belonged to an earlier
+    declaration (a property, say) instead.
+    """
+    gap = re.sub(r"'(?:\\.|[^'\\])*'|\"(?:\\.|[^\"\\])*\"",
+                 "''", code[attr_end:decl_start])
+    return not re.search(r"[;{}]", gap)
+
+
+def _auth001_symfony(ctx, code, spans):
+    """Symfony branch of AUTH001: ``#[Route]`` attributes.
+
+    A method's effective path joins its class-level ``#[Route]``
+    prefix; it is covered by ``#[IsGranted]`` / ``#[Security]`` on the
+    method or its class. An invokable controller routed by its
+    class-level attribute alone is checked the same way.
+    """
+    out = []
+    attrs = []   # (start, end, kind, path)
+    for am in re.finditer(r"#\[\s*(Route|IsGranted|Security)\s*\(", code):
+        if _php_in_string(spans, am.start()):
+            continue
+        args, end = _php_span(code, am.end() - 1)
+        if end < len(code) and code[end] == "]":
+            end += 1
+        if am.group(1) == "Route":
+            pm = re.search(r"\bpath\s*:\s*(['\"])((?:\\.|(?!\1).)*)\1", args)
+            path = pm.group(2) if pm else _php_string_arg(_first_arg(args))
+            attrs.append((am.start(), end, "route", path))
+        else:
+            attrs.append((am.start(), end, "auth", None))
+    if not any(kind == "route" for _s, _e, kind, _p in attrs):
+        return out
+    classes = []   # (body_start, body_end, prefix, auth, route_offset)
+    for cm in re.finditer(r"(?<![\w:])class\s+(\w+)", code):
+        if cm.group(1) in ("extends", "implements") or \
+                _php_in_string(spans, cm.start()):
+            continue
+        brace = code.find("{", cm.end())
+        if brace == -1:
+            continue
+        _body, body_end = _php_span(code, brace, "{", "}")
+        prefix, auth, route_off = "", False, None
+        for start, end, kind, path in attrs:
+            if end <= cm.start() and _php_attr_attaches(code, end,
+                                                        cm.start()):
+                if kind == "route" and path is not None:
+                    prefix, route_off = path, start
+                elif kind == "auth":
+                    auth = True
+        classes.append((brace, body_end, prefix, auth, route_off))
+    for fm in re.finditer(r"\bfunction\s+(\w+)\s*\(", code):
+        if _php_in_string(spans, fm.start()):
+            continue
+        enclosing = None
+        for cls in classes:
+            if cls[0] < fm.start() < cls[1] and (
+                    enclosing is None or cls[0] > enclosing[0]):
+                enclosing = cls
+        prefix = enclosing[2] if enclosing else ""
+        auth = enclosing[3] if enclosing else False
+        routes = []
+        for start, end, kind, path in attrs:
+            if end <= fm.start() and _php_attr_attaches(code, end,
+                                                        fm.start()):
+                if kind == "route":
+                    routes.append((start, path))
+                elif kind == "auth":
+                    auth = True
+        if routes:
+            for start, path in routes:
+                if path is None:
+                    continue
+                full = _php_join_path([prefix], path)
+                if _SENSITIVE_PATH.search(full) and not auth:
+                    out.append(ctx.hit(
+                        "AUTH001", "medium",
+                        "Sensitive Symfony route without IsGranted?",
+                        code.count("\n", 0, start) + 1,
+                        "A Symfony route under /admin (or similar) has no "
+                        "#[IsGranted] (or #[Security]) on the method or "
+                        "its class. (Heuristic: verify manually.)",
+                        "Add #[IsGranted('ROLE_ADMIN')] (or the fitting "
+                        "role) to the method or class, or protect the "
+                        "path in security.yaml access_control."))
+        elif fm.group(1) == "__invoke" and enclosing and \
+                enclosing[4] is not None:
+            full = _php_join_path([], prefix)
+            if _SENSITIVE_PATH.search(full) and not auth:
+                out.append(ctx.hit(
+                    "AUTH001", "medium",
+                    "Sensitive Symfony route without IsGranted?",
+                    code.count("\n", 0, enclosing[4]) + 1,
+                    "A Symfony route under /admin (or similar) has no "
+                    "#[IsGranted] (or #[Security]) on the method or "
+                    "its class. (Heuristic: verify manually.)",
+                    "Add #[IsGranted('ROLE_ADMIN')] (or the fitting "
+                    "role) to the method or class, or protect the "
+                    "path in security.yaml access_control."))
+    return out
+
+
+def _auth001_php(ctx):
+    """PHP branch of AUTH001: Laravel routes and Symfony attributes."""
+    code = _php_mask_comments("\n".join(ctx.lines))
+    spans = _php_string_spans(code)
+    out = []
+    if re.search(r"\bRoute::", code):
+        out.extend(_auth001_laravel(ctx, code, spans))
+    if re.search(r"#\[\s*Route\b", code):
+        out.extend(_auth001_symfony(ctx, code, spans))
+    return out
+
+
+# C# branch of AUTH001 (ASP.NET Core controllers).
+_AUTH001_CS_ACTION = re.compile(
+    r"\[(HttpGet|HttpPost|HttpPut|HttpPatch|HttpDelete|HttpHead|"
+    r"HttpOptions|Route)\s*(?:\(\s*\"([^\"]*)\"[^)]*\))?\s*\]")
+_AUTH001_CS_ROUTE = re.compile(r"\[Route\s*\(\s*\"([^\"]*)\"")
+_AUTH001_CS_AUTHORIZE = re.compile(r"\[Authorize\b")
+_AUTH001_CS_ALLOW_ANON = re.compile(r"\[AllowAnonymous\b")
+_AUTH001_CS_CLASS = re.compile(
+    r"^\s*(?:(?:public|internal|private|protected|sealed|abstract|"
+    r"partial|static)\s+)*class\s+(\w+)")
+_AUTH001_CS_METHOD = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal)\s+)"
+    r"(?:(?:static|async|virtual|override|sealed)\s+)*"
+    r"[\w<>\[\],\s\?]+\s+(\w+)\s*\([^;{}]*\)\s*(?:\{|=>|;|where\b)?")
+
+
+def _auth001_cs(ctx):
+    """C# branch of AUTH001: ASP.NET Core controllers.
+
+    Attributes sit on the lines directly above a class or action, so
+    collect them as pending attributes and consume them at the next
+    class/method declaration. A controller-level ``[Route("admin/...")]``
+    makes every bare action inside it sensitive; an action-level route
+    template (``[HttpGet("admin/users")]``) is sensitive on its own.
+    Flag when neither the controller class nor the action carries
+    ``[Authorize]`` — and flag an action carrying ``[AllowAnonymous]``
+    even when the class is authorized, since that is an explicitly
+    public sensitive route.
+    """
+    out = []
+    classes = []  # [route_template, authorized, name, body_depth|None]
+    pending = []  # attribute lines directly above the next declaration
+    depth = 0
+    for i, raw in enumerate(ctx.lines, 1):
+        line = raw.split("//")[0]
+        stripped = line.strip()
+        while classes and classes[-1][3] is not None and classes[-1][3] > depth:
+            classes.pop()
+        if re.match(r"^\[.*\]\s*$", stripped):
+            pending.append(stripped)
+        elif not stripped:
+            pass  # blank lines do not clear pending attributes
+        else:
+            m = _AUTH001_CS_CLASS.match(line)
+            if m:
+                route = None
+                auth = False
+                for attr in pending:
+                    rm = _AUTH001_CS_ROUTE.search(attr)
+                    if rm:
+                        route = rm.group(1)
+                    if _AUTH001_CS_AUTHORIZE.search(attr):
+                        auth = True
+                pending = []
+                classes.append([route, auth, m.group(1), None])
+                if "{" in line:
+                    classes[-1][3] = depth + line.count("{") - line.count("}")
+            else:
+                mm = _AUTH001_CS_METHOD.match(line)
+                if mm and classes:
+                    route = None
+                    auth = False
+                    anon = False
+                    for attr in pending:
+                        am = _AUTH001_CS_ACTION.search(attr)
+                        if am and am.group(2):
+                            route = am.group(2)
+                        if _AUTH001_CS_AUTHORIZE.search(attr):
+                            auth = True
+                        if _AUTH001_CS_ALLOW_ANON.search(attr):
+                            anon = True
+                    pending = []
+                    cls_route, cls_auth, cls_name, _ = classes[-1]
+                    # constructors share the class name — not actions
+                    if mm.group(1) != cls_name:
+                        effective = route if route is not None else cls_route
+                        if effective is not None and _SENSITIVE_PATH.search("/" + effective):
+                            if anon:
+                                out.append(ctx.hit(
+                                    "AUTH001", "medium",
+                                    "Sensitive route marked [AllowAnonymous]?",
+                                    i,
+                                    "An action under /admin (or similar) is "
+                                    "explicitly marked [AllowAnonymous], so "
+                                    "it is public by design. (Heuristic: "
+                                    "verify manually.)",
+                                    "Remove [AllowAnonymous] from the "
+                                    "sensitive action or add [Authorize]."))
+                            elif not cls_auth and not auth:
+                                out.append(ctx.hit(
+                                    "AUTH001", "medium",
+                                    "Sensitive route without [Authorize]?",
+                                    i,
+                                    "A controller action under /admin (or "
+                                    "similar) shows no [Authorize] on the "
+                                    "action or its controller — it may be "
+                                    "exposed to anonymous users. "
+                                    "(Heuristic: verify manually.)",
+                                    "Add [Authorize] (plus a role/policy "
+                                    "check) to the controller or action."))
+                else:
+                    pending = []
+        delta = line.count("{") - line.count("}")
+        depth += delta
+        for cls in classes:
+            if cls[3] is None and delta > 0:
+                cls[3] = depth
+    return out
+
+
 def rule_AUTH001(ctx):
     """Sensitive route without visible auth middleware (heuristic)."""
     out = []
     if ctx.lang == "go":
         return _auth001_go(ctx)
+    if ctx.lang == "php":
+        return _auth001_php(ctx)
+    if ctx.lang == "cs":
+        return _auth001_cs(ctx)
     for i, line in enumerate(ctx.lines, 1):
         # Express-style: app.get('/admin/...', handler) or with middleware
         m = re.search(
@@ -5963,6 +7762,13 @@ _NOSQL_SINKS = {
     "go": r"\.(Find|FindOne|FindOneAndUpdate|FindOneAndDelete|"
           r"FindOneAndReplace|UpdateOne|UpdateMany|DeleteOne|DeleteMany|"
           r"ReplaceOne|Aggregate|CountDocuments)\s*\(",
+    # C# (MongoDB.Driver, issue #473): same method set as Go, plus
+    # BsonDocument.Parse, which turns a raw string straight into the
+    # query document — user input there is injection by construction.
+    "cs": r"\.(Find|FindOne|FindOneAndUpdate|FindOneAndDelete|"
+          r"FindOneAndReplace|UpdateOne|UpdateMany|DeleteOne|DeleteMany|"
+          r"ReplaceOne|Aggregate|CountDocuments)\s*\(|"
+          r"BsonDocument\.Parse\s*\(",
 }
 
 # PHP scalar casts of a superglobal read ((int)$_GET['x'], intval($_GET['x'])):
@@ -6250,6 +8056,12 @@ def rule_NOSQL001(ctx):
     # the receiver's type is a separate design decision, not done here.
     if ctx.lang == "go" and not any("mongo-driver" in l for l in ctx.lines):
         return out
+    # Same gate for C#: .Find/.FindOne/... exist on other types too, so
+    # only files using the MongoDB driver are in scope (issue #473).
+    if ctx.lang == "cs" and not any(
+            s in l for l in ctx.lines
+            for s in ("MongoDB.Driver", "IMongoCollection<", "MongoClient")):
+        return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(sink, line)
         if not m:
@@ -6453,7 +8265,7 @@ def _zip001_go(ctx):
     code = [_strip_strings(_code_line(line, "go"))
             for line in blanked.split("\n")]
     text = "\n".join(code)
-    if _ZIP_GUARD.search(text):
+    if _gated_search(_ZIP_GUARD, text):
         return []
     # Member loop variables: zip `for _, f := range zr.File`, tar
     # `hdr, err := tr.Next()`.
@@ -6507,13 +8319,165 @@ def _zip001_go(ctx):
     return out
 
 
+def _rb_zip001_guarded(text):
+    """True when the file carries a Ruby destination-containment
+    guard: the resolved target path is verified to stay inside the
+    destination (expand_path/realpath/cleanpath plus a start_with?
+    check), or the entry name itself is rejected when it carries a
+    traversal ('..')."""
+    if re.search(r"include\?\s*\(?\s*['\"]\.\.", text):
+        return True
+    return "start_with?" in text and re.search(
+        r"expand_path|realpath|cleanpath", text) is not None
+
+
+def _zip001_rb(ctx):
+    """Ruby (rubyzip): entry.extract / zip.extract inside a
+    Zip::File.open block whose target path is built from the entry
+    name without validation. A guarded extraction (resolved path
+    verified to stay inside the destination) stays silent — the
+    file-level Ruby guard check covers it."""
+    code_lines = [_code_line(line, "rb") for line in ctx.lines]
+    text = "\n".join(code_lines)
+    if "Zip::File" not in text and not re.search(
+            r"require\s+['\"]zip['\"]", text):
+        return []
+    # String-literal contents are inert: a sink named only inside
+    # one ("entry.extract(...)") must not fire, while live #{...}
+    # interpolation inside a string is code and is kept.
+    stripped = [_rb_strip_literals(line) for line in code_lines]
+    stext = "\n".join(stripped)
+    # The guard check runs on code text (strings intact): a guard
+    # names its literal ('..') inside a string, which stripping
+    # would blank.
+    if _rb_zip001_guarded(text):
+        return []
+    # Zip::File objects: block vars of Zip::File.open/new, or vars
+    # assigned from one.
+    zip_vars = set()
+    for m in re.finditer(
+            r"Zip::File\.(?:open|new)\b[^\n]*?"
+            r"(?:do\s*\|\s*(\w+)\s*\||\{\s*\|\s*(\w+)\s*\|)",
+            stext):
+        zip_vars.add(m.group(1) or m.group(2))
+    for m in re.finditer(
+            r"\b(\w+)\s*=\s*Zip::File\.(?:open|new)\b", stext):
+        zip_vars.add(m.group(1))
+    if not zip_vars:
+        return []
+    zip_alt = "|".join(map(re.escape, sorted(zip_vars)))
+    # Entry loop variables: block params of .each / .each_with_index
+    # on a Zip::File object, on a collection pulled out of one
+    # (.entries / .glob), or on Zip::File.open(...) directly; plus
+    # entries pulled out of one directly (find_entry / .first).
+    collections = set()
+    entry_vars = set()
+    for m in re.finditer(
+            r"\b(\w+)\s*=(?![=>~])\s*([^\n;]*)", stext):
+        rhs = m.group(2).strip()
+        if re.match(r"(?:" + zip_alt + r")\.(?:entries|glob)\b", rhs):  # loophalt: skip=REDOS002
+            if re.search(r"\.(?:first|find|detect)\b", rhs):
+                entry_vars.add(m.group(1))
+            else:
+                collections.add(m.group(1))
+        elif re.match(
+                r"(?:" + zip_alt + r")\.(?:find_entry|get_entry)\b",
+                rhs):
+            entry_vars.add(m.group(1))
+    for m in re.finditer(
+            r"([\w.]+(?:\([^)]*\))?)\s*\.\s*(?:each|each_with_index)\s*"
+            r"(?:do\s*\|\s*([^|]+?)\s*\||\{\s*\|\s*([^|]+?)\s*\|)",
+            stext):
+        recv = m.group(1)
+        root = re.split(r"[.(]", recv, 1)[0]
+        if root in zip_vars or root in collections \
+                or "Zip::File" in recv:
+            params = m.group(2) or m.group(3)
+            entry_vars.add(params.split(",")[0].strip())
+    if not entry_vars:
+        return []
+    entry_alt = "|".join(map(re.escape, sorted(entry_vars)))
+    name_pat = re.compile(
+        r"\b(?:" + entry_alt + r")\.name\b")
+    # Variables assigned from an entry name, directly or through a
+    # variable already built from one (e.g. name = entry.name;
+    # target = File.join(dest, name)).
+    tainted = set()
+    assign_pat = re.compile(
+        r"(?<![=!<>])\b(\w+)\s*=(?![=>~])\s*([^\n;]*)")
+    for _ in range(3):
+        grew = False
+        for m in assign_pat.finditer(stext):
+            name, rhs = m.group(1), m.group(2)
+            if name in tainted:
+                continue
+            if name_pat.search(rhs) or (tainted and re.search(
+                    r"\b(?:" + "|".join(map(re.escape, sorted(tainted)))
+                    + r")\b", rhs)):
+                tainted.add(name)
+                grew = True
+        if not grew:
+            break
+    var_pat = None
+    if tainted:
+        var_pat = re.compile(
+            r"\b(?:" + "|".join(map(re.escape, sorted(tainted))) + r")\b")
+
+    def _uses_entry_name(args):
+        return bool(name_pat.search(args)
+                    or (var_pat and var_pat.search(args)))
+
+    why = ("entry.extract() writes the archive member name verbatim "
+           "— a crafted entry named '../../evil' escapes the "
+           "destination folder (Zip Slip).")
+    fix = ("Validate each entry: resolve its absolute target path "
+           "and require it to stay inside the destination directory "
+           "(File.expand_path + start_with? check) before extracting.")
+    out = []
+    entry_pat = (r"(?<![\w.@$])(?:" + entry_alt
+                 + r")\s*\.\s*extract")
+    zip_pat = (r"(?<![\w.@$])(?:" + zip_alt
+               + r")\s*\.\s*extract")
+    bare_pat = re.compile(
+        entry_pat + r"(?:\s*(?:;|if\b|unless\b|$))")
+    for i, _line in enumerate(stripped, 1):
+        for _m, args in _rb_call_args(ctx, i, entry_pat, stripped):
+            args = args.strip()
+            if not args or args.startswith(("do", "{")):
+                # Bare entry.extract: the destination defaults to
+                # the entry name.
+                out.append(ctx.hit(
+                    "ZIP001", "high",
+                    "Archive extraction without path validation (Zip Slip)",
+                    i, why, fix))
+            elif _uses_entry_name(args):
+                out.append(ctx.hit(
+                    "ZIP001", "high",
+                    "Archive extraction without path validation (Zip Slip)",
+                    i, why, fix))
+        if bare_pat.search(stripped[i - 1]):
+            out.append(ctx.hit(
+                "ZIP001", "high",
+                "Archive extraction without path validation (Zip Slip)",
+                i, why, fix))
+        for _m, args in _rb_call_args(ctx, i, zip_pat, stripped):
+            if _uses_entry_name(args.strip()):
+                out.append(ctx.hit(
+                    "ZIP001", "high",
+                    "Archive extraction without path validation (Zip Slip)",
+                    i, why, fix))
+    return out
+
+
 def rule_ZIP001(ctx):
     """Archive extraction without validating member paths."""
     text = "\n".join(ctx.lines)
-    guarded = _ZIP_GUARD.search(text) is not None
+    guarded = _gated_search(_ZIP_GUARD, text) is not None
     out = []
     if ctx.lang == "go":
         return _zip001_go(ctx)
+    if ctx.lang == "rb":
+        return _zip001_rb(ctx)
     if ctx.lang == "py":
         if guarded:
             return out
@@ -6580,7 +8544,7 @@ _ENTRYPOINT_STEMS = {"app", "server", "index", "main", "wsgi",
 def _is_app_entrypoint(ctx, start_pat):
     """True when the file looks like a served app entrypoint."""
     text = "\n".join(ctx.lines)
-    if re.search(start_pat, text):
+    if _gated_search(start_pat, text):
         return True
     stem = os.path.splitext(os.path.basename(ctx.path or ""))[0].lower()
     return stem in _ENTRYPOINT_STEMS
@@ -6627,11 +8591,11 @@ def _go_state_changing_registration(code):
 def rule_CSRF001(ctx):
     """State-changing routes with no CSRF defence anywhere in the file."""
     text = "\n".join(ctx.lines)
-    if _CSRF_MARKERS.search(text):
+    if _gated_search(_CSRF_MARKERS, text):
         return []
     out = []
     if ctx.lang == "js":
-        if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
+        if not _gated_search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
         if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
             return out
@@ -6725,13 +8689,13 @@ _UPL_MARKERS = re.compile(
 def rule_UPL001(ctx):
     """Uploads accepted/saved with no file-type validation in the file."""
     text = "\n".join(ctx.lines)
-    if _UPL_MARKERS.search(text):
+    if _gated_search(_UPL_MARKERS, text):
         return []
     out = []
     if ctx.lang == "js":
         for i, line in enumerate(ctx.lines, 1):
-            if re.search(r"\bmulter\s*\(", line) \
-                    or re.search(r"\.single\s*\(|\.array\s*\(", line):
+            if _gated_search(r"\bmulter\s*\(", line) \
+                    or _gated_search(r"\.single\s*\(|\.array\s*\(", line):
                 out.append(ctx.hit(
                     "UPL001", "high",
                     "File upload (multer) without type validation", i,
@@ -6995,7 +8959,7 @@ _REDOS_PY_FUNCS = r"\bre\.(compile|match|search|fullmatch|findall|sub)"
 
 
 def rule_REDOS002(ctx):
-    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python); regexp.Compile/MustCompile (Go); preg_*() (PHP)."""
+    """new RegExp() constructed from user input (JS/TS); re.compile() etc. (Python); regexp.Compile/MustCompile (Go); preg_*() (PHP); Regexp.new/compile (Ruby)."""
     out = []
     if ctx.lang == "py":
         for i, line in enumerate(ctx.lines, 1):
@@ -7135,6 +9099,57 @@ def rule_REDOS002(ctx):
                 "preg_replace() and friends.",
                 taint=_taint_note(taint_var, taint_src,
                                  f"preg_{m.group(1)}()")))
+        return out
+    if ctx.lang == "rb":
+        # Regexp.new / Regexp.compile built from user input (issue
+        # #294): mirror the Go/PHP branches — a literal pattern is
+        # clean, and Regexp.escape() is the safe idiom (the Ruby
+        # analogue of re.escape()).
+        for i, line in enumerate(ctx.lines, 1):
+            code = _code_line(line, "rb")
+            m = re.search(r"\bRegexp\.(new|compile)\s*\(", code)
+            if not m:
+                continue
+            args = call_args(code, r"Regexp\." + m.group(1))
+            if args is None:
+                continue
+            first = _first_arg(args)
+            if first is None:
+                continue
+            f = first.strip()
+            if not f:
+                continue
+            if re.search(r"\bRegexp\.escape\s*\(", f):
+                continue  # Regexp.escape-wrapped: the safe idiom
+            # Ruby double-quoted strings interpolate #{...}, so a
+            # "...#{user}..." literal is dynamic even though the
+            # literal checks say otherwise (same idiom as
+            # rule_XPATH001).
+            rb_interp = _rb_interp_present(f)
+            if not rb_interp and is_single_string_literal(f):
+                continue
+            if rb_interp:
+                taint_var, taint_src = _rb_interp_flow(ctx, f, i)
+            else:
+                taint_var, taint_src = ctx.flow(f)
+            dynamic = (
+                taint_var is not None or taint_src is not None
+                or rb_interp
+                or re.search(r"\+\s*['\"`]|['\"`]\s*\+", f) is not None
+            )
+            if not dynamic:
+                continue
+            out.append(ctx.hit(
+                "REDOS002", "high", "RegExp built from user input", i,
+                "Building a regular expression out of request data hands the "
+                "attacker control of a program that runs against server-side "
+                "strings: a crafted pattern can cause catastrophic backtracking "
+                "(ReDoS) or match far more than intended.",
+                "Validate the input against an allowlist, or escape it with "
+                "Regexp.escape() before passing it to Regexp.new() / "
+                "Regexp.compile().",
+                taint=_taint_note(taint_var, taint_src,
+                                 f"Regexp.{m.group(1)}()")))
         return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\bnew\s+RegExp\s*\(", line)
@@ -7468,39 +9483,54 @@ _LOG_SINKS = {
                      r"\bfmt\.(Print|Printf|Println)\s*\("),
     "php": re.compile(r"\berror_log\s*\(|\bvar_dump\s*\(|"
                       r"\bprint_r\s*\("),
+    # Ruby: Rails.logger / bare logger calls (parens optional in Ruby),
+    # STDOUT puts, and plain puts (Kernel#puts writes to $stdout).
+    "rb": re.compile(r"\bRails\.logger\.(info|debug|warn|error|fatal)\b|"
+                     r"(?<![\w.])logger\.(info|debug|warn|error|fatal)\b|"
+                     r"\b(?:STDOUT|\$stdout)\.puts\b|"
+                     r"(?<![\w.])puts\b"),
 }
 _LOG_SENSITIVE = re.compile(
     r"(?i)(?<![\w])(password|passwd|pwd|token|secret|api[_-]?key|"
     r"apikey|authorization|credential|private[_-]?key)(?![\w])")  # loophalt: skip=SEC005
 
 
+# Complete and unterminated string literals, for _strip_strings.
+# `\\[\s\S]` lets an escape swallow any character (including a
+# newline, as in a Go line continuation); `[^"\\]` matches newlines
+# too, so a literal spanning lines is one match, like the old
+# character walk. The unterminated arm ends at \Z (end of text) with
+# an optional trailing backslash, which the old walk skipped past.
+_STRIP_STR_RE = re.compile(
+    r"""(?P<complete>"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\])*`)|(?P<unterminated>"(?:\\[\s\S]|[^"\\])*(?:\\)?\Z|'(?:\\[\s\S]|[^'\\])*(?:\\)?\Z|`(?:\\[\s\S]|[^`\\])*(?:\\)?\Z)""")
+
+
 def _strip_strings(line):
-    """Line with quoted-literal contents removed (code left behind)."""
-    out = []
-    i = 0
-    in_str = None
-    while i < len(line):
-        ch = line[i]
-        if in_str:
-            if ch == "\\":
-                i += 2
-                continue
-            if ch == in_str:
-                in_str = None
-                out.append(ch)
-        elif ch in "\"'`":
-            in_str = ch
-            out.append(ch)
-        else:
-            out.append(ch)
-        i += 1
-    return "".join(out)
+    """Line with quoted-literal contents removed (code left behind).
+
+    One regex pass instead of a per-character walk (issue #141: a
+    minified line costs O(length) either way, but the regex runs in C
+    with one Python call per literal instead of one per character).
+    A complete literal keeps only its quotes; an unterminated one
+    keeps only its opening quote and drops the rest of the text.
+    """
+    def repl(m):
+        quote = m.group(0)[0]
+        return quote * 2 if m.group("complete") is not None else quote
+
+    return _STRIP_STR_RE.sub(repl, line)
 
 
 def _interpolated(line):
     """Names interpolated into template/f-strings on the line."""
     names = re.findall(r"\$\{\s*([A-Za-z_$][\w$.]*)", line)
     names += re.findall(r"\{\s*([A-Za-z_][\w.]*)\s*\}", line)
+    # Ruby #{...} interpolation: capture the expression head so a
+    # sensitive name inside it (params[:password], token) is visible
+    # even though _strip_strings blanks the string literal. The
+    # shorthand #@var / #$var forms interpolate a single name.
+    names += re.findall(r"#\{\s*([A-Za-z_][\w.\[\]:]*)", line)
+    names += re.findall(r"#[@$]([A-Za-z_]\w*)", line)
     return " ".join(names)
 
 
@@ -7591,7 +9621,7 @@ def rule_LDAP001(ctx):
     sink = _LDAP_SINKS.get(ctx.lang)
     if not sink:
         return out
-    gated = _LDAP_GATE.search("\n".join(ctx.lines)) is not None
+    gated = _gated_search(_LDAP_GATE, "\n".join(ctx.lines)) is not None
     if ctx.lang == "rb":
         return _ldap001_rb(ctx, gated)
     for i, line in enumerate(ctx.lines, 1):
@@ -7636,6 +9666,11 @@ def rule_LDAP001(ctx):
 _LXML_IMPORT_RE = re.compile(
     r"^\s*(from\s+lxml\b|import\s+lxml\b)")
 
+# A Ruby .xpath( call only counts when the file uses Nokogiri — other
+# libraries can have xpath/search methods too (same gate shape as lxml).
+_NOKOGIRI_RE = re.compile(
+    r"""require\s+['"]nokogiri['"]|Nokogiri::""")
+
 
 def _php_domxpath_vars(lines):
     """Variables assigned `new DOMXPath(...)`.
@@ -7649,6 +9684,49 @@ def _php_domxpath_vars(lines):
         if m:
             out.add(m.group(1))
     return out
+
+
+def _rb_nokogiri_vars(lines):
+    """Variables holding a Nokogiri document or node set.
+
+    Assigned from `Nokogiri::XML` / `Nokogiri::HTML` / `Nokogiri.parse`
+    (or from another Nokogiri query, which returns a node set). Used
+    by rule_XPATH001 to tell a Nokogiri `.search(` / `.at(` apart from
+    the same-named methods on other objects (notably Net::LDAP#search).
+    """
+    out = set()
+    for line in lines:
+        code = _code_line(line, "rb")
+        m = re.search(r"(\w+)\s*=\s*Nokogiri(?:::|\.)", code)
+        if m:
+            out.add(m.group(1))
+            continue
+        m = re.search(
+            r"(\w+)\s*=\s*([\w\]]+)\s*\.\s*"
+            r"(?:xpath|search|at_xpath|at)\s*\(", code)
+        if m and m.group(2) in out:
+            out.add(m.group(1))
+    return out
+
+
+def _rb_nokogiri_receiver(prefix, nokogiri_vars):
+    """True when a call at the end of prefix is on a Nokogiri receiver.
+
+    The direct receiver (`doc.search(`), a `Nokogiri::...` chain, or a
+    chain rooted at a Nokogiri variable (`doc.xpath(...).at(`).
+    """
+    if "Nokogiri::" in prefix:
+        return True
+    # The match starts at the `.`, so the prefix ends with the bare
+    # receiver name (`results = doc`).
+    m = re.search(r"([A-Za-z_]\w*)\s*$", prefix)
+    if m:
+        return m.group(1) in nokogiri_vars
+    m = re.search(
+        r"([A-Za-z_]\w*)\s*\.\s*(?:xpath|search|at_xpath|at)\s*\(", prefix)
+    if m:
+        return m.group(1) in nokogiri_vars
+    return False
 
 
 def _php_query_sink_args(line, domxpath, domxpath_only):
@@ -7690,6 +9768,10 @@ def rule_XPATH001(ctx):
         if not domxpath:
             return out
         sink_pat = None
+    elif ctx.lang == "rb":
+        if not any(_NOKOGIRI_RE.search(l) for l in ctx.lines):
+            return out
+        sink_pat = r"\.(xpath|search|at_xpath|at)\b"
     else:
         return out
     for i, line in enumerate(ctx.lines, 1):
@@ -7698,6 +9780,24 @@ def rule_XPATH001(ctx):
             # the line must not hide a DOMXPath ->query() after it.
             sink_args = _php_query_sink_args(line, domxpath, True)
             sink = "query"
+        elif ctx.lang == "rb":
+            # Nokogiri sinks: .xpath( / .search( / .at_xpath( / .at( —
+            # _rb_call_args collects parenthesised calls across lines
+            # (and command-style calls) on comment-stripped lines, so
+            # a commented-out call never yields. .xpath / .at_xpath are
+            # Nokogiri-specific, but .search / .at are generic names
+            # (Net::LDAP#search takes them too) — those only count on
+            # a known Nokogiri receiver.
+            nokogiri_vars = _rb_nokogiri_vars(ctx.lines)
+            sink_args = []
+            for m, args in _rb_call_args(ctx, i, sink_pat):
+                if m.group(1) in ("search", "at") and not \
+                        _rb_nokogiri_receiver(
+                            _code_line(line, "rb")[:m.start()],
+                            nokogiri_vars):
+                    continue
+                sink_args.append(args)
+            sink = "xpath"
         else:
             args = call_args(line, sink_pat)
             sink_args = [args] if args is not None else []
@@ -7706,18 +9806,29 @@ def rule_XPATH001(ctx):
             first = _first_arg(args).strip()
             # PHP double-quoted strings interpolate $vars, so a
             # "...$user..." literal is dynamic even though the literal
-            # checks say otherwise.
+            # checks say otherwise. Ruby "#{...}" interpolation is the
+            # same shape — _rb_interp_present knows single-quoted
+            # '#{...}' is plain text, not interpolation.
             php_interp = (ctx.lang == "php" and first.startswith('"')
                           and re.search(r"\$[A-Za-z_{]", first) is not None)
+            rb_interp = (ctx.lang == "rb"
+                         and _rb_interp_present(first))
             # is_string_literal alone is fooled by concatenation ('"a" + x'
             # starts and ends with a quote) and is_single_string_literal
             # alone is fooled by JS template interpolation, so both must
             # agree.
-            if (not php_interp and is_string_literal(first)
+            if (not php_interp and not rb_interp
+                    and is_string_literal(first)
                     and is_single_string_literal(first)):
                 continue  # static expression; also the lxml $var binding
-            taint_var, taint_src = ctx.flow(first, i)
-            dynamic = (taint_var or taint_src or php_interp
+            if rb_interp:
+                # Check each interpolated expression on its own, so a
+                # tainted name inside #{...} flows but a literal word
+                # does not (same as rule_CMD005).
+                taint_var, taint_src = _rb_interp_flow(ctx, first, i)
+            else:
+                taint_var, taint_src = ctx.flow(first, i)
+            dynamic = (taint_var or taint_src or php_interp or rb_interp
                        or re.match(r"""f['"]""", first) is not None
                        or re.search(r"""['"`]\s*%\s*(\(|\w)""", first)
                        is not None
@@ -7728,6 +9839,18 @@ def rule_XPATH001(ctx):
                        or "${" in first
                        or first in ctx.formatted_at(i))
             if dynamic:
+                if ctx.lang == "rb":
+                    fix = ("Bind variables instead of interpolating "
+                           "input (Nokogiri xpath() supports bound "
+                           "variables) and validate values against an "
+                           "allowlist; never concat raw input into the "
+                           "expression.")
+                else:
+                    fix = ("Bind variables instead of interpolating input "
+                           "(lxml xpath() with $variables, or a "
+                           "parameterised query) and validate values "
+                           "against an allowlist; never concat raw input "
+                           "into the expression.")
                 out.append(ctx.hit(
                     "XPATH001", "high",
                     "XPath injection via user input", i,
@@ -7735,10 +9858,7 @@ def rule_XPATH001(ctx):
                     "attackers break out of a string literal (' or "
                     "'1'='1) and read arbitrary nodes — the same "
                     "injection shape as SQLi, against an XML document.",
-                    "Bind variables instead of interpolating input (lxml "
-                    "xpath() with $variables, or a parameterised query) "
-                    "and validate values against an allowlist; never "
-                    "concat raw input into the expression.",
+                    fix,
                     taint=_taint_note(taint_var, taint_src, sink)))
                 break
     return out
@@ -7757,11 +9877,11 @@ _HDR_MARKERS = re.compile(
 def rule_HDR001(ctx):
     """Web app with no security-header protection anywhere in the file."""
     text = "\n".join(ctx.lines)
-    if _HDR_MARKERS.search(text):
+    if _gated_search(_HDR_MARKERS, text):
         return []
     out = []
     if ctx.lang == "js":
-        if not re.search(r"express\s*\(|require\s*\(\s*['\"]express", text):
+        if not _gated_search(r"express\s*\(|require\s*\(\s*['\"]express", text):
             return out
         if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
             return out
@@ -7831,6 +9951,35 @@ def rule_HDR001(ctx):
                 "Wrap handlers in middleware setting CSP, "
                 "X-Frame-Options, X-Content-Type-Options and HSTS — "
                 "or use github.com/unrolled/secure."))
+    elif ctx.lang == "php":
+        # PHP sets none of the baseline headers by default either: a
+        # file that handles requests (superglobal use, a redirect, or
+        # output) with no header-setting call anywhere in the file is
+        # missing the same protections. Report once, at the first
+        # request-handling line (issue #300).
+        req_re = re.compile(
+            r"\$_(GET|POST|REQUEST|COOKIE|SERVER|FILES|SESSION)\b|"
+            r"header\s*\(\s*['\"]Location:|"
+            r"(?<![A-Za-z0-9_])(echo|print)\b")
+        if not req_re.search(text):
+            return out
+        for i, line in enumerate(ctx.lines, 1):
+            if req_re.search(line):
+                out.append(ctx.hit(
+                    "HDR001", "medium",
+                    "No security headers configured (PHP)", i,
+                    "No Content-Security-Policy / X-Frame-Options / "
+                    "X-Content-Type-Options / HSTS headers (or a headers "
+                    "middleware) anywhere in the file — the PHP app "
+                    "misses the baseline browser protections against "
+                    "clickjacking and MIME sniffing. PHP sets none of "
+                    "these by default. (Heuristic.)",
+                    "Send the baseline headers on every response — e.g. "
+                    "a shared bootstrap that calls header() with "
+                    "Content-Security-Policy, X-Frame-Options, "
+                    "X-Content-Type-Options and Strict-Transport-Security "
+                    "before any output."))
+                break
     return out
 
 
@@ -8156,10 +10305,16 @@ _COOKIE_FIX = ("Set HttpOnly, Secure and SameSite on session cookies: "
                "secure=True, samesite='Lax') / setcookie(..., "
                "['httponly' => true, 'secure' => true, "
                "'samesite' => 'Lax']).")
+_COOKIE_SAMESITE_WHY = ("Without a SameSite flag the cookie is sent on "
+                        "cross-site requests, so a CSRF attack can ride "
+                        "the victim's session; SameSite=None additionally "
+                        "requires Secure, or the cookie also travels over "
+                        "plain HTTP.")
 
 
 def rule_COOKIE001(ctx):
-    """Cookies set without HttpOnly / Secure (explicit off, or not mentioned)."""
+    """Cookies set without HttpOnly / Secure / SameSite (explicit off,
+    or not mentioned)."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
         low = line.lower()
@@ -8204,6 +10359,28 @@ def rule_COOKIE001(ctx):
                 _COOKIE_WHY + " (Heuristic: options set on a following "
                 "line are not seen by this check.)", _COOKIE_FIX,
                 cwe="CWE-1004"))
+        if heuristic:
+            # SameSite (issue #477): a cookie with HttpOnly and Secure
+            # but no SameSite is still sent on cross-site requests.
+            # SameSite=None without Secure is worse still — the cookie
+            # then travels over plain HTTP too.
+            if re.search(
+                    r"(?i)samesite['\"]?\s*(?::|=>|=)\s*['\"]?none\b",
+                    line) and not (
+                    re.search(
+                        r"(?i)secure['\"]?\s*(?::|=>|=)\s*true", line)
+                    or re.search(r"(?i);\s*secure\b", line)):
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Cookie set with SameSite=None without Secure flag",
+                    i, _COOKIE_SAMESITE_WHY, _COOKIE_FIX, cwe="CWE-352"))
+            elif "samesite" not in low:
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Cookie set without SameSite flag", i,
+                    _COOKIE_SAMESITE_WHY + " (Heuristic: options set on "
+                    "a following line are not seen by this check.)",
+                    _COOKIE_FIX, cwe="CWE-352"))
     return out
 
 
@@ -8722,9 +10899,9 @@ def rule_CMP001(ctx):
     """Secret/token compared with == or === instead of constant-time."""
     out = []
     for i, line in enumerate(ctx.lines, 1):
-        if _CMP_SAFE.search(line):
+        if _gated_search(_CMP_SAFE, line):
             continue
-        m = re.search(r"(?<![=!<>])={2,3}(?![=])", line)
+        m = _gated_search(r"(?<![=!<>])={2,3}(?![=])", line)
         if not m:
             continue
         left = _operand_left(line[:m.start()])
@@ -9385,8 +11562,37 @@ def rule_SSH001(ctx):
 
 
 def rule_TIMEOUT001(ctx):
-    """Python requests call with no timeout."""
+    """HTTP client call with no timeout (Python requests / Ruby HTTParty)."""
     out = []
+    if ctx.lang == "rb":
+        # Ruby (issue #362): HTTParty sets no default timeout either, so
+        # a stalled server hangs the calling thread/worker indefinitely.
+        # Net::HTTP already defaults open_timeout/read_timeout to 60s,
+        # so only HTTParty is in scope. `include HTTParty` + bare
+        # get/post calls are left out: bare `get(` is also a Sinatra
+        # route definition, so flagging it would false-positive.
+        # _rb_call_args collects parenthesised calls across physical
+        # lines, so a timeout: on a continuation line still counts.
+        code_lines = [_code_line(line, "rb") for line in ctx.lines]
+        pat = r"\bHTTParty\.(get|post|put|patch|delete|head|options)"
+        for i in range(1, len(ctx.lines) + 1):
+            for m, args in _rb_call_args(ctx, i, pat, code_lines):
+                if not m.group(0).rstrip().endswith("("):
+                    continue  # command-style call; only HTTParty.<verb>( is in scope
+                if _in_string(code_lines[i - 1], m.start(), "rb"):
+                    continue  # sink-shaped text inside a string literal
+                if re.search(r"\btimeout\s*(?::|=>)", args):
+                    continue
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "HTTParty call without a timeout", i,
+                    "An HTTParty call with no timeout can hang forever on "
+                    "a stalled connection, piling up workers/threads "
+                    "until the service stops responding. HTTParty sets "
+                    "no default timeout.",
+                    "Pass an explicit timeout:, e.g. timeout: 10, sized "
+                    "to the slowest legitimate response."))
+        return out
     for i, line in enumerate(ctx.lines, 1):
         m = re.search(r"\brequests\.(get|post|put|delete|head|options|"
                       r"patch|request)\s*\(", line)
@@ -9452,7 +11658,7 @@ def rule_DOS001(ctx):
         recv = _DOS001_BODY.search(args)
         if not recv:
             continue  # not a request body (e.g. ReadAll of a file)
-        if _DOS001_GUARD.search(args):
+        if _gated_search(_DOS001_GUARD, args):
             continue  # bounded inline: MaxBytesReader/LimitReader wrap
         if recv.group(0) in guarded_receivers:
             continue  # body reassigned to a bounded reader above
@@ -9608,8 +11814,30 @@ def rule_EXC001(ctx):
 
 
 def rule_ASSERT001(ctx):
-    """Python assert used as runtime input validation."""
+    """Assert used as runtime input validation (Python and PHP)."""
     out = []
+    if ctx.lang == "php":
+        pat = re.compile(
+            r"^\s*assert\s*\(.*\b(\$_GET|\$_POST|\$_REQUEST|\$_COOKIE|"
+            r"\$_SESSION|\$_SERVER|\$user\b|auth|isAdmin|isAuthenticated|"
+            r"permission|role\b|token|password|session\b|request\b)",
+            re.I)
+        for i, line in enumerate(ctx.lines, 1):
+            code = _strip_line_comment(line, ("//", "#"))
+            m = pat.search(code)
+            if not m or _in_string(code, m.start(), "php"):
+                continue
+            out.append(ctx.hit(
+                "ASSERT001", "medium",
+                "assert used as runtime validation", i,
+                "PHP compiles out assert() calls when zend.assertions "
+                "is -1 in the production php.ini, so a check guarding "
+                "user input, auth or permissions silently disappears "
+                "in production.",
+                "Validate with a real if/throw: if (!...) throw ... . "
+                "Keep assert for internal invariants that must never "
+                "fail."))
+        return out
     pat = re.compile(
         r"^\s*assert\b.*\b(req\.|request\.|input\b|params?\b|args\b|"
         r"headers\b|cookies?\b|session\b|user\b|auth|token)", re.I)
@@ -9928,22 +12156,131 @@ def rule_KUB004(ctx):
 # exposure, and archive extraction without a path filter.
 # ---------------------------------------------------------------------------
 
+_XSS007_WHY = ("html_safe and raw() mark a string as trusted HTML, "
+               "disabling Rails' automatic escaping — if any user input "
+               "reaches the string, it renders as live markup "
+               "(stored/reflected XSS). This is Brakeman's signature "
+               "Rails check.")
+_XSS007_FIX = ("Let Rails escape output by default; sanitize rich text "
+               "with sanitize() and an allowlist instead of marking it "
+               "safe.")
+
+
+def _xss007_static(expr):
+    """True if a raw() / html_safe value is a static string: one
+    literal, or a concatenation of literals, with no live
+    interpolation. Mirrors how XSS006 treats mark_safe() — the
+    bypass itself is the hole, so anything else (a variable, a call,
+    a concatenation with user input) is flagged."""
+    e = expr.strip()
+    if not e:
+        return True
+    if is_single_string_literal(e):
+        return not _rb_interp_present(e)
+    # Concatenation of literals ("<b>" + "</b>") is still static:
+    # blank the literals and require that nothing but operators,
+    # whitespace, parens or digits remain. An interpolated literal
+    # survives _rb_strip_literals, so its #{...} still counts.
+    stripped = _rb_strip_literals(e)
+    stripped = stripped.replace('""', "").replace("''", "").replace(
+        "``", "")
+    return re.search(r"[A-Za-z_$@]", stripped) is None
+
+
+def _xss007_safe(expr):
+    """True if a raw() / html_safe value is provably harmless: a
+    static string, or wrapped in escape() — the safe idiom (XSS006).
+    A raw() call around a static string is static too."""
+    e = expr.strip()
+    if not e:
+        return True
+    if re.search(r"\bescape\s*\(", e):
+        return True  # escape()-wrapped: the safe idiom
+    inner = call_args(e, r"\braw")
+    if inner is not None and _xss007_static(_first_arg(inner).strip()):
+        return True  # raw("<b>hi</b>") is a static literal
+    return _xss007_static(e)
+
+
+def _xss007_receiver(before):
+    """The expression immediately before a .html_safe call on a code
+    line. Walk back from the call site tracking bracket depth and
+    string spans, and stop at the first top-level statement boundary
+    (assignment, semicolon, comma, opening bracket, ERB tag opener,
+    or a binary operator) — so `a + name.html_safe` yields `name`
+    while `escape(params[:name]).html_safe` yields the whole call.
+    The ERB output tag is stripped first: _rb_string_spans reads
+    `<%=` as a %-literal, which would swallow the receiver."""
+    before = re.sub(r"^\s*<%[-=]*\s*", "", before)
+    spans = {}
+    for s, e, _interp in _rb_string_spans(before):
+        spans[e - 1] = s
+    depth = 0
+    i = len(before) - 1
+    while i >= 0:
+        if i in spans:
+            i = spans[i] - 1
+            continue
+        ch = before[i]
+        if ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            if depth:
+                depth -= 1
+            else:
+                break
+        elif depth == 0 and ch in ";=,":
+            break
+        elif depth == 0 and ch in "+-*/%<>!&|?:~^":
+            break
+        i -= 1
+    recv = before[i + 1:].strip()
+    recv = re.sub(r"^<%==?\s*", "", recv)
+    return recv
+
+
 def rule_XSS007(ctx):
-    """Rails html_safe / raw() on dynamic content (Brakeman's check)."""
-    pats = {"rb": [
-        r"\.html_safe\b",
-        r"\braw\s*\(\s*(?!['\":%])",
-        r"<%==?\s*[^%]*\.html_safe",
-    ]}
-    return regex_rule(
-        ctx, "XSS007", "high",
-        "Rails html_safe / raw() bypasses output escaping", pats,
-        "html_safe and raw() mark a string as trusted HTML, disabling "
-        "Rails' automatic escaping — if any user input reaches the "
-        "string, it renders as live markup (stored/reflected XSS). "
-        "This is Brakeman's signature Rails check.",
-        "Let Rails escape output by default; sanitize rich text with "
-        "sanitize() and an allowlist instead of marking it safe.")
+    """Rails html_safe / raw() on dynamic content (Brakeman's check).
+
+    Issue #216: the old regex fired on any .html_safe, including a
+    static literal ("<b>hi</b>".html_safe) and an escape()-wrapped
+    value, and the rule never fired on any fixture (issue #372).
+    Now it mirrors rule_XSS006: raw(<expr>) / <expr>.html_safe in
+    .rb and .erb fire when <expr> is tainted or non-literal, while a
+    literal string, an escape()-wrapped value, and plain
+    <%= params[:name] %> (default-escaped output) stay silent."""
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "rb")
+        # raw(...): flag when the first argument is not a static
+        # literal and not escape()-wrapped.
+        for args in call_args_all(code, r"\braw"):
+            first = _first_arg(args).strip()
+            if not first or _xss007_safe(first):
+                continue
+            taint_var, taint_src = ctx.flow(first, i)
+            out.append(ctx.hit(
+                "XSS007", "high",
+                "Template escaping bypass via raw()", i,
+                _XSS007_WHY, _XSS007_FIX,
+                taint=_taint_note(taint_var, taint_src, "raw")))
+            break
+        else:
+            # .html_safe: flag when the receiver is not a static
+            # literal and not escape()-wrapped.
+            for m in re.finditer(r"\.html_safe\b", code):
+                recv = _xss007_receiver(code[:m.start()])
+                if not recv or _xss007_safe(recv):
+                    continue
+                taint_var, taint_src = ctx.flow(recv, i)
+                out.append(ctx.hit(
+                    "XSS007", "high",
+                    "Template escaping bypass via html_safe", i,
+                    _XSS007_WHY, _XSS007_FIX,
+                    taint=_taint_note(taint_var, taint_src,
+                                      "html_safe")))
+                break
+    return out
 
 
 def rule_XSS008(ctx):
@@ -10056,7 +12393,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 112 rules
+# Rule registry — 115 rules
 
 # ---------------------------------------------------------------------------
 
@@ -10094,6 +12431,7 @@ RULES = [
     ("CRY001", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY001),
     ("CRY002", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY002),
     ("CRY006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY006),
+    ("CRY007", ("js", "py", "cs"), rule_CRY007),
     ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
@@ -10102,8 +12440,10 @@ RULES = [
     ("EVAL004", ("rb",), rule_EVAL004),
     ("EVAL005", ("js",), rule_EVAL005),
     ("EVAL006", ("py",), rule_EVAL006),
-    ("SSRF001", ("js", "py", "go", "php"), rule_SSRF001),
-    ("AUTH001", ("js", "py", "go"), rule_AUTH001),
+    ("EVAL008", ("js",), rule_EVAL008),
+    ("EVAL009", ("php",), rule_EVAL009),
+    ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
+    ("AUTH001", ("js", "py", "go", "php", "cs"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
@@ -10111,20 +12451,20 @@ RULES = [
     ("ERR001", ("js", "py", "go", "php", "rb"), rule_ERR001),
     ("PROTO001", ("js",), rule_PROTO001),
     ("DESER001", ("js", "py", "php"), rule_DESER001),
-    ("NOSQL001", ("js", "py", "php", "go"), rule_NOSQL001),
+    ("NOSQL001", ("js", "py", "php", "go", "cs"), rule_NOSQL001),
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
-    ("ZIP001", ("js", "py", "php", "go"), rule_ZIP001),
+    ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
-    ("REDOS002", ("js", "py", "go", "php"), rule_REDOS002),
+    ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
-    ("LOG001", ("js", "py", "go", "php"), rule_LOG001),
+    ("LOG001", ("js", "py", "go", "php", "rb"), rule_LOG001),
     ("LDAP001", ("js", "py", "php", "rb"), rule_LDAP001),
-    ("HDR001", ("js", "py", "go"), rule_HDR001),
+    ("HDR001", ("js", "py", "go", "php"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
@@ -10143,15 +12483,15 @@ RULES = [
     ("DESER003", ("rb",), rule_DESER003),
     ("DESER004", ("cs",), rule_DESER004),
     ("MASS001", ("rb",), rule_MASS001),
-    ("DISP001", ("rb",), rule_DISP001),
+    ("DISP001", ("rb", "php"), rule_DISP001),
     ("SEC006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_SEC006),
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
-    ("TIMEOUT001", ("py",), rule_TIMEOUT001),
+    ("TIMEOUT001", ("py", "rb"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
     ("EXC001", ("py", "js", "php"), rule_EXC001),
-    ("ASSERT001", ("py",), rule_ASSERT001),
+    ("ASSERT001", ("py", "php"), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),
     ("DOCK002", ("docker",), rule_DOCK002),
@@ -10173,7 +12513,7 @@ RULES = [
     ("KUB002", ("yaml",), rule_KUB002),
     ("KUB003", ("yaml",), rule_KUB003),
     ("KUB004", ("yaml",), rule_KUB004),
-    ("XPATH001", ("js", "py", "php"), rule_XPATH001),
+    ("XPATH001", ("js", "py", "php", "rb"), rule_XPATH001),
 
 ]
 
@@ -10241,11 +12581,11 @@ RULE_CWE = {
     "RAND004": "CWE-338", "RAND005": "CWE-338",
     # Weak / broken crypto (CWE-327); hardcoded IV (CWE-329);
     # password hashing (CWE-916).
-    "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY006": "CWE-916", "CRY003": "CWE-327",
+    "CRY001": "CWE-916", "CRY002": "CWE-916", "CRY006": "CWE-916", "CRY007": "CWE-916", "CRY003": "CWE-327",
     "CRY004": "CWE-329", "CRY005": "CWE-327",
     # Code / eval injection (CWE-95); PHP external variable
     # modification (CWE-473); template injection (CWE-1336).
-    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL005": "CWE-95", "EVAL006": "CWE-706", "SSTI001": "CWE-1336",
+    "EVAL001": "CWE-95", "EVAL002": "CWE-95", "EVAL003": "CWE-473", "EVAL004": "CWE-95", "EVAL005": "CWE-95", "EVAL006": "CWE-706", "EVAL008": "CWE-706", "EVAL009": "CWE-94", "SSTI001": "CWE-1336",
     "SSRF001": "CWE-918",
     "AUTH001": "CWE-306",
     "CORS001": "CWE-942", "CORS002": "CWE-942",
@@ -10625,7 +12965,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 112 rules, fired or not) stays fast. Returns {} when the file
+    all 115 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
@@ -10925,6 +13265,9 @@ def _load_custom_rules(data, path):
     return rules
 
 
+_CONFIG_KEYS = frozenset({"exclude", "disable", "severity", "custom_rules"})
+
+
 def load_config(explicit_path, root):
     """Load scan config: {"exclude": [...], "disable": [rule ids],
     "severity": {rule id: level}, "custom_rules": [...]}.
@@ -11000,6 +13343,13 @@ def load_config(explicit_path, root):
                       f"invalid severity {level!r} for rule "
                       f"{rule} (choose from critical, high, "
                       f"medium)", file=sys.stderr)
+    # A typo'd top-level key (issue #492) would otherwise be dropped
+    # silently, so the user thinks the setting is active.
+    for key in sorted(k for k in data if k not in _CONFIG_KEYS):
+        escaped = key.encode("unicode_escape").decode("ascii")
+        print(f"loophalt: warning: config {path}: ignoring unknown key "
+              f'"{escaped}" (expected exclude, disable, severity, '
+              f"custom_rules)", file=sys.stderr)
     return cfg
 
 
@@ -11123,6 +13473,35 @@ def _dir_identity(path):
     return (st.st_dev, st.st_ino)
 
 
+def _exclude_path_match(rel, excludes):
+    """True if a directory-form --exclude pattern matches `rel`, a
+    '/'-separated path relative to the scanned root. Two spellings
+    count, and both match the directory and everything under it:
+
+    - 'generated/': a directory with that name, at any depth (the
+      same as the bare name 'generated').
+    - 'src/generated' or 'src/generated/': that path from the root
+      ('src/gen*' works too).
+
+    A bare name or a glob without a '/' is handled by the name checks
+    in iter_source_files, so it is skipped here.
+    """
+    parts = rel.split("/")
+    for pat in excludes or []:
+        name = pat.rstrip("/")
+        if not name:
+            continue
+        if "/" not in name:
+            if pat.endswith("/") and any(
+                    fnmatch.fnmatch(p, name) for p in parts):
+                return True
+            continue
+        if any(fnmatch.fnmatch("/".join(parts[:i]), name)
+               for i in range(1, len(parts) + 1)):
+            return True
+    return False
+
+
 def _is_excluded_dir(name, path, excluded):
     if name in excluded:
         return True
@@ -11205,15 +13584,26 @@ def read_text(path):
 def skip_reason(path, max_size_kb=None):
     """Why a file must not be scanned, or None when it should be.
 
-    A file is skipped when its first 8 KB contain a NUL byte that is
-    not UTF-16 text (binary) or when it is larger than max_size_kb
-    kilobytes. max_size_kb of None means the default (1024 KB); 0
-    disables the size cap. Binary files are always skipped. Unreadable
-    files are not skipped here — scan_file() already returns no
-    findings for those.
+    A file is skipped when it is not a regular file, when its first
+    8 KB contain a NUL byte that is not UTF-16 text (binary), or when
+    it is larger than max_size_kb kilobytes. max_size_kb of None means
+    the default (1024 KB); 0 disables the size cap. Binary files are
+    always skipped. Unreadable files are not skipped here — scan_file()
+    already returns no findings for those.
+
+    A FIFO, a socket or a device node is not a regular file, and open()
+    on one of them blocks: a tree holding `fifo.py` used to hang the
+    scan for ever (issue #491). A symlink is judged by what it points
+    at, so a symlink to a regular file is still scanned.
     """
     if max_size_kb is None:
         max_size_kb = DEFAULT_MAX_SIZE_KB
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return None
+    if not stat.S_ISREG(mode):
+        return "not a regular file"
     try:
         size = os.path.getsize(path)
     except OSError:
@@ -11363,6 +13753,8 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
             rel = d if rel_dir == "." else rel_dir + "/" + d
             if _is_excluded_dir(d, child, excluded):
                 continue
+            if _exclude_path_match(rel, excludes):
+                continue
             if ignore_patterns and ignore_match(rel, ignore_patterns):
                 if not _negation_may_match(rel, ignore_patterns):
                     if stats is not None:
@@ -11382,6 +13774,8 @@ def iter_source_files(root, excludes, ignore_patterns=None, stats=None):
             rel = os.path.relpath(p, root)
             if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(fn, pat)
                    for pat in (excludes or [])):
+                continue
+            if _exclude_path_match(rel, excludes):
                 continue
             if ignore_patterns and ignore_match(rel, ignore_patterns):
                 if stats is not None:
@@ -11917,6 +14311,49 @@ def _sarif_uri(path):
     return "stdin" if path == "<stdin>" else path
 
 
+def _sarif_fingerprints(findings):
+    """One stable partialFingerprint per finding, in findings order.
+
+    The base fingerprint is sha1(rule|path|snippet) — keyed on the
+    line's own text, not its number, so unrelated edits above the
+    finding do not churn it. Two findings can share that base while
+    being distinct weaknesses: one rule reporting different CWEs on
+    one line (CRY004: a CBC IV is CWE-329, a GCM nonce is CWE-323)
+    survives dedupe as two findings, and code scanning would then
+    track them as one. Within a base-fingerprint group that spans
+    more than one CWE, the earliest CWE partition (by line, then
+    findings order — the same ranking _gitlab_vuln_ids uses) keeps
+    the plain fingerprint, and every other partition hashes
+    rule|path|snippet|CWE, so no existing fingerprint changes unless
+    a CWE collision is actually present."""
+    findings = list(findings)
+    base = [hashlib.sha1(
+        ("%s|%s|%s" % (f.rule_id, f.path, f.snippet.strip()))
+        .encode("utf-8", "replace")).hexdigest() for f in findings]
+    groups = {}
+    for idx, fp in enumerate(base):
+        groups.setdefault(fp, []).append(idx)
+    fps = list(base)
+    for idxs in groups.values():
+        by_cwe = {}
+        for idx in idxs:
+            by_cwe.setdefault(findings[idx].cwe, []).append(idx)
+        if len(by_cwe) <= 1:
+            continue
+        ranked = sorted(
+            by_cwe.values(),
+            key=lambda part: min((findings[i].line, i) for i in part))
+        for part in ranked[1:]:
+            for idx in part:
+                f = findings[idx]
+                suffix = f.cwe if f.cwe else "none"
+                fps[idx] = hashlib.sha1(
+                    ("%s|%s|%s|%s" % (f.rule_id, f.path,
+                                      f.snippet.strip(), suffix))
+                    .encode("utf-8", "replace")).hexdigest()
+    return fps
+
+
 def write_sarif(findings, out_path, custom_rules=None):
     """SARIF 2.1.0 report.
 
@@ -11940,6 +14377,11 @@ def write_sarif(findings, out_path, custom_rules=None):
     and each result carries the same reference in its own `taxa`, so
     a CWE is visible per finding as well as per rule.
     """
+    # Materialize once: _sarif_fingerprints and cwe_taxa both iterate
+    # the findings, so a one-shot iterable (e.g. a generator) would
+    # otherwise yield an empty report (see write_gitlab).
+    findings = list(findings)
+    fps = _sarif_fingerprints(findings)
     meta = _load_all_rule_meta()
     taxa_pairs = cwe_taxa(findings)
     taxa_index = {cwe: i for i, (cwe, _entry) in enumerate(taxa_pairs)}
@@ -11991,7 +14433,7 @@ def write_sarif(findings, out_path, custom_rules=None):
         rules.append(entry)
     level = _SARIF_LEVEL
 
-    def _result(f):
+    def _result(f, fp):
         loc = {"physicalLocation": {
             "artifactLocation": {"uri": _sarif_uri(f.path)},
             "region": {"startLine": f.line,
@@ -11999,11 +14441,11 @@ def write_sarif(findings, out_path, custom_rules=None):
         }}
         # partialFingerprints let GitHub code scanning track a finding
         # across runs and line moves (Semgrep/CodeQL both emit them).
-        # Keyed on rule + file + the line's own text, not its number,
-        # so unrelated edits above the finding do not churn it.
-        fp = hashlib.sha1(
-            ("%s|%s|%s" % (f.rule_id, f.path, f.snippet.strip()))
-            .encode("utf-8", "replace")).hexdigest()
+        # fp comes from _sarif_fingerprints: the plain
+        # rule|path|snippet hash unless CWE-differing findings share
+        # it, in which case the later CWE partitions hash with their
+        # CWE appended — so code scanning can tell them apart without
+        # churning every existing fingerprint.
         r = {
             "ruleId": f.rule_id,
             "level": level[f.severity],
@@ -12048,7 +14490,7 @@ def write_sarif(findings, out_path, custom_rules=None):
             }]
         return r
 
-    results = [_result(f) for f in findings]
+    results = [_result(f, fp) for f, fp in zip(findings, fps)]
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
         "version": "2.1.0",
@@ -12185,15 +14627,43 @@ _GITLAB_SCHEMA_URL = (
     "security-report-schemas/-/raw/v15.0.0/dist/sast-report-format.json")
 
 
-def _gitlab_vuln_id(f):
+def _gitlab_id_path(path, root=None):
+    """Path folded into a GitLab vulnerability id (issue #380).
+
+    With a root, a finding under the root is identified by its
+    root-relative path — the same normalisation the baseline uses
+    (`_baseline_path`) — so the same code keeps the same id whatever
+    spelling the scan was invoked with (relative, absolute or
+    `./`-prefixed), and GitLab keeps the vulnerability's dismissal
+    and tracking history across local and CI runs. A finding outside
+    the root has no root-relative spelling, so it keeps its supplied
+    spelling (normalised) and its id does not change; without a root
+    every finding keeps its supplied spelling.
+    """
+    if root is not None:
+        try:
+            abs_path = os.path.abspath(path)
+            abs_root = os.path.abspath(root)
+            if os.path.commonpath((abs_path, abs_root)) == abs_root:
+                return _baseline_path(path, root)
+        except ValueError:  # paths on different drives (Windows)
+            pass
+    return os.path.normpath(path).replace(os.sep, "/")
+
+
+def _gitlab_vuln_id(f, root=None):
     """Stable vulnerability id: sha256 of the baseline key
     (rule id, path, snippet) — so the same finding keeps the same id
-    across scans, and a finding survives small line shifts."""
-    key = "|".join((f.rule_id, f.path, f.snippet))
+    across scans, and a finding survives small line shifts. The path
+    is the GitLab id path (issue #380): root-relative when the
+    finding sits under the scan root, the supplied spelling
+    otherwise, so the id does not change with the path spelling the
+    scan was invoked with."""
+    key = "|".join((f.rule_id, _gitlab_id_path(f.path, root), f.snippet))
     return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
-def _gitlab_vuln_ids(findings):
+def _gitlab_vuln_ids(findings, root=None):
     """One unique vulnerability id per finding, in findings order.
 
     The schema requires each vulnerability `id` to be unique within
@@ -12206,25 +14676,28 @@ def _gitlab_vuln_ids(findings):
     Ids therefore depend neither on report order nor on absolute
     line numbers — shifting every occurrence by the same number of
     lines keeps each id, so GitLab's vulnerability history and
-    triage state survive small edits."""
+    triage state survive small edits. The path in the key is the
+    GitLab id path (issue #380), so ids also do not depend on the
+    path spelling the scan was invoked with."""
     findings = list(findings)
     groups = {}
     for idx, f in enumerate(findings):
-        key = "|".join((f.rule_id, f.path, f.snippet))
+        key = "|".join((f.rule_id, _gitlab_id_path(f.path, root),
+                        f.snippet))
         groups.setdefault(key, []).append(idx)
     ids = [None] * len(findings)
     for key, idxs in groups.items():
         idxs.sort(key=lambda i: (findings[i].line, i))
         for rank, idx in enumerate(idxs, start=1):
             if rank == 1:
-                ids[idx] = _gitlab_vuln_id(findings[idx])
+                ids[idx] = _gitlab_vuln_id(findings[idx], root)
             else:
                 ids[idx] = hashlib.sha256(
                     f"{key}|{rank}".encode("utf-8")).hexdigest()
     return ids
 
 
-def write_gitlab(findings, out_path):
+def write_gitlab(findings, out_path, root=None):
     """GitLab SAST report (schema 15.x).
 
     One vulnerability entry per finding: `id` is the stable hash of
@@ -12237,6 +14710,10 @@ def write_gitlab(findings, out_path):
     link to the MITRE CWE page). `confidence` is High for
     taint-tracked findings and Medium otherwise. A clean scan emits
     an empty `vulnerabilities` list with the same `scan` block.
+    `root` is the directory the scan runs from (issue #380): finding
+    paths under it are folded into vulnerability ids root-relative,
+    so the same code keeps the same id across path spellings;
+    without a root the supplied path spelling is used, as before.
     """
     # Materialize once: _gitlab_vuln_ids iterates the findings and
     # the zip below iterates them again, so a one-shot iterable
@@ -12246,7 +14723,7 @@ def write_gitlab(findings, out_path):
     # ^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$ (UTC, no "Z" suffix and
     # no numeric offset), so format the UTC time without either.
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
-    vuln_ids = _gitlab_vuln_ids(findings)
+    vuln_ids = _gitlab_vuln_ids(findings, root)
     vulns = [{
         "id": vid,
         "category": "sast",
@@ -12344,22 +14821,51 @@ def _baseline_key(f, root=None):
     return (f.rule_id, path, f.snippet)
 
 
+def _baseline_covers(f, known, root=None):
+    """True if a baseline entry covers finding f.
+
+    A plain entry (no "cwe", as written by older versions and for
+    findings without a CWE) covers any finding with the same
+    (rule_id, path, snippet) key. A CWE-qualified entry covers only
+    a finding with the same key AND the same CWE, so one rule
+    reporting distinct weaknesses on one line (CRY004: CBC is
+    CWE-329, GCM is CWE-323) no longer hides the other weakness
+    behind a single baseline entry. No format bump: the "cwe" field
+    is optional, format-2 baselines without it keep working exactly
+    as before, and older versions ignore the extra field."""
+    if (_baseline_key(f, root) in known or
+            _baseline_key(f) in known):
+        return True
+    if f.cwe is None:
+        return False
+    return ((_baseline_key(f, root) + (f.cwe,)) in known or
+            (_baseline_key(f) + (f.cwe,)) in known)
+
+
 def write_baseline(findings, out_path, root=None):
     """Write a baseline, using root-relative keys when root is provided.
 
     A rootless call normalizes each finding's existing path spelling; the
     scanner also checks that normalized path for compatibility.
     """
+    entries = []
+    for f in findings:
+        entry = {"rule_id": f.rule_id, "path": f.path,
+                 "normalized_path": _baseline_path(f.path, root),
+                 "line": f.line, "snippet": f.snippet}
+        # A CWE-qualified entry covers only its own CWE (see
+        # _baseline_covers): one rule reporting distinct weaknesses
+        # on one line must not hide the other behind a single entry.
+        # The field is optional, so format-2 baselines written
+        # without it keep working exactly as before — no format bump.
+        if f.cwe:
+            entry["cwe"] = f.cwe
+        entries.append(entry)
     data = {
         "tool": "loophalt",
         "version": VERSION,
         "format": _BASELINE_FORMAT,
-        "entries": [
-            {"rule_id": f.rule_id, "path": f.path,
-             "normalized_path": _baseline_path(f.path, root),
-             "line": f.line, "snippet": f.snippet}
-            for f in findings
-        ],
+        "entries": entries,
     }
     with open(out_path, "w", encoding="utf-8") as fh:
         json.dump(data, fh, indent=2)
@@ -12367,12 +14873,20 @@ def write_baseline(findings, out_path, root=None):
 
 
 def load_baseline(path):
-    """Return the set of (rule_id, path, snippet) keys in a baseline.
+    """Return the set of baseline keys in a baseline.
 
     Format 2 entries prefer normalized_path. Root-aware entries are
     relative to the scan root; rootless entries retain a normalized form of
     the original finding path. Older baselines lack the format marker and
-    are rejected because their paths are not comparable safely."""
+    are rejected because their paths are not comparable safely.
+
+    A key is (rule_id, path, snippet) for a plain entry, and
+    (rule_id, path, snippet, cwe) for a CWE-qualified entry (see
+    write_baseline): a qualified entry covers only its own CWE, so
+    one rule reporting distinct weaknesses on one line no longer
+    hides the other behind a single entry. Entries without "cwe"
+    keep the plain 3-tuple, so baselines written before CWE
+    qualification keep working exactly as before."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
     baseline_format = data.get("format", 1)
@@ -12383,9 +14897,14 @@ def load_baseline(path):
         raise ValueError("unsupported baseline format %r (this version "
                          "supports format %d)" %
                          (baseline_format, _BASELINE_FORMAT))
-    return {(e["rule_id"], e.get("normalized_path", e["path"]),
-             e["snippet"])
-            for e in data.get("entries", [])}
+    keys = set()
+    for e in data.get("entries", []):
+        key = (e["rule_id"], e.get("normalized_path", e["path"]),
+               e["snippet"])
+        if e.get("cwe"):
+            key = key + (e["cwe"],)
+        keys.add(key)
+    return keys
 
 
 # ---------------------------------------------------------------------------
@@ -12737,7 +15256,8 @@ def build_parser():
     s.add_argument("--history", action="store_true",
                    help="scan the git HISTORY (all refs) of the target "
                         "repo instead of its working tree — catches "
-                        "secrets that were committed and later removed")
+                        "secrets that were committed and later removed; "
+                        "cannot be combined with --diff (issue #493)")
     s.add_argument("--stdin-lang", default=None, metavar="LANG",
                    choices=["cs", "docker", "go", "js", "php", "py", "rb",
                             "tf", "yaml"],
@@ -12781,6 +15301,26 @@ def _changed_lines(root, ref):
                 count = int(m.group(2)) if m.group(2) is not None else 1
                 for ln in range(start, start + count):
                     changed[cur].add(ln)
+    # `git diff REF` lists tracked files only. A file that was never
+    # added is new in full, so every line of it counts as changed;
+    # --exclude-standard keeps what .gitignore and the git excludes
+    # ignore out, the same files `git status` does not show.
+    untracked = subprocess.run(
+        ["git", "-C", root, "ls-files", "--others", "--exclude-standard",
+         "-z"], capture_output=True, text=True)
+    if untracked.returncode == 0:
+        for rel in untracked.stdout.split("\0"):
+            path = os.path.abspath(os.path.join(root, rel))
+            if not rel or path in changed or not detect_lang(path):
+                continue
+            try:
+                with open(path, "rb") as fh:
+                    data = fh.read()
+            except OSError:
+                continue
+            total = data.count(b"\n") + (1 if data and
+                                         not data.endswith(b"\n") else 0)
+            changed[path] = set(range(1, total + 1))
     return changed
 
 
@@ -12987,6 +15527,25 @@ def main(argv=None):
         print("loophalt: --jobs must be >= 0", file=sys.stderr)
         return 2
 
+    if getattr(args, "diff", None) and args.write_baseline:
+        # A diff-filtered baseline looks complete but leaves every
+        # pre-existing finding unsuppressed (issue #496).
+        print("loophalt: --write-baseline cannot be combined with --diff",
+              file=sys.stderr)
+        return 2
+
+    if getattr(args, "history", False) and getattr(args, "diff", None):
+        # --history findings live under a temp tree, so the --diff
+        # changed-line filter can never match them (issue #493): the
+        # combined run reported "No loophalts found" (exit 0) even
+        # when the history held findings. The two flags also compare
+        # different line-number spaces — blob versions vs the ref's
+        # version — so there is no correct combined semantics to
+        # implement yet; reject loudly instead of reporting clean.
+        print("loophalt: --history cannot be combined with --diff",
+              file=sys.stderr)
+        return 2
+
     # stdin scan (issue #143): `-` is the only path, and --history
     # needs a repo on disk, so the two never mix.
     stdin_mode = "-" in args.paths
@@ -13005,6 +15564,12 @@ def main(argv=None):
             # finding (and exiting 0) would be worse than refusing
             # (PR #417 review fix).
             print("loophalt: --diff cannot scan stdin",
+                  file=sys.stderr)
+            return 2
+        if args.write_baseline:
+            # The baseline root would be the literal path "-", so the
+            # stored keys can never match a later file scan (issue #495).
+            print("loophalt: --write-baseline cannot be used with stdin",
                   file=sys.stderr)
             return 2
 
@@ -13155,8 +15720,7 @@ def main(argv=None):
                   file=sys.stderr)
             return 2
         findings = [f for f in findings
-                    if (_baseline_key(f, baseline_root) not in known and
-                        _baseline_key(f) not in known)]
+                    if not _baseline_covers(f, known, baseline_root)]
 
     if args.format == "annotations" or args.annotations:
         print_annotations(findings, args.severity)
@@ -13165,7 +15729,8 @@ def main(argv=None):
     if ignored:
         print(color.dim(f"{ignored} file(s) skipped by .loophaltignore"))
     if skipped:
-        print(color.dim(f"{skipped} file(s) skipped (binary or oversized)"))
+        print(color.dim(f"{skipped} file(s) skipped "
+                          "(not a regular file, binary or oversized)"))
     if args.cache:
         print(color.dim(f"{cached} file(s) served from cache "
                         f"({args.cache})"))
@@ -13204,8 +15769,14 @@ def main(argv=None):
                 args.junit_out, "JUnit report"):
             return 2
     if args.gitlab_out:
+        # Vulnerability ids are root-relative (issue #380): the scan
+        # runs from the working directory, so the same code keeps the
+        # same id whether it was scanned by a relative, absolute or
+        # `./`-prefixed path.
+        gitlab_root = os.getcwd()
         if not _write_report(
-                lambda: write_gitlab(findings, args.gitlab_out),
+                lambda: write_gitlab(findings, args.gitlab_out,
+                                     gitlab_root),
                 args.gitlab_out, "GitLab SAST report"):
             return 2
     if args.fix_dry:

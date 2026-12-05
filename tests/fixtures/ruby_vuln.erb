@@ -7,3 +7,10 @@
 <%= Marshal.load(params[:data]) %>
 <%= YAML.load(params[:cfg]) %>
 <% token = rand(1000000) %>
+<%# raw() / html_safe bypasses output escaping %>
+<%= raw(params[:name]) %> <%# XSS007 %>
+<%= params[:name].html_safe %> <%# XSS007 %>
+<%= raw(name) %> <%# XSS007 %>
+<%= name.html_safe %> <%# XSS007 %>
+<%= raw(user.bio) %> <%# XSS007 %>
+<%= user.bio.html_safe %> <%# XSS007 %>

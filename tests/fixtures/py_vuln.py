@@ -311,3 +311,25 @@ def load_plugin(request):
     mod = importlib.import_module(name)  # EVAL006 (tainted)
     cls = __import__(name)  # EVAL006 (tainted)
     return mod, cls
+
+# --- Issue #372: positive fixtures for rules that never fired on any fixture ---
+import paramiko
+
+ssh = paramiko.SSHClient()
+ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())  # SSH001
+
+
+def check_login(user):
+    assert user.is_authenticated  # ASSERT001
+
+# --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
+import ftplib
+
+ftp = ftplib.FTP('ftp.example.com')  # CLEAR001
+
+# --- Issue #484: CRY007 weak bcrypt/argon2 cost factor ---
+import bcrypt
+import argon2
+
+h = bcrypt.hashpw(b"hunter2", bcrypt.gensalt(rounds=4))  # CRY007
+ph = argon2.PasswordHasher(time_cost=1)  # CRY007

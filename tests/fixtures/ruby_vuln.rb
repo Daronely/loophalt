@@ -144,6 +144,15 @@ resp = HTTParty.get(url, verify: false) # TLS003
 Faraday.get(url) { |req| req.options.ssl = { verify: false } } # TLS003
 Faraday.new(url: url, ssl: { verify_mode: OpenSSL::SSL::VERIFY_NONE }) # TLS003
 body = URI.open(url, ssl_verify_mode: OpenSSL::SSL::VERIFY_NONE).read # TLS003
+
+# HTTP client calls with no timeout hang forever on a stalled server (TIMEOUT001).
+resp = HTTParty.get(params[:url]) # TIMEOUT001
+resp = HTTParty.post("https://example.com/submit", body: {a: 1}) # TIMEOUT001
+resp = HTTParty.put(url, body: data) # TIMEOUT001
+resp = HTTParty.delete(url) # TIMEOUT001
+resp = HTTParty.get(url, # TIMEOUT001 (multiline, no timeout)
+  headers: { "Accept" => "application/json" })
+resp = HTTParty.get("https://example.com/status", timeout: 10) # safe: explicit timeout
 jwt_claims = JWT.decode(token, nil, false) # JWT002 (signature verification disabled)
 jwt_none = JWT.decode(token, nil, true, algorithm: 'none') # JWT002 ('none' algorithm)
 JWT.decode(token.to_s.strip, key, false)
@@ -216,3 +225,83 @@ evil_re3 = Regexp.new("(a*)*") # REDOS001 (Regexp.new)
 input.match?(/(\d+)+/) # REDOS001 (match? call)
 simple_re = /(a|b)+$/ # safe: group repeats but holds no quantifier
 bounded_re = /\A\d{1,3}\z/ # safe: bounded pattern, no repeated group
+
+# A regex built from user input hands the attacker the pattern (ReDoS).
+re_user = Regexp.new(params[:q]) # REDOS002 (direct source)
+pat = params[:pattern] # tainted
+re_tainted = Regexp.new(pat) # REDOS002 (tainted var)
+re_compiled = Regexp.compile(params[:q]) # REDOS002 (compile)
+re_concat = Regexp.new("prefix" + params[:q]) # REDOS002 (concatenation)
+re_interp = Regexp.new("prefix#{params[:q]}") # REDOS002 (interpolation)
+
+# Live credentials written to logs (LOG001).
+Rails.logger.info("login #{params[:password]}") # LOG001 (interpolated source)
+Rails.logger.debug("token=#{token}") # LOG001 (interpolated variable)
+logger.warn(password) # LOG001 (bare variable)
+Rails.logger.warn(params[:password]) # LOG001 (direct source)
+logger.error("auth #@token") # LOG001 (shorthand interpolation)
+STDOUT.puts("secret=#{secret}") # LOG001 (STDOUT)
+puts "api_key=#{api_key}" # LOG001 (puts)
+# Zip Slip: rubyzip extracts member names verbatim (ZIP001).
+require 'zip'
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    entry.extract(File.join('/tmp/unpacked', entry.name)) # ZIP001 (entry name joined into dest)
+  end
+end
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    zip.extract(entry, File.join('/tmp/out', entry.name)) # ZIP001 (Zip::File#extract)
+  end
+end
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    name = entry.name
+    entry.extract(File.join('/tmp/out', name)) # ZIP001 (name via variable)
+  end
+end
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    target = File.join('/tmp/out', entry.name)
+    entry.extract(target) # ZIP001 (target via variable)
+  end
+end
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    entry.extract # ZIP001 (bare extract: dest defaults to entry name)
+  end
+end
+Zip::File.open('uploads/archive.zip') do |zip|
+  zip.each do |entry|
+    entry.extract( # ZIP001 (multiline call)
+      File.join('/tmp/out', entry.name))
+  end
+end
+
+require 'nokogiri'
+
+doc = Nokogiri::XML(File.read('users.xml'))
+q = params[:q] # tainted
+results = doc.xpath("//user[name='#{q}']") # XPATH001 (interpolated tainted var)
+results = doc.xpath("//user[name='#{params[:q]}']") # XPATH001 (direct source interpolation)
+results = doc.xpath(q) # XPATH001 (tainted var)
+results = doc.xpath("//user[name='" + q + "']") # XPATH001 (concatenated)
+results = doc.search("//user[name='#{q}']") # XPATH001 (search)
+results = doc.at_xpath("//user[name='#{q}']") # XPATH001 (at_xpath)
+results = doc.at("//user[name='#{q}']") # XPATH001 (at)
+results = doc.xpath( # XPATH001 (multi-line call)
+  "//user[name='#{q}']")
+
+# Rails output escaping bypassed with raw() / html_safe (XSS007).
+bio = params[:bio] # tainted
+raw(params[:name]) # XSS007 (direct source)
+raw(bio) # XSS007 (tainted var)
+raw("Hello " + params[:name]) # XSS007 (concatenation)
+raw("Hello #{params[:name]}") # XSS007 (interpolation)
+params[:name].html_safe # XSS007 (direct source)
+bio.html_safe # XSS007 (tainted var)
+"Hello #{params[:name]}".html_safe # XSS007 (interpolation)
+# --- Issue #372: positive fixtures for rules that never fired on any fixture ---
+# Rails output escaping bypassed (XSS007).
+render html: user.bio.html_safe # XSS007
+raw_bio = raw(user.bio) # XSS007

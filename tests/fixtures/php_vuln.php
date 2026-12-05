@@ -134,3 +134,51 @@ preg_match($_GET['pat'], $s); // REDOS002 (direct source)
 preg_match('/^' . $re . '$/', $s); // REDOS002 (concatenated)
 preg_replace("/^$re$/", '', $s); // REDOS002 (interpolated)
 preg_grep($_POST['rx'], $arr); // REDOS002 (preg_grep, tainted)
+
+// --- Issue #360: DISP001 ported to PHP ---
+$fn = $_GET['fn']; // tainted
+call_user_func($fn, $_GET['x']); // DISP001 (tainted var)
+call_user_func($_GET['fn'], $_GET['x']); // DISP001 (direct superglobal)
+call_user_func_array($fn, [$_GET['x']]); // DISP001 (array form)
+$method = $_GET['method']; // tainted
+$svc->$method(); // DISP001 (variable method)
+$svc->{$method}(); // DISP001 (braced variable method)
+$varname = $_GET['name']; // tainted
+$$varname = 'x'; // DISP001 (variable variable, write)
+${$varname} = 'y'; // DISP001 (braced variable variable, write)
+$x = $$varname; // DISP001 (variable variable, read)
+call_user_func('del_' . $_GET['suffix'], $x); // DISP001 (concatenated)
+call_user_func([$svc, $method], $x); // DISP001 (array callable, tainted method)
+
+// --- Issue #164: AUTH001 ported to PHP (Laravel/Symfony sensitive routes) ---
+Route::get("/admin/users", [AdminController::class, "users"]); // AUTH001 (no middleware)
+Route::post("/admin/settings", [AdminController::class, "updateSettings"]); // AUTH001
+Route::prefix("admin")->group(function () {
+    Route::get("/reports", [AdminController::class, "reports"]); // AUTH001 (prefix group)
+});
+
+#[Route("/admin/panel")]
+class AdminPanelController {
+    #[Route("/users")]
+    public function users() {} // AUTH001 (class prefix, no IsGranted)
+}
+// --- Issue #363: ASSERT001 ported to PHP ---
+assert($user->isAdmin()); // ASSERT001 (auth check stripped in production)
+assert($_GET['token'] === $expected); // ASSERT001 (token check, also CMP001)
+assert($_POST['password'] === $stored); // ASSERT001 (password check)
+
+// --- Issue #482: CMD004 backtick operator (shell_exec equivalent) ---
+$dir = $_GET['dir']; // tainted
+$out = `ls $dir`; // CMD004 (backtick, tainted var)
+$out2 = `ls $_GET['dir']`; // CMD004 (backtick, direct superglobal)
+$out3 = `ls ${dir}`; // CMD004 (backtick, braced interpolation)
+echo `ls $dir`; // CMD004 (backtick via echo)
+
+// --- Issue #371: create_function() with user-controlled code (EVAL009) ---
+$fn = create_function('$a', $_GET['code']); // EVAL009 (direct superglobal)
+$fn2 = create_function('$a', 'return ' . $_GET['expr'] . ';'); // EVAL009 (concatenated)
+$body = $_POST['body']; // tainted
+$fn3 = create_function('$a', $body); // EVAL009 (tainted var)
+
+// --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
+$ftp = ftp_connect('ftp.example.com'); // CLEAR001
