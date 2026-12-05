@@ -13295,6 +13295,39 @@ class _RuleMetaVisitor(ast.NodeVisitor):
 _ALL_RULE_META = None
 
 
+# Some rules build their finding title (and, for EVAL001/EVAL004/DESER003, the
+# why/fix) from the matched sink, e.g. `f"{name}() with dynamic input"`. Real
+# findings carry the filled text, but the AST reader below recovers the literal
+# with the placeholder still in it, so `--rules --json`, `--explain` and the
+# SARIF rule cards showed `{name}()` to users (issue #581). Each such rule gets
+# a static catalogue title here; per-finding titles are untouched.
+CATALOGUE_TEXT = {
+    "CMD004": {"title": "Command injection via a PHP shell function"},
+    "CMD006": {"title": "Shell invocation via a C# process API"},
+    "CRY007": {"title": "Weak bcrypt/argon2 cost factor"},
+    "EVAL001": {
+        "title": "eval()/exec() with dynamic input",
+        "why": "Evaluating attacker-controlled strings runs them as code in "
+               "the app's context — arbitrary code execution.",
+        "fix": "Never eval()/exec() dynamic input. Use JSON.parse, "
+               "ast.literal_eval, or a proper parser instead.",
+    },
+    "EVAL004": {
+        "title": "Ruby eval()/instance_eval() with dynamic input",
+        "why": "Evaluating attacker-controlled strings runs them as code in "
+               "the app's context — arbitrary code execution.",
+        "fix": "Never eval()/instance_eval() dynamic input. Parse the data "
+               "instead of evaluating it.",
+    },
+    "DESER003": {
+        "title": "Ruby object deserialisation on dynamic data",
+        "why": "Deserialising data of unknown origin with Marshal is "
+               "arbitrary code execution if the data is ever "
+               "attacker-controlled.",
+        "fix": "Use JSON for untrusted data; never Marshal.load anything you "
+               "did not produce yourself.",
+    },
+}
 def _load_all_rule_meta():
     """Metadata variants for every rule in RULES, parsed once.
 
@@ -13333,6 +13366,10 @@ def _load_all_rule_meta():
             visitor.visit(stmt)
         if visitor.variants:
             meta[rule_id] = visitor.variants
+    for rule_id, static in CATALOGUE_TEXT.items():
+        for variant in meta.get(rule_id, ()):
+            for key, text in static.items():
+                variant[key] = text
     _ALL_RULE_META = meta
     return meta
 
