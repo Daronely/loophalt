@@ -355,3 +355,6 @@ def swallow_errors():
         risky()
     except:
         pass
+
+# SEC006: a provider token in a known leaked format
+leaked_provider_token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

@@ -189,3 +189,5 @@ try {
 } catch (Exception $e) {
     // ignored on purpose
 }
+<?php // SEC006: a provider token in a known leaked format
+$leakedProviderToken = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
