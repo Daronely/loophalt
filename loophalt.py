@@ -99,7 +99,11 @@ VERSION = "1.4.0"
 # v22: PATH001/PATH002 now check Flask send_file / send_from_directory
 # (issue #487), so previously silent Flask file-serving sinks are now
 # reported and caches need rescanning.
-CACHE_VERSION = 24
+# v25: EXC001 now checks Go files, so previous caches need rescanning.
+# v26: HDR001 now checks C# files on top of the EXC001 Go port
+# (issues #467 and #361), so caches written by either side
+# need rescanning.
+CACHE_VERSION = 26
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -11776,6 +11780,16 @@ _PHP_EMPTY_CATCH = re.compile(
     r"(?<=\})" + _PHP_TRIVIA + r"(?P<clause>catch)" + _PHP_TRIVIA
     + r"\([^()]*\)" + _PHP_TRIVIA
     + r"\{" + _PHP_TRIVIA + r"\}", re.IGNORECASE)
+# Go: `if err != nil {}` — the error check whose body is empty or
+# comment-only. The error variable is `err` or a named variant
+# (`err2`, `readErr`, ...); an optional init statement
+# (`if err := f(); err != nil {`) is allowed. Comments, strings and
+# rune literals are masked before this expression is used, so trivia
+# is whitespace only and a pattern named only in a comment or a
+# string stays silent.
+_GO_EMPTY_ERR_CHECK = re.compile(
+    r"\b(?P<clause>if)\s+(?:[^;{}]*;\s*)?"
+    r"(?P<var>\w*[Ee]rr\w*)\s*!=\s*nil\s*\{\s*\}")
 
 
 def _php_mask_strings_and_comments(text):
@@ -11841,10 +11855,86 @@ def _php_mask_strings_and_comments(text):
     return "".join(masked)
 
 
+def _go_mask_strings_and_comments(text):
+    """Replace Go comments, strings and rune literals with spaces,
+    preserving offsets, so a pattern named only in a comment or a
+    string literal is not mistaken for code. Raw strings span lines
+    (no escapes inside); interpreted strings and rune literals end
+    at the line, like the language requires."""
+    masked = list(text)
+    i = 0
+
+    def blank(start, end):
+        for pos in range(start, end):
+            if text[pos] not in "\r\n":
+                masked[pos] = " "
+
+    while i < len(text):
+        if text.startswith("//", i):
+            start = i
+            newline = text.find("\n", i + 2)
+            i = len(text) if newline < 0 else newline
+            blank(start, i)
+            continue
+        if text.startswith("/*", i):
+            start = i
+            close = text.find("*/", i + 2)
+            i = len(text) if close < 0 else close + 2
+            blank(start, i)
+            continue
+        if text[i] == "`":
+            start = i
+            close = text.find("`", i + 1)
+            i = len(text) if close < 0 else close + 1
+            blank(start, i)
+            continue
+        if text[i] in "\"'":
+            start = i
+            quote = text[i]
+            i += 1
+            while i < len(text):
+                if text[i] == "\\":
+                    i += 2
+                elif text[i] == quote:
+                    i += 1
+                    break
+                elif text[i] == "\n":
+                    break
+                else:
+                    i += 1
+            i = min(i, len(text))
+            blank(start, i)
+            continue
+        i += 1
+    return "".join(masked)
+
+
 def rule_EXC001(ctx):
-    """Exception silently swallowed: Python except: pass, JS empty catch."""
+    """Exception silently swallowed: Python except: pass, JS empty catch,
+    Go empty if err != nil."""
     out = []
     lines = ctx.lines
+    if ctx.lang == "go":
+        # Only an empty body (whitespace or comments) counts, so an
+        # error check that logs, returns or handles the error stays
+        # silent. The finding goes on the line of the `if`.
+        text = _go_mask_strings_and_comments("\n".join(lines))
+        line_starts = [0]
+        for pos, char in enumerate(text):
+            if char == "\n":
+                line_starts.append(pos + 1)
+        for m in _GO_EMPTY_ERR_CHECK.finditer(text):
+            out.append(ctx.hit(
+                "EXC001", "medium",
+                "Error silently swallowed (empty if err != nil block)",
+                bisect.bisect_right(line_starts, m.start("clause")),
+                "An empty `if err != nil {}` block discards the error "
+                "and lets the program continue as if the operation "
+                "succeeded — failed reads, writes and network calls "
+                "vanish without a trace.",
+                "Handle the error, return it, or at minimum log it "
+                "with enough context to debug later."))
+        return out
     if ctx.lang in ("js", "php"):
         # Only an empty body (whitespace or comments) counts, so a catch
         # that logs, rethrows or handles the error stays silent. The
@@ -12574,7 +12664,7 @@ RULES = [
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py", "rb"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
-    ("EXC001", ("py", "js", "php"), rule_EXC001),
+    ("EXC001", ("py", "js", "php", "go"), rule_EXC001),
     ("ASSERT001", ("py", "php"), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),

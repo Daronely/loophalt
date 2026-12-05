@@ -182,3 +182,17 @@ $fn3 = create_function('$a', $body); // EVAL009 (tainted var)
 
 // --- Issue #497: CLEAR001 cleartext FTP (was Ruby-only) ---
 $ftp = ftp_connect('ftp.example.com'); // CLEAR001
+
+// --- Issue #498: EXC001 swallowed exceptions (PHP) ---
+// EXC001: empty catch swallows the exception
+try {
+    risky();
+} catch (Exception $e) {
+}
+
+// EXC001: comment-only catch swallows the exception
+try {
+    risky();
+} catch (Exception $e) {
+    // ignored on purpose
+}

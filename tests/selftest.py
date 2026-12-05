@@ -298,7 +298,7 @@ EXPECTED = {
                    "CSRF001", "UPL001", "REDOS001", "REDOS002", "JWT002", "TLS002",
                    "CRY005", "LOG001", "LDAP001", "HDR001", "XSS006",
                    "CRY003", "CRY004", "XPATH001", "CRY006", "EXTRACT001", "SSH001", "ASSERT001",
-                   "CLEAR001", "CRY007"},
+                   "CLEAR001", "CRY007", "EXC001"},
     "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
@@ -309,7 +309,7 @@ EXPECTED = {
                    "SSRF001", "PATH001", "PATH002",
                    "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
-                   "ZIP001", "NOSQL001", "CLEAR001"},
+                   "ZIP001", "NOSQL001", "CLEAR001", "EXC001"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
     "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -317,7 +317,7 @@ EXPECTED = {
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
                      "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006",
-                     "DISP001", "ASSERT001", "HDR001", "CLEAR001", "AUTH001"},
+                     "DISP001", "ASSERT001", "HDR001", "CLEAR001", "AUTH001", "EXC001"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
     "v2_vuln.js": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
@@ -355,8 +355,8 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (289 of 311 supported pairs).
-# EXEMPT_MATRIX lists the 22 supported pairs that never fire on any
+# 2026-12-04 against current main (293 of 313 supported pairs).
+# EXEMPT_MATRIX lists the 20 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
@@ -389,7 +389,7 @@ PINNED_MATRIX = {
     ("ERR001", "go"), ("ERR001", "js"), ("ERR001", "php"), ("ERR001", "py"), ("ERR001", "rb"),
     ("EVAL001", "go"), ("EVAL001", "js"), ("EVAL001", "php"), ("EVAL001", "py"),
     ("EVAL002", "js"), ("EVAL003", "php"), ("EVAL004", "rb"), ("EVAL005", "js"),
-    ("EVAL006", "py"), ("EVAL008", "js"), ("EVAL009", "php"), ("EXC001", "js"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
+    ("EVAL006", "py"), ("EVAL008", "js"), ("EVAL009", "php"), ("EXC001", "go"), ("EXC001", "js"), ("EXC001", "php"), ("EXC001", "py"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
     ("HDR001", "go"), ("HDR001", "js"), ("HDR001", "php"), ("HDR001", "py"),
     ("HDR001", "cs"), ("JWT001", "go"), ("JWT001", "js"), ("JWT001", "php"), ("JWT001", "py"),
     ("JWT002", "go"), ("JWT002", "js"), ("JWT002", "php"), ("JWT002", "py"),
@@ -435,7 +435,7 @@ PINNED_MATRIX = {
 
 EXEMPT_MATRIX = {
     ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"), ("BIND001", "py"),
-    ("BIND001", "rb"), ("EXC001", "php"), ("EXC001", "py"), ("PERM001", "go"),
+    ("BIND001", "rb"), ("PERM001", "go"),
     ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"), ("PERM001", "rb"),
     ("SEC006", "cs"),
     ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"), ("SEC006", "py"),
@@ -1186,11 +1186,11 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 69)
+        self.assertEqual(len(lines), 72)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
         self.assertEqual(len(errors), 48)
-        self.assertEqual(len(warnings), 21)
+        self.assertEqual(len(warnings), 24)
         for line in lines:
             self.assertRegex(
                 line,
@@ -8623,13 +8623,16 @@ class TestCache(unittest.TestCase):
         ported to Ruby (issue #294), and to 23 when AUTH001 was
         ported to PHP (issue #164) and HDR001 was ported
         to C# (issue #467), and to 24 when UPL001 was
-        ported to Ruby (issue #296); the version-3
+        ported to Ruby (issue #296), and to 25 when EXC001 was
+        ported to Go (issue #361), and to 26 when the HDR001 C#
+        port and the EXC001 Go port landed together
+        (issues #467 and #361); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 24,
-                         "CACHE_VERSION must be 24 after the AUTH001 PHP port (issue #164), "
-                         "the HDR001 C# port (issue #467) and the UPL001 Ruby port (issue #296)")
+        self.assertEqual(loophalt.CACHE_VERSION, 26,
+                         "CACHE_VERSION must be 26 after the HDR001 C# port (issue #467) "
+                         "and the EXC001 Go port (issue #361) landed together")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -10526,6 +10529,40 @@ class TestCWE(unittest.TestCase):
         findings = self._scan_source(code, ".php")
         lines = sorted(f["line"] for f in findings if f["rule_id"] == "EXC001")
         self.assertEqual(lines, [2, 3, 10, 11, 12, 13, 14, 15])
+
+    def test_exc001_go_lines(self):
+        """EXC001 for Go: only an empty (or comment-only)
+        `if err != nil {}` body is flagged, on the line of the `if`."""
+        code = (
+            "package main\n"
+            "import \"os\"\n"
+            "func f() {\n"
+            "\tdata, err := os.ReadFile(\"a.txt\")\n"
+            "\tif err != nil {\n"                                   # 5 flag
+            "\t}\n"
+            "\t_ = data\n"
+            "\tif err != nil {}\n"                                   # 8 flag
+            "\tif err != nil { // ignored\n"                         # 9 flag
+            "\t\t// on purpose\n"
+            "\t}\n"
+            "\tif err2 != nil {}\n"                                  # 12 flag
+            "\tif readErr != nil { /* nothing */ }\n"                # 13 flag
+            "\tif err := os.Chdir(\"/tmp\"); err != nil {}\n"        # 14 flag
+            "\tif err != nil {\n"                                    # 15 clean
+            "\t\tlog.Printf(\"read failed: %v\", err)\n"
+            "\t\treturn\n"
+            "\t}\n"
+            "\tif err != nil { return }\n"                           # 19 clean
+            "\tif err != nil { _ = err }\n"                          # 20 clean
+            "\tif user != nil {}\n"                                  # 21 clean: not an error var
+            "\tif err == nil {}\n"                                   # 22 clean: success branch
+            "\ts := \"if err != nil {}\"\n"                          # 23 clean: string literal
+            "\t// if err != nil {}\n"                                # 24 clean: comment
+            "}\n"
+        )
+        findings = self._scan_source(code, ".go")
+        lines = sorted(f["line"] for f in findings if f["rule_id"] == "EXC001")
+        self.assertEqual(lines, [5, 8, 9, 12, 13, 14])
 
     def test_php_exc001_cache_version_rescans_unchanged_files(self):
         with tempfile.TemporaryDirectory() as d:

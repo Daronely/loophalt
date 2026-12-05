@@ -339,3 +339,36 @@ func mongoSafeFilter(w http.ResponseWriter, r *http.Request) {
 	filter = bson.M{"username": "fixed"}
 	users.FindOne(context.Background(), filter)
 }
+
+// --- Issue #361: EXC001-safe Go counterparts — the error is handled ---
+func readHandled() error {
+	data, err := os.ReadFile("a.txt")
+	if err != nil {
+		log.Printf("read failed: %v", err)
+		return err
+	}
+	_ = data
+	return nil
+}
+
+func readHandledBareReturn() {
+	if _, err := os.ReadFile("a.txt"); err != nil {
+		log.Printf("read failed: %v", err)
+		return
+	}
+}
+
+func readSwallowPatternInert() {
+	// The pattern named only in a string, a raw string or a comment
+	// is not code, so it stays silent.
+	_ = "if err != nil {}"
+	_ = `if err != nil {}`
+	// if err != nil {}
+	var user string
+	if user != nil { // not an error variable, so no EXC001
+	}
+	_, err := os.ReadFile("a.txt")
+	if err != nil {
+		_ = err // explicitly acknowledged, not an empty body
+	}
+}
