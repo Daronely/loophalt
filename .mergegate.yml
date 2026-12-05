@@ -5,12 +5,15 @@
 # Full reference: https://github.com/loophalt/mergegate/blob/main/docs/CONFIG.md
 
 thresholds:
-  warn: 35        # score >= warn -> check run is "neutral", band = medium
-                  # no fail threshold: the check never fails a PR
+  # score >= warn -> check run is "neutral", band = medium
+  # no fail threshold: the check never fails a PR
+  warn: 35
 
 labels:
-  enabled: true   # apply mergegate:* labels suggested by the analysis
+  # apply mergegate:* labels suggested by the analysis
+  enabled: true
 
 ai_disclosure:
-  required: false # not enforced for now
+  # not enforced for now
+  required: false
   label: ai-generated
