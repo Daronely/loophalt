@@ -6,6 +6,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **UPL001 ported to Ruby (fixes #296)** — `params[:file]` (or
+  another file-ish key) saved with `File.binwrite` / `File.open`
+  in write mode / `File.write` / `IO.write` / `FileUtils.cp|mv`,
+  or attached via ActiveStorage `attach()`, now fires UPL001
+  (high) when no type validation appears anywhere in the file.
+  A `content_type` check, `Marcel::MimeType` sniffing or an
+  extension allowlist stays silent, as do read-mode opens and
+  non-upload params. Ruby fixtures extended and covered by
+  selftest; `scan --rules` lists UPL001 with `rb`;
+  `CACHE_VERSION` 24.
+
 - **CRY007 (fixes #484)** — flags an explicitly low bcrypt/argon2
   cost factor: `bcrypt.gensalt(rounds=N)` / `bcrypt.hash(pw, N)` /
   `BCrypt.HashPassword(pw, N)` with N < 10 (high at N <= 4, medium
