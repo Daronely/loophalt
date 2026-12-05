@@ -202,3 +202,11 @@ $leakedProviderToken = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
 <?php // CRY007: bcrypt with a trivial cost factor
 $weakHash = password_hash($pw, PASSWORD_BCRYPT, ['cost' => 4]);
+
+// --- Issue #165: POST handler with no token check ---
+session_start();
+if ($_SERVER["REQUEST_METHOD"] === "POST") {
+    $email = $_POST["email"];
+    update_profile($email);
+    echo "saved";
+}

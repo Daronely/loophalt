@@ -317,7 +317,7 @@ EXPECTED = {
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
                      "RAND004", "JWT001", "JWT002", "NOSQL001", "ERR001", "CORS001", "DBG001",
                      "CRY003", "CRY004", "SEC003", "SEC004", "PATH002", "XPATH001", "CRY006",
-                     "DISP001", "ASSERT001", "HDR001", "CLEAR001", "AUTH001", "EXC001"},
+                     "DISP001", "ASSERT001", "HDR001", "CLEAR001", "AUTH001", "EXC001", "CSRF001"},
     "mail_php.php": {"CRLF002"},
     "mixed_vuln.py": {"SEC003", "SEC004", "SEC005", "PATH002", "CORS001",
                       "DBG001"},
@@ -356,7 +356,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-05 against current main (304 of 317 supported pairs).
+# 2026-12-05 against current main (305 of 318 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -393,7 +393,8 @@ PINNED_MATRIX = {
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
     ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "js"),
     ("CRY007", "php"), ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
-    ("CSRF001", "py"), ("DBG001", "go"), ("DBG001", "js"), ("DBG001", "php"),
+    ("CSRF001", "php"), ("CSRF001", "py"), ("DBG001", "go"), ("DBG001", "js"),
+    ("DBG001", "php"),
     ("DBG001", "py"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
     ("DISP001", "php"), ("DISP001", "rb"), ("DOCK001", "docker"), ("DOCK002", "docker"),
@@ -2496,6 +2497,60 @@ class TestFixtures(unittest.TestCase):
                     want, hit_line,
                     "CSRF001 hit the wrong line "
                     f"(want {want!r} on {hit_line!r}):\n{source}")
+
+    def test_csrf001_php(self):
+        """Issue #165: CSRF001 PHP port — a PHP POST handler with no
+        token check fires once, at the first $_POST line; the
+        hash_equals session-token control stays silent. Both snippets
+        send the baseline security headers so the HDR001 PHP branch
+        (issue #300, landed after PR #179) does not fire on them."""
+        headers = (
+            "<?php\n"
+            "header(\"Content-Security-Policy: default-src 'self'\");\n"
+            "header(\"X-Frame-Options: DENY\");\n"
+            "header(\"X-Content-Type-Options: nosniff\");\n"
+            "header(\"Strict-Transport-Security: "
+            "max-age=31536000; includeSubDomains\");\n"
+        )
+        vuln = (
+            headers +
+            "session_start();\n"
+            "if ($_SERVER[\"REQUEST_METHOD\"] === \"POST\") {\n"
+            "    $email = $_POST[\"email\"];\n"
+            "    update_profile($email);\n"
+            "    echo \"saved\";\n"
+            "}\n"
+        )
+        safe = (
+            headers +
+            "session_start();\n"
+            "if ($_SERVER[\"REQUEST_METHOD\"] === \"POST\") {\n"
+            "    if (!hash_equals($_SESSION[\"csrf_token\"],\n"
+            "            $_POST[\"csrf_token\"])) {\n"
+            "        http_response_code(403);\n"
+            "        exit;\n"
+            "    }\n"
+            "    $email = $_POST[\"email\"];\n"
+            "    update_profile($email);\n"
+            "    echo \"saved\";\n"
+            "}\n"
+        )
+        for src, should_fire in ((vuln, True), (safe, False)):
+            findings = self._scan_source(src, ".php")
+            fired = {f["rule_id"] for f in findings}
+            if should_fire:
+                self.assertEqual(fired, {"CSRF001"},
+                                 "PHP POST handler without a token "
+                                 "check should fire only CSRF001")
+                lines = [f["line"] for f in findings
+                         if f["rule_id"] == "CSRF001"]
+                self.assertEqual(lines, [8],
+                                 "CSRF001 should fire once at the "
+                                 "first $_POST line")
+            else:
+                self.assertEqual(fired, set(),
+                                 "hash_equals session-token control "
+                                 "should stay silent")
 
     def test_auth001_php(self):
         """Issue #164: AUTH001 PHP port — Laravel ``Route::`` routes and
@@ -8906,16 +8961,18 @@ class TestCache(unittest.TestCase):
         (issues #467 and #361), and to 27 when CRLF002 was
         added for PHP mail() header injection (issue #486), and to 28
         when EXC001 was ported to C# (issue #592), and to 29 when
-        CRY007 was ported to PHP (issue #589); the
+        CRY007 was ported to PHP (issue #589), and to 30 when
+        CSRF001 was ported to PHP (issue #165); the
         version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 29,
-                         "CACHE_VERSION must be 29 after the CRY007 PHP port "
-                         "(issue #589) landed on top of the EXC001 C# port "
-                         "(issue #592), CRLF002 (issue #486), the HDR001 C# "
-                         "port (issue #467) and the EXC001 Go port (#361)")
+        self.assertEqual(loophalt.CACHE_VERSION, 30,
+                         "CACHE_VERSION must be 30 after the CSRF001 PHP port "
+                         "(issue #165) landed on top of the CRY007 PHP port "
+                         "(issue #589), the EXC001 C# port (issue #592), "
+                         "CRLF002 (issue #486), the HDR001 C# port "
+                         "(issue #467) and the EXC001 Go port (#361)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

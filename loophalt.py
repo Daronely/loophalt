@@ -110,7 +110,9 @@ VERSION = "1.4.0"
 # catch blocks are now reported and caches need rescanning.
 # v29: CRY007 now checks PHP files (issue #589), so previously silent
 # password_hash() calls with a low cost are now reported.
-CACHE_VERSION = 29
+# v30: CSRF001 now checks PHP files (issue #165), so POST handlers with
+# no CSRF token check are now reported.
+CACHE_VERSION = 30
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -8722,6 +8724,36 @@ def rule_CSRF001(ctx):
                     "use SameSite=Lax/Strict cookies plus origin "
                     "checks."))
                 break
+    elif ctx.lang == "php":
+        # First $_POST use is the handler line; fall back to the
+        # REQUEST_METHOD POST check when the file never touches $_POST.
+        target = None
+        method_line = None
+        for i, line in enumerate(ctx.lines, 1):
+            if target is None and re.search(r"\$_POST\b", line):
+                target = i
+            if method_line is None and re.search(
+                    r"REQUEST_METHOD", line) and re.search(
+                        r"['\"]POST['\"]", line):
+                method_line = i
+            if target is not None and method_line is not None:
+                break
+        if target is None:
+            target = method_line
+        if target is not None:
+            out.append(ctx.hit(
+                "CSRF001", "medium",
+                "State-changing POST handling, no CSRF protection (PHP)",
+                target,
+                "This PHP file handles POST data but no CSRF token "
+                "check (csrf_token, hash_equals with a session token, "
+                "VerifyCsrfToken, @csrf, …) appears anywhere in the "
+                "file — a malicious page can ride a logged-in "
+                "victim's session. (Heuristic.)",
+                "Validate a per-session CSRF token (e.g. "
+                "hash_equals($_SESSION['csrf_token'], "
+                "$_POST['csrf_token'])) on every state-changing "
+                "request."))
     return out
 
 
@@ -12835,7 +12867,7 @@ RULES = [
     ("XXE001", ("py", "php"), rule_XXE001),
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
-    ("CSRF001", ("js", "py", "go"), rule_CSRF001),
+    ("CSRF001", ("js", "py", "go", "php"), rule_CSRF001),
     ("UPL001", ("js", "py", "php", "go", "rb"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),

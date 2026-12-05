@@ -6,6 +6,13 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **CSRF001 ported to PHP (fixes #165)** — a `$_POST` handler (or a
+  `REQUEST_METHOD === "POST"` check) with no CSRF token check anywhere
+  in the file now fires CSRF001 (medium), mirroring the Flask branch.
+  Files guarded by `csrf_token`, `hash_equals` with a session token,
+  `VerifyCsrfToken` or Laravel `@csrf` stay silent. `scan --rules`
+  now lists CSRF001 with `php`; `CACHE_VERSION` 30.
+
 - **HDR001 ported to C# (fixes #467)** — a minimal-API ASP.NET Core
   app (`WebApplication.CreateBuilder` / `Create` / `new
   WebApplicationBuilder` plus `app.Run` / `RunAsync`) with no

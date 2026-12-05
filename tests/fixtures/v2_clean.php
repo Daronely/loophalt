@@ -14,6 +14,6 @@ header('X-Content-Type-Options: nosniff');
 
 $reset_token = bin2hex(random_bytes(32));
 
-if (hash_equals($stored_token, $_POST['token'])) {
+if (hash_equals($stored_csrf_token, $_POST['csrf_token'])) {
     echo 'in';
 }
