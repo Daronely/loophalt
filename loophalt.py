@@ -15511,8 +15511,9 @@ def build_parser():
                         "survives filtering (default: high); 'never' "
                         "always exits 0. Affects the exit code only, not "
                         "what --severity reports")
-    s.add_argument("--exclude", default="",
-                   help="comma-separated dir names to skip")
+    s.add_argument("--exclude", action="append", default=[],
+                   help="dir names or patterns to skip "
+                        "(comma-separated or repeated)")
     s.add_argument("--max-size", type=int, default=1024, metavar="KB",
                    help="skip files larger than KB kilobytes (default: "
                         "1024); 0 disables the size cap. Files with a "
@@ -15685,6 +15686,15 @@ def _write_report(write, out_path, label):
     return True
 
 
+def _parse_excludes(raw):
+    """Flatten --exclude values (repeated flags, comma-separated, or str)."""
+    items = [raw] if isinstance(raw, str) else (raw or [])
+    return [part.strip()
+            for item in items
+            for part in item.split(",")
+            if part.strip()]
+
+
 def _scan_stdin(args):
     """Scan piped stdin (issue #143). Returns (findings, plan, stats,
     display_path, lines, lang).
@@ -15724,9 +15734,7 @@ def _scan_stdin(args):
         # --exclude, the config's exclude list and .loophaltignore,
         # relative to the config root — before reading any piped
         # bytes, so an excluded pipe is never slurped.
-        excludes = [e.strip()
-                    for e in getattr(args, "exclude", "").split(",")
-                    if e.strip()]
+        excludes = _parse_excludes(getattr(args, "exclude", ()))
         excludes += config.get("exclude", [])
         rel = os.path.relpath(os.path.abspath(display_path),
                               os.path.abspath(config_root))
@@ -15873,7 +15881,7 @@ def main(argv=None):
     use_color = not args.no_color and sys.stdout.isatty()
     color = Color(use_color)
 
-    excludes = [e.strip() for e in args.exclude.split(",") if e.strip()]
+    excludes = _parse_excludes(args.exclude)
     # --history: materialize every unique blob version from the repo's
     # git history into a temp tree and scan THAT; config/ignore still
     # come from the real root. Findings are re-labelled path@sha after
