@@ -1637,6 +1637,42 @@ class TestFixtures(unittest.TestCase):
                           f"--fix-dry did not rewrite {name} correctly:\n"
                           + proc.stdout)
 
+    def test_fix_dry_cry001_cry002_aliased_hashlib_and_no_empty_section(self):
+        # #575: aliased hashlib imports (import hashlib as h) rewrite cleanly,
+        # and unrewritable method calls (helper.md5) never emit empty ### headers.
+        cases = [
+            ("alias_md5.py",
+             "import hashlib as h\n"
+             'h.md5(b"pw:" + password.encode()).hexdigest()\n',
+             'h.sha256(b"pw:" + password.encode()).hexdigest()',
+             True),
+            ("alias_sha1.py",
+             "import hashlib as hl\n"
+             'hl.sha1(b"pw:" + password.encode()).hexdigest()\n',
+             'hl.sha256(b"pw:" + password.encode()).hexdigest()',
+             True),
+            ("unaliased_attr.py",
+             'helper.md5(b"pw:" + password.encode())\n',
+             None,
+             False),
+        ]
+        for name, src, expected_line, expects_section in cases:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                target = os.path.join(tmpdir, name)
+                with open(target, "w") as fh:
+                    fh.write(src)
+                proc = subprocess.run(
+                    [sys.executable, SCANNER, "scan", target,
+                     "--fix-dry", "--no-color"],
+                    capture_output=True, text=True, cwd=ROOT)
+            if expects_section:
+                self.assertIn(expected_line, proc.stdout, proc.stdout)
+                self.assertIn("+++", proc.stdout, proc.stdout)
+            else:
+                self.assertIn("No safe mechanical fixes suggested",
+                              proc.stdout, proc.stdout)
+                self.assertNotIn("### CRY", proc.stdout, proc.stdout)
+
     def test_fix_dry_iac_and_more(self):
         """Wave C (giants study): --fix-dry suggestions for the IaC
         rules, TLS002 version pins and PERM001 mode tightening."""
