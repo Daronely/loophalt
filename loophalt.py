@@ -129,7 +129,9 @@ VERSION = "1.4.0"
 # reported and caches need rescanning.
 # v38: SQLI006 now treats EF Core's FromSqlRaw/ExecuteSqlRaw as sinks
 # (issue #481), so previously silent interpolated raw SQL is reported.
-CACHE_VERSION = 38
+# v39: CORS001 now checks Rust files (issue #570), so Cors::permissive()
+# and allow_origin(Any) are now reported.
+CACHE_VERSION = 39
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -7504,6 +7506,10 @@ def rule_CORS001(ctx):
                r"AllowedOrigins\s*:\s*\[\]string\{\s*\"\*\""],
         "php": [r"Access-Control-Allow-Origin:\s*\*",
                 r"header\s*\(\s*['\"]Access-Control-Allow-Origin:\s*\*"],
+        "rs": [r"\bCors::permissive\s*\(",
+               r"\.allow_any_origin\s*\(",
+               r"\.allow_origin\s*\(\s*Any\b",
+               r"\bAllowOrigin::any\s*\("],
     }
     return regex_rule(
         ctx, "CORS001", "medium", "Wildcard CORS origin (*)", pats,
@@ -13465,7 +13471,7 @@ RULES = [
     ("EVAL009", ("php",), rule_EVAL009),
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
     ("AUTH001", ("js", "py", "go", "php", "cs"), rule_AUTH001),
-    ("CORS001", ("js", "py", "go", "php"), rule_CORS001),
+    ("CORS001", ("js", "py", "go", "php", "rs"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
     ("DBG001", ("js", "py", "go", "php"), rule_DBG001),

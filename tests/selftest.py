@@ -337,7 +337,7 @@ EXPECTED = {
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
-                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001"},
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
                         "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
     "vue_vuln.vue": {"EVAL001"},
@@ -389,6 +389,7 @@ PINNED_MATRIX = {
     ("CMD007", "rs"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
     ("CMP001", "py"), ("COOKIE001", "js"), ("COOKIE001", "php"), ("COOKIE001", "py"),
     ("CORS001", "go"), ("CORS001", "js"), ("CORS001", "php"), ("CORS001", "py"),
+    ("CORS001", "rs"),
     ("CORS002", "go"), ("CORS002", "js"), ("CORS002", "php"), ("CORS002", "py"),
     ("CORS002", "rb"),
     ("CRLF001", "js"), ("CRLF001", "php"), ("CRLF001", "py"), ("CRLF001", "rb"),
@@ -9802,9 +9803,10 @@ class TestCache(unittest.TestCase):
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 38,
-                         "CACHE_VERSION must be 38 after the SQLI006 EF Core "
-                         "sinks (issue #481) landed on top of the MASS001 "
+        self.assertEqual(loophalt.CACHE_VERSION, 39,
+                         "CACHE_VERSION must be 39 after the CORS001 Rust port (issue #570) "
+                         "landed on top of the SQLI006 EF Core "
+                         "sinks (issue #481), the MASS001 "
                          "Python port (issue #364), the SEC001-SEC006 IaC "
                          "coverage (issue #485) landed on top of the HDR001 Rust "
                          "port (issue #598) landed on top of the CORS002 Ruby "

@@ -80,3 +80,7 @@ async fn serve_app() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await.unwrap();
     axum::serve(listener, app).await.unwrap();
 }
+
+fn explicit_cors() {
+    let _cors = CorsLayer::new().allow_origin("https://app.example.com"); // CORS001-safe
+}
