@@ -333,3 +333,25 @@ import argon2
 
 h = bcrypt.hashpw(b"hunter2", bcrypt.gensalt(rounds=4))  # CRY007
 ph = argon2.PasswordHasher(time_cost=1)  # CRY007
+
+# --- Issue #498: EXC001 swallowed exceptions (Python) ---
+
+
+def swallow_errors():
+    # EXC001: exception swallowed (except: pass)
+    try:
+        risky()
+    except Exception:
+        pass
+
+    # EXC001: exception swallowed (named, except: pass)
+    try:
+        risky()
+    except Exception as exc:
+        pass
+
+    # EXC001: exception swallowed (bare except: pass)
+    try:
+        risky()
+    except:
+        pass

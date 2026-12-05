@@ -130,3 +130,10 @@ $note = "run `ls $dir` now"; // CMD004-safe: backtick inside a string
 
 // --- Issue #371: create_function() with a literal body stays clean (EVAL009-safe) ---
 $fn = create_function('$a', 'return $a * 2;'); // EVAL009-safe (literal body)
+
+// --- Issue #498: EXC001-safe handled catch (must stay silent) ---
+try {
+    risky();
+} catch (Exception $e) {
+    throw $e;
+}
