@@ -356,12 +356,22 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (293 of 313 supported pairs).
-# EXEMPT_MATRIX lists the 20 supported pairs that never fire on any
+# 2026-12-05 against current main (297 of 316 supported pairs).
+# EXEMPT_MATRIX lists the 19 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
 # fails and names it.
+#
+# To re-measure after adding or moving a pair, from the repository root:
+#
+#   python3 -c "import loophalt, sys; sys.path.insert(0, 'tests'); \
+#   import selftest as s; \
+#   print(sum(len(l) for _r, l, _f in loophalt.RULES), len(s.PINNED_MATRIX))"
+#
+# It prints the supported total, then the pinned count; the exempt count is
+# the difference. Both sets must stay subsets of the RULES registry and must
+# not overlap (test_fixture_matrix_pinned checks that).
 PINNED_MATRIX = {
     ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "cs"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"),
     ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
