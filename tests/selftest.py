@@ -2003,6 +2003,81 @@ class TestFixtures(unittest.TestCase):
         self.assertIn('jobs: "4"', readme,
                       "README has no parallel cached scan example")
 
+    def test_action_history_input(self):
+        """Issue #587: the Action can run a git-history scan.
+
+        `--history` is documented as a first-class mode but the composite
+        action could only ever scan the working tree, so a repository adopting
+        Loophalt through the Action could not run its secrets audit at all.
+        It is a boolean input, so it does not fit the value-input loop in
+        test_action_inputs.
+        """
+        with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
+            action = fh.read()
+        block = re.search(r"^  history:\n((?:    .*\n)+)", action, re.MULTILINE)
+        self.assertIsNotNone(block, "action.yml has no history input")
+        self.assertIn('default: "false"', block.group(1),
+                      "history must default to false so behaviour is unchanged")
+        desc = re.search(r'description: "(.*)"', block.group(1))
+        self.assertIsNotNone(desc)
+        self.assertIn("history", desc.group(1).lower())
+        self.assertIn("SCAN_HISTORY: ${{ inputs.history }}", action,
+                      "action.yml does not wire inputs.history to SCAN_HISTORY")
+        self.assertIn('if [ "$SCAN_HISTORY" = "true" ]; then', action,
+                      "history is not gated on the boolean value")
+        self.assertIn("args+=(--history)", action,
+                      "history is not appended to the scanner args")
+        with open(os.path.join(ROOT, "README.md"), encoding="utf-8") as fh:
+            readme = fh.read()
+        self.assertIn("`history`", readme, "README does not document the history input")
+
+    @unittest.skipUnless(shutil.which("bash"), "GitHub Action requires bash")
+    def test_action_history_flag_is_built_from_the_input(self):
+        """Run the composite script with a stub scanner and inspect argv.
+
+        Asserting the YAML text alone would still pass if the flag were built
+        in the wrong branch, so the script is executed for both values.
+        """
+        with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
+            action = fh.read()
+        block = re.search(r"(?m)^      run: \|\n((?:        .*\n|\n)+)", action)
+        self.assertIsNotNone(block)
+        script = "\n".join(line[8:] for line in block.group(1).splitlines())
+        script = script.replace("${{ github.action_path }}", "$LOOPHALT_ACTION_PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            stub_dir = os.path.join(tmp, "bin")
+            os.mkdir(stub_dir)
+            argv_file = os.path.join(tmp, "argv")
+            stub = os.path.join(stub_dir, "python3")
+            with open(stub, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/bash\nprintf "%s\\n" "$@" > ' + argv_file + "\nexit 0\n")
+            os.chmod(stub, 0o755)
+            for index, (value, expected) in enumerate((
+                    ("false", False), ("true", True),
+                    ("", False), ("TRUE", False))):
+                with self.subTest(history=value):
+                    if os.path.exists(argv_file):
+                        os.unlink(argv_file)
+                    work = os.path.join(tmp, f"run{index}")
+                    os.mkdir(work)
+                    env = dict(os.environ)
+                    env.update({key: "" for key in re.findall(
+                        r"(?m)^        (SCAN_[A-Z_]+):", action)})
+                    env.update(SCAN_PATH=".", SCAN_SEVERITY="medium",
+                               SCAN_FAIL_ON="high", SCAN_HISTORY=value,
+                               GITHUB_OUTPUT=os.path.join(work, "out"),
+                               LOOPHALT_ACTION_PATH=ROOT,
+                               PATH=stub_dir + os.pathsep + env["PATH"])
+                    proc = subprocess.run(
+                        [shutil.which("bash"), "--noprofile", "--norc", "-e",
+                         "-o", "pipefail", "-c", script],
+                        cwd=work, env=env, capture_output=True, text=True)
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    with open(argv_file, encoding="utf-8") as fh:
+                        argv = fh.read().split()
+                    self.assertEqual("--history" in argv, expected,
+                                     f"history={value!r} produced {argv}")
+
     @unittest.skipUnless(shutil.which("bash"), "GitHub Action requires bash")
     def test_action_scan_distinguishes_errors_from_findings(self):
         """Execute the action's scan script: usage errors stop it, findings do not."""

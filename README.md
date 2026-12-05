@@ -242,6 +242,7 @@ Options (all optional):
 | `max-size` | `1024` | Skip files larger than this many kilobytes (`--max-size`); `0` disables the size cap |
 | `cache` | — | Opt-in incremental cache file (`--cache`): repeat scans reuse findings for unchanged files |
 | `diff` | — | Only report findings on lines changed vs the given git ref (`--diff`, e.g. `origin/main`) — for PR-scoped scans |
+| `history` | `false` | Scan every commit's tree for secrets that were removed later (`--history`), instead of the working tree. Cannot be combined with `diff` |
 | `write-baseline` | — | Scan, write all findings to this baseline file and exit 0 (`--write-baseline`) |
 | `html` | — | Also write a self-contained HTML report (`--html`) |
 | `junit` | — | Also write a JUnit XML report (`--junit`, for CI dashboards) |
