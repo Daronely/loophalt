@@ -156,3 +156,10 @@ public class AdminController : ControllerBase
 
 // SEC006: a provider token in a known leaked format
 internal static class LeakedProviderToken { internal const string Value = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"; }
+// CRY005: ECB mode and an all-zero IV
+public void WeakAes()
+{
+    using var aes = Aes.Create();
+    aes.Mode = CipherMode.ECB;
+    aes.IV = new byte[16];
+}
