@@ -238,3 +238,6 @@ def upload_avatar
   return head :bad_request unless %w[image/jpeg image/png].include?(type)
   File.binwrite("public/uploads/#{SecureRandom.hex}", uploaded.read) # UPL001-safe
 end
+
+# Localhost-only WEBrick binds stay silent (BIND001).
+WEBrick::HTTPServer.new(:Port => 8080, :Host => '127.0.0.1')

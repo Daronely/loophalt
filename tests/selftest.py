@@ -330,7 +330,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
@@ -364,7 +364,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # fails and names it.
 PINNED_MATRIX = {
     ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "cs"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"),
-    ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
+    ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
     ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
     ("CMD007", "rs"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
@@ -437,7 +437,7 @@ PINNED_MATRIX = {
 
 EXEMPT_MATRIX = {
     ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"), ("BIND001", "py"),
-    ("BIND001", "rb"), ("PERM001", "go"),
+    ("PERM001", "go"),
     ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"), ("PERM001", "rb"),
     ("SEC006", "cs"),
     ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"), ("SEC006", "py"),
@@ -11470,6 +11470,52 @@ class TestIssue489AssignPatternLongLine(unittest.TestCase):
                 found = [m.group(1) for m in
                          re.finditer(loophalt.ASSIGN_PATTERNS[lang][idx], line)]
                 self.assertIn(expected, found)
+
+
+class TestIssue580Bind001RubyHost(unittest.TestCase):
+    """BIND001 must catch Ruby :Host => '0.0.0.0' symbol bindings without
+    false-positiving on embedded identifiers or safe bind addresses."""
+
+    def _bind_lines(self, code):
+        with tempfile.NamedTemporaryFile(suffix=".rb", mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return [f["line"] for f in findings if f["rule_id"] == "BIND001"]
+
+    def test_ruby_webrick_host_symbol_positive_cases(self):
+        cases = [
+            "WEBrick.new(:Port => 8080, :Host => '0.0.0.0')\n",
+            "WEBrick::HTTPServer.new(:Host => '0.0.0.0')\n",
+            "WEBrick::HTTPServer.new(:Port=>8080,:Host=>'0.0.0.0')\n",
+            ":Host => '0.0.0.0'\n",
+            'opts = {:host => "0.0.0.0"}\n',
+            "opts = [:Host => '0.0.0.0']\n",
+            "opts = { host: '0.0.0.0' }\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src.strip()):
+                self.assertEqual(self._bind_lines(src), [1])
+
+    def test_ruby_webrick_host_symbol_negative_cases(self):
+        cases = [
+            "WEBrick.new(:Port => 8080, :Host => '127.0.0.1')\n",
+            "WEBrick::HTTPServer.new(:Host => '127.0.0.1')\n",
+            "opts = { host: '127.0.0.1' }\n",
+            "Foo::Host => '0.0.0.0'\n",
+            "x:Host => '0.0.0.0'\n",
+            "foo_bar:Host => '0.0.0.0'\n",
+            "my_host: '0.0.0.0'\n",
+            ":HostName => '0.0.0.0'\n",
+            ":MyHost => '0.0.0.0'\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src.strip()):
+                self.assertEqual(self._bind_lines(src), [])
 
 
 if __name__ == "__main__":

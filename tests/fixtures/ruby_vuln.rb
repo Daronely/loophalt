@@ -318,3 +318,6 @@ end
 def update
   user.avatar.attach(params[:avatar])
 end
+
+# --- Issue #580: WEBrick bound to all interfaces (BIND001) ---
+WEBrick::HTTPServer.new(:Host => '0.0.0.0') # BIND001
