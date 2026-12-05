@@ -6770,6 +6770,56 @@ class TestFixtures(unittest.TestCase):
                 with self.subTest(pattern=pattern):
                     self.assertEqual(reported(pattern), everything)
 
+    def test_exclude_repeated_flags(self):
+        """Issue #577: repeated --exclude flags must accumulate rather than
+        overwriting earlier values, while keeping comma-separated values
+        and config excludes working (both file scan and stdin)."""
+        vuln = 'API_KEY = "sk-live-abcdef1234567890"\n'
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("sub", "keep", "extra", "other"):
+                os.makedirs(os.path.join(d, sub))
+                with open(os.path.join(d, sub, "evil.py"), "w") as fh:
+                    fh.write(vuln)
+
+            proc, data = run_scan_full(d, "--exclude", "sub",
+                                       "--exclude", "keep")
+            self.assertIsNotNone(data, proc.stderr)
+            found_dirs = {os.path.basename(os.path.dirname(f["path"]))
+                          for f in data["findings"]}
+            self.assertEqual(found_dirs, {"extra", "other"})
+
+            # Comma-separated + repeated flags combine
+            proc, data = run_scan_full(d, "--exclude", "sub,keep",
+                                       "--exclude", "extra")
+            self.assertIsNotNone(data, proc.stderr)
+            found_dirs = {os.path.basename(os.path.dirname(f["path"]))
+                          for f in data["findings"]}
+            self.assertEqual(found_dirs, {"other"})
+
+            # Repeated --exclude also merges with .loophalt.json exclude
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
+                json.dump({"exclude": ["other"]}, fh)
+            proc, data = run_scan_full(d, "--exclude", "sub",
+                                       "--exclude", "keep",
+                                       "--exclude", "extra")
+            self.assertIsNotNone(data, proc.stderr)
+            self.assertEqual(data["findings"], [])
+
+            # Stdin path honours repeated --exclude flags too
+            stdin_out = os.path.join(d, "stdin.json")
+            stdin_proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "-",
+                 "--stdin-filename", os.path.join(d, "sub", "evil.py"),
+                 "--exclude", "other.py", "--exclude", "evil.py",
+                 "--json", stdin_out, "--no-color"],
+                input=vuln, text=True, capture_output=True)
+            self.assertEqual(stdin_proc.returncode, 0, stdin_proc.stderr)
+            with open(stdin_out) as fh:
+                stdin_data = json.load(fh)
+            self.assertEqual(stdin_data["findings"], [])
+            self.assertEqual(stdin_data["summary"]["files_scanned"], 0)
+            self.assertIn("scanned 0", stdin_proc.stderr)
+
     def test_loophaltignore_negation(self):
         """Issue #45: a '!pattern' line in .loophaltignore re-includes
         a file inside an ignored directory — the last matching pattern
