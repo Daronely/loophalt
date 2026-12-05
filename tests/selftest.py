@@ -6519,6 +6519,60 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_suppression_trailing_comment_does_not_leak(self):
+        """Issue #578: a trailing loophalt:ignore on a finding line
+        silences that line only -- it must not leak onto the next
+        line's finding. The above-line form still works, but only
+        from a comment-only line."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def scan_lines(lines, suffix):
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write("".join(lines))
+                path = tmp.name
+            try:
+                findings = loophalt.scan_file(path)
+                return {(f.line, f.rule_id) for f in findings}
+            finally:
+                os.unlink(path)
+
+        # One trailing-ignored line, then an unsuppressed finding.
+        got = scan_lines([
+            "import os\n",
+            'os.system(input("x"))  # loophalt:ignore CMD002\n',
+            'os.system(input("y"))\n',
+        ], ".py")
+        self.assertEqual(got, {(3, "CMD002")},
+                         "trailing ignore leaked onto the next line")
+        # Two trailing-ignored lines, then a third line still fires.
+        got = scan_lines([
+            "import os\n",
+            'os.system(input("x"))  # loophalt:ignore CMD002\n',
+            'os.system(input("y"))  # loophalt:ignore CMD002\n',
+            'os.system(input("z"))\n',
+        ], ".py")
+        self.assertEqual(got, {(4, "CMD002")},
+                         "stacked trailing ignores leaked onto line 4")
+        # Same leak in JS: the trailing ignore silences line 1 only.
+        got = scan_lines([
+            "eval(a); // loophalt:ignore EVAL001\n",
+            "eval(req.query.b);\n",
+        ], ".js")
+        self.assertEqual(got, {(2, "EVAL001")},
+                         "trailing JS ignore leaked onto the next line")
+        # Control: a standalone comment above still suppresses the
+        # next line, and only the next line.
+        got = scan_lines([
+            "import os\n",
+            "# loophalt:ignore CMD002\n",
+            'os.system(input("x"))\n',
+            'os.system(input("y"))\n',
+        ], ".py")
+        self.assertEqual(got, {(4, "CMD002")},
+                         "comment-only above-line ignore regressed")
+
     def test_config_file(self):
         """A .loophalt.json can disable rules, override severities and
         exclude paths — picked up automatically from the scanned root."""
