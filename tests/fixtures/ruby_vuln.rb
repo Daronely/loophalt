@@ -385,3 +385,8 @@ cipher.iv = '0123456789abcdef' # CRY004
 cipher.iv = %q{0123456789abcdef} # CRY004
 gcm_cipher = OpenSSL::Cipher.new('aes-256-gcm')
 gcm_cipher.iv = "0123456789abcdef" # CRY004 (GCM nonce reuse)
+# DBG001: Rails debug mode left on, plus debugger calls in shipped code.
+config.consider_all_requests_local = true # DBG001
+binding.pry # DBG001
+byebug # DBG001
+debugger # DBG001
