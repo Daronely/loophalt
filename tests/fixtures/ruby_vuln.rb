@@ -305,3 +305,16 @@ bio.html_safe # XSS007 (tainted var)
 # Rails output escaping bypassed (XSS007).
 render html: user.bio.html_safe # XSS007
 raw_bio = raw(user.bio) # XSS007
+
+# --- Issue #296: UPL001 ported to Ruby ---
+# Upload saved with no type check (UPL001).
+def create
+  uploaded = params[:file]
+  File.binwrite("public/uploads/upload.bin", uploaded.read) # UPL001
+end
+
+# ActiveStorage attach with no type check (same rule; the scanner
+# reports the first unvalidated upload in the file, covered above).
+def update
+  user.avatar.attach(params[:avatar])
+end

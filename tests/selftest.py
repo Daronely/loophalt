@@ -329,7 +329,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
@@ -425,7 +425,7 @@ PINNED_MATRIX = {
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
     ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
     ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "go"), ("UPL001", "js"),
-    ("UPL001", "php"), ("UPL001", "py"), ("XPATH001", "js"), ("XPATH001", "php"),
+    ("UPL001", "php"), ("UPL001", "py"), ("UPL001", "rb"), ("XPATH001", "js"), ("XPATH001", "php"),
     ("XPATH001", "py"), ("XPATH001", "rb"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
     ("XSS004", "php"), ("XSS005", "go"), ("XSS005", "js"), ("XSS006", "py"),
     ("XSS007", "rb"), ("XSS008", "cs"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
@@ -799,6 +799,80 @@ class TestFixtures(unittest.TestCase):
                           if f["rule_id"] == "PATH001"}, {"high"})
         self.assertEqual({f["line"] for f in findings}, path_lines,
                          "the snippet must produce no other findings")
+
+    def test_upl001_ruby(self):
+        """UPL001 (issue #296): Ruby uploads saved with no type check
+        fire — File.binwrite / File.open("w") / File.write / IO.write
+        / FileUtils.cp with an upload param (directly or via a local),
+        and an ActiveStorage attach() of an upload param. Like the
+        other UPL001 branches, the rule reports the first unvalidated
+        upload in a file. A content_type check, a Marcel sniff, an
+        extension allowlist, a read-mode File.open, a non-upload param
+        and a commented-out upload stay silent. Fixture lines marked
+        UPL001 fire too."""
+        vuln = [
+            # (snippet, expected UPL001 line)
+            ("uploaded = params[:file]\n"
+             "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n", 2),
+            ("File.open(\"public/uploads/x.bin\", \"wb\") { |f| f.write(params[:file].read) }\n", 1),
+            ("user.avatar.attach(params[:avatar])\n", 1),
+            ("File.write(\"public/uploads/x.bin\", params[:file].read)\n", 1),
+            ("uploaded = params[:file]\n"
+             "IO.write(\"public/uploads/x.bin\", uploaded.read)\n", 2),
+            ("uploaded = params[:file]\n"
+             "FileUtils.cp(uploaded.path, \"public/uploads/x.bin\")\n", 2),
+        ]
+        for snippet, line in vuln:
+            findings = self._scan_source(snippet, ".rb")
+            upl_lines = {f["line"] for f in findings
+                         if f["rule_id"] == "UPL001"}
+            self.assertEqual(upl_lines, {line},
+                             f"unvalidated Ruby upload must fire at "
+                             f"line {line}: {snippet!r}")
+            self.assertEqual({f["severity"] for f in findings
+                              if f["rule_id"] == "UPL001"}, {"high"})
+        silent = (
+            "data = File.open(params[:file].path, \"r\").read\n"     # read mode
+            "File.write(\"tmp/out.txt\", params[:data])\n"            # not an upload
+            "Zip::File.open(\"uploads/a.zip\") { |z| puts z }\n"     # zip, not a save
+            "# File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n"  # comment
+        )
+        findings = self._scan_source(silent, ".rb")
+        self.assertEqual([f for f in findings if f["rule_id"] == "UPL001"],
+                         [], "non-upload saves must stay silent")
+        # Validated uploads stay silent: each snippet carries its own
+        # validation marker, so the file-wide marker gate suppresses it.
+        validated = (
+            "uploaded = params[:file]\n"
+            "unless uploaded.content_type.in?(%w[image/jpeg image/png])\n"
+            "  render plain: \"bad type\", status: :bad_request and return\n"
+            "end\n"
+            "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n",
+            "uploaded = params[:file]\n"
+            "type = Marcel::MimeType.for(uploaded)\n"
+            "return head :bad_request unless %w[image/jpeg image/png].include?(type)\n"
+            "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n",
+            "uploaded = params[:file]\n"
+            "ext = File.extname(uploaded.original_filename).downcase\n"
+            "return head :bad_request unless %w[.jpg .png].include?(ext)\n"
+            "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n",
+        )
+        for snippet in validated:
+            findings = self._scan_source(snippet, ".rb")
+            self.assertEqual(
+                [f for f in findings if f["rule_id"] == "UPL001"], [],
+                f"validated upload must stay silent: {snippet!r}")
+        # Fixture lines marked UPL001 fire on their own line.
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        hits = {f["line"] for f in findings if f["rule_id"] == "UPL001"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# UPL001" in line
+        }
+        self.assertTrue(expected_lines.issubset(hits),
+                        f"UPL001 missing from fixture lines {sorted(expected_lines - hits)}")
 
     def test_ruby_redos002_each_vulnerable_call(self):
         _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
@@ -8466,12 +8540,13 @@ class TestCache(unittest.TestCase):
         PATH001/PATH002 started checking Flask send_file /
         send_from_directory (issue #487) and REDOS002 was
         ported to Ruby (issue #294), and to 23 when AUTH001 was
-        ported to PHP (issue #164); the version-3
+        ported to PHP (issue #164), and to 24 when UPL001 was
+        ported to Ruby (issue #296); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 23,
-                         "CACHE_VERSION must be 23 after the AUTH001 PHP port (issue #164)")
+        self.assertEqual(loophalt.CACHE_VERSION, 24,
+                         "CACHE_VERSION must be 24 after the UPL001 Ruby port (issue #296)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

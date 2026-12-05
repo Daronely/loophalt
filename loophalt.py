@@ -94,7 +94,7 @@ VERSION = "1.4.0"
 # v22: PATH001/PATH002 now check Flask send_file / send_from_directory
 # (issue #487), so previously silent Flask file-serving sinks are now
 # reported and caches need rescanning.
-CACHE_VERSION = 23
+CACHE_VERSION = 24
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -8674,7 +8674,7 @@ def rule_CSRF001(ctx):
 _UPL_MARKERS = re.compile(
     r"(?i)(allowed_file|ALLOWED_EXTENSIONS|fileFilter|mimetype|"
     r"content_type|magic|finfo|getimagesize|pathinfo\s*\([^)]*PATHINFO_EXTENSION"
-    r"|extension\s+in|allowedExtensions|DetectContentType|mime\.)")
+    r"|extension\s+in|allowedExtensions|DetectContentType|mime\.|Marcel|File\.extname)")
 
 
 def rule_UPL001(ctx):
@@ -8740,6 +8740,49 @@ def rule_UPL001(ctx):
                     "the content type with http.DetectContentType, store "
                     "uploads outside the served tree, and save under a "
                     "randomised name."))
+                break
+    elif ctx.lang == "rb":
+        # Uploads arrive as params[:file] (or another file-ish key) and
+        # are saved with File.binwrite / File.open("w") / File.write, or
+        # attached via ActiveStorage. Locals assigned from an upload
+        # param count too, so the save can happen on a later line.
+        # Comment-stripped lines: a commented-out upload stays silent.
+        if ctx._rb_code_lines is None:
+            ctx._rb_code_lines = [_code_line(l, "rb") for l in ctx.lines]
+        code_lines = ctx._rb_code_lines
+        upload_key = (r"(?:file|avatar|upload|document|attachment|"
+                      r"image|photo)")
+        upload_src = re.compile(
+            r"(?:params|request\.params)\s*\[\s*(?::" + upload_key +
+            r"|['\"]" + upload_key + r"['\"])\s*\]")
+        upload_vars = set()
+        for line in code_lines:
+            m = re.search(r"(\w+)\s*=\s*" + upload_src.pattern, line)
+            if m:
+                upload_vars.add(m.group(1))
+        sink = re.compile(
+            r"(?<![A-Za-z0-9_.:])File\.binwrite\s*\(|"
+            r"(?<![A-Za-z0-9_.:])File\.open\s*\([^)]*[\"'][wa]b?[\"']|"
+            r"(?<![A-Za-z0-9_.:])File\.write\s*\(|"
+            r"(?<![A-Za-z0-9_.:])IO\.(?:bin)?write\s*\(|"
+            r"(?<![A-Za-z0-9_.:])FileUtils\.(?:cp|mv)\s*\(")
+        for i, line in enumerate(code_lines, 1):
+            has_upload = (upload_src.search(line) is not None
+                          or any(re.search(r"\b" + re.escape(v) + r"\b",
+                                          line)
+                                 for v in upload_vars))
+            if has_upload and (sink.search(line)
+                               or re.search(r"\.\s*attach\s*\(", line)):
+                out.append(ctx.hit(
+                    "UPL001", "high",
+                    "File upload saved without type validation", i,
+                    "params[:file] is saved with no extension/MIME "
+                    "allowlist anywhere in the file — a visitor can "
+                    "upload a script or malicious payload.",
+                    "Validate the extension against an allowlist and "
+                    "check content_type (or sniff it with "
+                    "Marcel::MimeType), cap size, and save with a "
+                    "generated name outside the web root."))
                 break
     return out
 
@@ -12447,7 +12490,7 @@ RULES = [
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
-    ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
+    ("UPL001", ("js", "py", "php", "go", "rb"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),

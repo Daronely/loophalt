@@ -219,3 +219,22 @@ escape(params[:name]).html_safe
 raw(%q{<b>hi</b>})
 # raw(params[:x]) in a comment must stay silent
 xss_example = "raw(params[:x])"
+
+# --- Issue #296: validated uploads stay clean (UPL001-safe) ---
+# Extension allowlist + content-type check before saving.
+def create
+  uploaded = params[:file]
+  ext = File.extname(uploaded.original_filename).downcase
+  unless %w[.jpg .png].include?(ext) && uploaded.content_type.start_with?("image/")
+    render plain: "bad type", status: :bad_request and return
+  end
+  File.binwrite("public/uploads/#{SecureRandom.hex}", uploaded.read) # UPL001-safe
+end
+
+# Content-type sniffing with Marcel before saving.
+def upload_avatar
+  uploaded = params[:avatar]
+  type = Marcel::MimeType.for(uploaded)
+  return head :bad_request unless %w[image/jpeg image/png].include?(type)
+  File.binwrite("public/uploads/#{SecureRandom.hex}", uploaded.read) # UPL001-safe
+end
