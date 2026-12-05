@@ -328,17 +328,16 @@ Catch findings before they are committed, with the
 ```yaml
 repos:
   - repo: https://github.com/loophalt/loophalt
-    rev: v1.2.2
+    rev: v1.4.0
     hooks:
       - id: loophalt
 ```
 
 The hook scans every staged JavaScript, TypeScript, Python, Go, PHP, Ruby and Rust
 file and fails the commit when a file has critical or high findings
-(the scanner's default exit behaviour). Until the package is
-pip-installable (issue #21), the hook runs from a checkout of this
-repository via a small wrapper script, because `loophalt scan` is not
-yet installed as a console entry point.
+(the scanner's default exit behaviour). The hook is a `language: python`
+hook whose entry is the installed `loophalt` console script — the package
+is pip-installable (see `pyproject.toml`).
 
 ## AI agent skill
 
