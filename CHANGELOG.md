@@ -37,6 +37,13 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   sink fires PATH002 instead. Flask fixtures added and covered by
   selftest; `CACHE_VERSION` 22.
 
+- **SEC003/SEC004/SEC005 fixtures for C# (fixes #499)** — `cs_vuln.cs`
+  now has a private-key line (`-----BEGIN PRIVATE KEY-----`), an AWS
+  access key ID (`AKIAIOSFODNN7EXAMPLE`) and a high-entropy token
+  (`apiToken`, 32 chars), so the three rules fire on C# for the first
+  time; `EXPECTED` entries added and the three pairs moved from
+  `EXEMPT_MATRIX` to `PINNED_MATRIX`.
+
 - **XPATH001 ported to Ruby (fixes #357)** — Nokogiri
   `.xpath()` / `.search()` / `.at_xpath()` / `.at()` with a user-controlled
   expression (tainted variable, direct source, `#{...}` interpolation, or
