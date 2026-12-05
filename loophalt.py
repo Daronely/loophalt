@@ -15215,6 +15215,42 @@ def _one_line_diff(path, lineno, old_line, new_line):
         tofile=f"{path}:{lineno} (suggested)"))
 
 
+def _py_hashlib_aliases(lines):
+    """Return module names bound to Python's `hashlib`."""
+    aliases = ["hashlib"]
+    seen = {"hashlib"}
+    found = []
+    try:
+        tree = ast.parse("".join(lines))
+    except SyntaxError:
+        for ln in lines:
+            code = ln.split("#", 1)[0]
+            for m in re.finditer(r"\bhashlib\s+as\s+([A-Za-z_]\w*)", code):
+                found.append(m.group(1))
+    else:
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "hashlib" and alias.asname:
+                        found.append(alias.asname)
+    for name in found:
+        if name not in seen:
+            seen.add(name)
+            aliases.append(name)
+    return aliases
+
+
+def _rewrite_weak_hash_call(raw, alg, aliases, ignore_case=False):
+    mods = "|".join(re.escape(a) for a in aliases)
+    alg_pat = f"(?i:{alg})" if ignore_case else alg
+    pat = (
+        rf"(?<![\w.])((?:{mods})\.){alg_pat}\b"
+        rf"|(?<![\w.]){alg_pat}(?=\s*[.(])"
+        rf"|(?<=['\"]){alg_pat}(?=['\"])"
+    )
+    return re.sub(pat, lambda m: (m.group(1) or "") + "sha256", raw)
+
+
 def suggest_fix(finding, lines, lang=None):
     """Return (old_line, new_line, note) or None if no safe suggestion.
 
@@ -15248,21 +15284,20 @@ def suggest_fix(finding, lines, lang=None):
                      "SecureRandom.random_number(", raw)
         return raw, new, "needs: require 'securerandom'"
     if rid == "CRY001" and "md5" in raw:
-        # Only the function reference: hashlib.md5, a package call such as
-        # md5.New(), md5(...), or a 'md5' literal. Never identifiers that
-        # merely contain md5 (md5_hash) or attribute names (self.md5).
-        new = re.sub(r"(?<=hashlib\.)md5\b"
-                     r"|(?<![\w.])md5(?=\s*[.(])"
-                     r"|(?<=['\"])md5(?=['\"])", "sha256", raw)
-        return raw, new, ("mechanical rename only — for passwords use "
-                         "bcrypt/argon2, not SHA-256")
+        # Only the function reference: hashlib (or its alias) + .md5, a
+        # package/bare call such as md5.New(), md5(...), or a 'md5' literal.
+        # Never identifiers that merely contain md5 or unrelated obj.md5.
+        aliases = _py_hashlib_aliases(lines) if lang == "py" else ["hashlib"]
+        new = _rewrite_weak_hash_call(raw, "md5", aliases)
+        if new != raw:
+            return raw, new, ("mechanical rename only — for passwords use "
+                              "bcrypt/argon2, not SHA-256")
     if rid == "CRY002" and "sha1" in raw:
-        new = re.sub(r"(?<=hashlib\.)sha1\b"
-                     r"|(?<![\w.])sha1(?=\s*[.(])"
-                     r"|(?<=['\"])sha1(?=['\"])", "sha256", raw,
-                     flags=re.IGNORECASE)
-        return raw, new, ("mechanical rename only — for passwords use "
-                         "bcrypt/argon2, not SHA-256")
+        aliases = _py_hashlib_aliases(lines) if lang == "py" else ["hashlib"]
+        new = _rewrite_weak_hash_call(raw, "sha1", aliases, ignore_case=True)
+        if new != raw:
+            return raw, new, ("mechanical rename only — for passwords use "
+                              "bcrypt/argon2, not SHA-256")
     if rid == "DBG001" and "debug=True" in raw:
         return raw, raw.replace("debug=True", "debug=False"), None
     if rid == "DBG001" and "DEBUG = True" in raw:
@@ -15456,7 +15491,7 @@ def print_fix_dry(findings, files_lines, lang=None):
         if not lines:
             continue
         sug = suggest_fix(f, lines, lang)
-        if not sug:
+        if not sug or sug[0].rstrip("\n") == sug[1].rstrip("\n"):
             continue
         any_fix = True
         old, new, note = sug
