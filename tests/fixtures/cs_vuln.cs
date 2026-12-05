@@ -84,6 +84,14 @@ public class Vulnerable
         var apiToken = "Zx9kQ2mV7pL4tR8wB3nF6yH1cJ5dG0sA"; // SEC005
     }
 
+    public void ConfigureApp(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args); // HDR001: no headers set
+        var app = builder.Build();
+        app.MapGet("/", () => "Hello World");
+        app.Run();
+    }
+
     public static void Main(string[] args)
     {
         var input = Console.ReadLine(); // tainted

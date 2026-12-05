@@ -6,6 +6,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **HDR001 ported to C# (fixes #467)** — a minimal-API ASP.NET Core
+  app (`WebApplication.CreateBuilder` / `Create` / `new
+  WebApplicationBuilder` plus `app.Run` / `RunAsync`) with no
+  security-header protection anywhere now fires HDR001 (medium) once,
+  at the builder line. `app.UseHsts()`, NWebsec's `UseSecurityHeaders`,
+  or middleware setting a baseline header (CSP / X-Frame-Options /
+  X-Content-Type-Options / HSTS) silences it, as does a file that only
+  defines controllers or never starts the app. C# fixtures extended
+  and covered by selftest; `scan --rules` lists HDR001 with `cs`;
+  `CACHE_VERSION` 23.
+
 - **EXC001 ported to Go (fixes #361)** — an empty `if err != nil {}`
   block (or one holding only comments) now fires EXC001 (medium,
   CWE-703), mirroring the Python/JS/PHP empty-catch behaviour. Named
@@ -27,7 +38,6 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   non-upload params. Ruby fixtures extended and covered by
   selftest; `scan --rules` lists UPL001 with `rb`;
   `CACHE_VERSION` 24.
-
 - **CRY007 (fixes #484)** — flags an explicitly low bcrypt/argon2
   cost factor: `bcrypt.gensalt(rounds=N)` / `bcrypt.hash(pw, N)` /
   `BCrypt.HashPassword(pw, N)` with N < 10 (high at N <= 4, medium

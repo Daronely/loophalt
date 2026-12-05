@@ -333,7 +333,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001"},
@@ -391,7 +391,7 @@ PINNED_MATRIX = {
     ("EVAL002", "js"), ("EVAL003", "php"), ("EVAL004", "rb"), ("EVAL005", "js"),
     ("EVAL006", "py"), ("EVAL008", "js"), ("EVAL009", "php"), ("EXC001", "go"), ("EXC001", "js"), ("EXC001", "php"), ("EXC001", "py"), ("EXTRACT001", "js"), ("EXTRACT001", "py"),
     ("HDR001", "go"), ("HDR001", "js"), ("HDR001", "php"), ("HDR001", "py"),
-    ("JWT001", "go"), ("JWT001", "js"), ("JWT001", "php"), ("JWT001", "py"),
+    ("HDR001", "cs"), ("JWT001", "go"), ("JWT001", "js"), ("JWT001", "php"), ("JWT001", "py"),
     ("JWT002", "go"), ("JWT002", "js"), ("JWT002", "php"), ("JWT002", "py"),
     ("JWT002", "rb"), ("KUB001", "yaml"), ("KUB002", "yaml"), ("KUB003", "yaml"),
     ("KUB004", "yaml"), ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"),
@@ -2141,6 +2141,87 @@ class TestFixtures(unittest.TestCase):
                                 "    return $a + $b;\n"
                                 "}\n"), [],
                          "PHP file handling no requests must stay silent")
+
+    def test_issue467_hdr001_cs(self):
+        """Issue #467: HDR001 ports to C# — a minimal-API Program.cs
+        that builds the app (WebApplication.CreateBuilder / Create /
+        new WebApplicationBuilder) and starts it (app.Run / RunAsync)
+        with no security-header protection anywhere fires HDR001
+        exactly once, at the builder line. app.UseHsts(), NWebsec's
+        UseSecurityHeaders, or middleware setting a baseline header
+        silences it, as does a file that only defines controllers or
+        never starts the app."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+
+        def hdr001(source):
+            with tempfile.NamedTemporaryFile(
+                    suffix=".cs", mode="w", delete=False) as tmp:
+                tmp.write(source)
+                path = tmp.name
+            try:
+                return [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "HDR001"]
+            finally:
+                os.unlink(path)
+
+        bare = ("var builder = WebApplication.CreateBuilder(args);\n"
+                "var app = builder.Build();\n"
+                "app.MapGet(\"/\", () => \"Hello World\");\n"
+                "app.Run();\n")
+        hits = hdr001(bare)
+        self.assertEqual(len(hits), 1,
+                         "bare ASP.NET Core app must fire HDR001 exactly once")
+        self.assertEqual(hits[0].line, 1,
+                         "HDR001 must report at the builder line")
+        self.assertEqual(hits[0].severity, "medium")
+        # WebApplication.Create / RunAsync and new WebApplicationBuilder
+        # are the same entrypoint shape.
+        self.assertEqual(len(hdr001(
+            "var app = WebApplication.Create(args);\n"
+            "await app.RunAsync();\n")), 1,
+            "WebApplication.Create + RunAsync must fire HDR001 once")
+        self.assertEqual(len(hdr001(
+            "var builder = new WebApplicationBuilder();\n"
+            "var app = builder.Build();\n"
+            "app.Run();\n")), 1,
+            "new WebApplicationBuilder + Run must fire HDR001 once")
+        # app.UseHsts() plus a CSP-setting middleware silences the rule.
+        self.assertEqual(hdr001(
+            "var builder = WebApplication.CreateBuilder(args);\n"
+            "var app = builder.Build();\n"
+            "app.UseHsts();\n"
+            "app.Use(async (context, next) =>\n"
+            "{\n"
+            "    context.Response.Headers[\"Content-Security-Policy\"] = "
+            "\"default-src 'self'\";\n"
+            "    await next();\n"
+            "});\n"
+            "app.Run();\n"), [],
+            "ASP.NET app with UseHsts and CSP middleware must stay silent")
+        # NWebsec's UseSecurityHeaders counts as protection too.
+        self.assertEqual(hdr001(
+            "var builder = WebApplication.CreateBuilder(args);\n"
+            "var app = builder.Build();\n"
+            "app.UseSecurityHeaders();\n"
+            "app.Run();\n"), [],
+            "ASP.NET app using NWebsec must stay silent")
+        # A file that only defines controllers is not a served app.
+        self.assertEqual(hdr001(
+            "using Microsoft.AspNetCore.Mvc;\n"
+            "[ApiController]\n"
+            "public class UsersController : ControllerBase\n"
+            "{\n"
+            "    [HttpGet]\n"
+            "    public IActionResult Get() => Ok(\"hi\");\n"
+            "}\n"), [],
+            "controllers-only C# file must stay silent")
+        # An app that is built but never started is not served either.
+        self.assertEqual(hdr001(
+            "var builder = WebApplication.CreateBuilder(args);\n"
+            "var app = builder.Build();\n"
+            "app.MapGet(\"/\", () => \"Hello World\");\n"), [],
+            "ASP.NET app that never starts must stay silent")
 
     def test_issue368_dos001_unbounded_body_read(self):
         """Issue #368: DOS001 — io.ReadAll / ioutil.ReadAll on a
@@ -8540,14 +8621,18 @@ class TestCache(unittest.TestCase):
         PATH001/PATH002 started checking Flask send_file /
         send_from_directory (issue #487) and REDOS002 was
         ported to Ruby (issue #294), and to 23 when AUTH001 was
-        ported to PHP (issue #164), and to 24 when UPL001 was
+        ported to PHP (issue #164) and HDR001 was ported
+        to C# (issue #467), and to 24 when UPL001 was
         ported to Ruby (issue #296), and to 25 when EXC001 was
-        ported to Go (issue #361); the version-3
+        ported to Go (issue #361), and to 26 when the HDR001 C#
+        port and the EXC001 Go port landed together
+        (issues #467 and #361); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 25,
-                         "CACHE_VERSION must be 25 after the EXC001 Go port (issue #361)")
+        self.assertEqual(loophalt.CACHE_VERSION, 26,
+                         "CACHE_VERSION must be 26 after the HDR001 C# port (issue #467) "
+                         "and the EXC001 Go port (issue #361) landed together")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

@@ -53,6 +53,23 @@ public class Clean
         var safeUser = users.Find(Builders<User>.Filter.Eq(u => u.Id, "507f1f77bcf86cd799439011")).FirstOrDefault();
         var doc = BsonDocument.Parse("{ \"_id\": \"507f1f77bcf86cd799439011\" }");
     }
+
+    public void ConfigureApp(string[] args)
+    {
+        // HDR001-safe: HSTS plus middleware setting the baseline headers.
+        var builder = WebApplication.CreateBuilder(args);
+        var app = builder.Build();
+        app.UseHsts();
+        app.Use(async (context, next) =>
+        {
+            context.Response.Headers["Content-Security-Policy"] = "default-src 'self'";
+            context.Response.Headers["X-Frame-Options"] = "DENY";
+            context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            await next();
+        });
+        app.MapGet("/", () => "Hello World");
+        app.Run();
+    }
 }
 
 // AUTH001 clean: authorized controller on a sensitive route
