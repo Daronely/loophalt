@@ -3430,6 +3430,33 @@ class TestFixtures(unittest.TestCase):
                         [f["rule_id"] for f in data["findings"]], [rule],
                         f"{name} was not scanned as expected")
 
+    def test_pyi_stub_files_are_scanned_as_python(self):
+        """Issue #576: a hardcoded secret in a .pyi stub was skipped.
+
+        `.pyi` was missing from LANG_BY_EXT, so the file was never read.
+        Both shapes matter: a declaration with a literal default is a real
+        credential, while a bare signature has nothing to report.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            secret = os.path.join(tmp, "secret.pyi")
+            with open(secret, "w") as fh:
+                fh.write('AWS_KEY: str = "AKIAABCDEFGHIJKLMNOP"\n')
+            pure = os.path.join(tmp, "pure.pyi")
+            with open(pure, "w") as fh:
+                fh.write("def add(a: int, b: int) -> int: ...\n")
+
+            _code, data = scan_json(secret)
+            self.assertEqual([f["rule_id"] for f in data["findings"]],
+                             ["SEC004"],
+                             ".pyi stub with a hardcoded key was not scanned")
+            self.assertEqual(data["summary"]["files_scanned"], 1)
+
+            _code, data = scan_json(pure)
+            self.assertEqual(data["findings"], [],
+                             "a declaration-only stub should report nothing")
+            self.assertEqual(data["summary"]["files_scanned"], 1,
+                             "the stub should still count as scanned")
+
     def test_leaves_non_source_files_alone(self):
         """Issue #226: sniffing a shebang must not drag in files that
         are not source — a README, a Makefile and a shell script stay
