@@ -106,7 +106,9 @@ VERSION = "1.4.0"
 # v27: CRLF002 is a new rule for PHP mail() header injection (issue
 # #486), so previously silent mail() sinks are now reported and caches
 # need rescanning.
-CACHE_VERSION = 27
+# v28: EXC001 now checks C# files (issue #592), so previously silent empty
+# catch blocks are now reported and caches need rescanning.
+CACHE_VERSION = 28
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -11888,6 +11890,16 @@ _PHP_EMPTY_CATCH = re.compile(
     r"(?<=\})" + _PHP_TRIVIA + r"(?P<clause>catch)" + _PHP_TRIVIA
     + r"\([^()]*\)" + _PHP_TRIVIA
     + r"\{" + _PHP_TRIVIA + r"\}", re.IGNORECASE)
+# C#: `} catch { }`, `} catch (Exception) { }`, `} catch (Exception ex) { }`.
+# C# uses `//` and `/* */` comments like JS, so the JS trivia class fits. A
+# `when (...)` filter narrows the catch and is left silent on purpose (issue
+# #592 recommends it as a fix), which falls out of the pattern: after the
+# optional exception list the next token must be the empty block.
+_CS_EMPTY_CATCH = re.compile(
+    r"\}" + _JS_TRIVIA + r"(?P<clause>catch)" + _JS_TRIVIA
+    + r"(?:\([^()]*\)" + _JS_TRIVIA + r")?" + _JS_EMPTY_BLOCK)
+
+
 # Go: `if err != nil {}` — the error check whose body is empty or
 # comment-only. The error variable is `err` or a named variant
 # (`err2`, `readErr`, ...); an optional init statement
@@ -12043,7 +12055,7 @@ def rule_EXC001(ctx):
                 "Handle the error, return it, or at minimum log it "
                 "with enough context to debug later."))
         return out
-    if ctx.lang in ("js", "php"):
+    if ctx.lang in ("js", "php", "cs"):
         # Only an empty body (whitespace or comments) counts, so a catch
         # that logs, rethrows or handles the error stays silent. The
         # finding goes on the line of the `catch` keyword.
@@ -12054,7 +12066,8 @@ def rule_EXC001(ctx):
                 line_starts.append(pos + 1)
         if ctx.lang == "php":
             text = _php_mask_strings_and_comments(text)
-        pat = _JS_EMPTY_CATCH if ctx.lang == "js" else _PHP_EMPTY_CATCH
+        pat = {"js": _JS_EMPTY_CATCH, "php": _PHP_EMPTY_CATCH,
+               "cs": _CS_EMPTY_CATCH}[ctx.lang]
         for m in pat.finditer(text):
             at = m.start("clause") if m.group("clause") else m.start("method")
             out.append(ctx.hit(
@@ -12773,7 +12786,7 @@ RULES = [
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py", "rb"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
-    ("EXC001", ("py", "js", "php", "go"), rule_EXC001),
+    ("EXC001", ("py", "js", "php", "go", "cs"), rule_EXC001),
     ("ASSERT001", ("py", "php"), rule_ASSERT001),
     ("CLEAR001", ("js", "py", "go", "php", "rb"), rule_CLEAR001),
     ("DOCK001", ("docker",), rule_DOCK001),
