@@ -405,6 +405,24 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Bug fixes
 
+- **Stdin scan review fixes (follow-up to #417)** — the CodeRabbit /
+  Sourcery findings that went into main with the merged stdin scan
+  are fixed: the piped read is now bounded by `--max-size` (at most
+  one byte past the cap is ever read); `--diff` + `scan -` exits 2
+  instead of silently dropping every finding; a baseline written
+  from a file now matches the same content piped through stdin with
+  that file's name; the language is never inferred from a shebang on
+  the file at `--stdin-filename`; `--fix-dry` no longer reads that
+  file off disk (a FIFO filename blocked forever) and suggests the
+  fix in the piped language (a Ruby TLS002 finding now gets
+  `"TLSv1_2"`, not the Python `"TLSv1.2"`); an excluded or
+  `.loophaltignore`d filename and binary piped input are skipped
+  like a file scan; and SARIF reports stdin findings under the
+  valid URI `stdin` instead of `<stdin>`. Nine new selftest cases
+  cover the fixes, including a language-distinguishing
+  `--stdin-lang` precedence test (the old one passed even when the
+  flag was ignored).
+
 - **`--write-baseline` is rejected on stdin (fixes #495)** — `scan - --write-baseline` stored paths relative to a directory named `-`, so a later scan of the real file still reported every finding and the command had printed "Baseline written". The combination now exits 2 with a clear message and writes nothing. File and directory scans are unchanged.
 
 - **`--diff` now sees untracked files** (fixes #490): `--diff REF`
