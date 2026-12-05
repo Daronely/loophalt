@@ -46,6 +46,10 @@ inputs:
     description: "Only report findings on lines changed vs the given git ref (e.g. origin/main) — for PR-scoped CI scans"
     required: false
     default: ""
+  history:
+    description: "Scan git history (all refs) for removed secrets instead of the working tree"
+    required: false
+    default: "false"
   write-baseline:
     description: "Scan, write all findings to this baseline file, exit 0"
     required: false
@@ -105,6 +109,7 @@ runs:
         SCAN_MAX_SIZE: ${{ inputs.max-size }}
         SCAN_CACHE: ${{ inputs.cache }}
         SCAN_DIFF: ${{ inputs.diff }}
+        SCAN_HISTORY: ${{ inputs.history }}
         SCAN_WRITE_BASELINE: ${{ inputs.write-baseline }}
         SCAN_HTML: ${{ inputs.html }}
         SCAN_JUNIT: ${{ inputs.junit }}
@@ -132,6 +137,9 @@ runs:
         fi
         if [ -n "$SCAN_DIFF" ]; then
           args+=(--diff "$SCAN_DIFF")
+        fi
+        if [ "$SCAN_HISTORY" = "true" ]; then
+          args+=(--history)
         fi
         if [ -n "$SCAN_WRITE_BASELINE" ]; then
           args+=(--write-baseline "$SCAN_WRITE_BASELINE")
