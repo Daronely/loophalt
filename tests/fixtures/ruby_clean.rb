@@ -241,3 +241,10 @@ end
 
 # Localhost-only WEBrick binds stay silent (BIND001).
 WEBrick::HTTPServer.new(:Port => 8080, :Host => '127.0.0.1')
+# SSTI001: fixed templates stay clean — only the data varies.
+ERB.new("Hello #{params[:name]}").result # safe: literal template, data only
+ERB.new("<p>Welcome</p>").result(binding) # safe: literal template
+render inline: "<b>Hello</b>" # safe: literal template
+render :show # safe: fixed template name
+render "users/index" # safe: fixed template name
+example = 'render inline: params[:body]' # safe: quoted example
