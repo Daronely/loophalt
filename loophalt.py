@@ -2476,46 +2476,53 @@ def _formatted_sites(lines, lang):
     sq = r"'(?:[^'\\]|\\.)*'"
     qstr = f"(?:{dq}|{sq})"
     eq = r"(?<![=!<>])=(?!=)"
+    # The (?<!\w) guard on every name (issue #489) keeps the search
+    # from retrying at each position inside a long run of word
+    # characters, where \w* backtracks to the end of the line
+    # looking for `=` -- O(n^2) on a 10 KB comment/string line that
+    # happens to contain the gate literals. Same guard as
+    # ASSIGN_PATTERNS; a match can only start where an identifier
+    # starts, which is also the name group 1 should capture.
     pats = {
         "js": [
-            rf"([A-Za-z_$][\w$]*)\s*{eq}\s*`[^`]*\$\{{",
-            rf"([A-Za-z_$][\w$]*)\s*{eq}\s*(?:{qstr}|`[^`]*`)\s*\+\s*(?![\s'\"`])",
-            rf"([A-Za-z_$][\w$]*)\s*{eq}\s*[A-Za-z_$][\w$.\[\]()]*\s*\+\s*['\"`]",
+            rf"(?<![\w$])([A-Za-z_$][\w$]*)\s*{eq}\s*`[^`]*\$\{{",
+            rf"(?<![\w$])([A-Za-z_$][\w$]*)\s*{eq}\s*(?:{qstr}|`[^`]*`)\s*\+\s*(?![\s'\"`])",
+            rf"(?<![\w$])([A-Za-z_$][\w$]*)\s*{eq}\s*[A-Za-z_$][\w$.\[\]()]*\s*\+\s*['\"`]",
         ],
         "py": [
-            rf"([A-Za-z_]\w*)\s*{eq}\s*f['\"]",
-            rf"([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*%\s*(?:\(|\w)",
-            rf"([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\.format\s*\(",
-            rf"([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\+\s*(?![\s'\"])",
-            rf"([A-Za-z_]\w*)\s*{eq}\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*['\"]",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*f['\"]",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*%\s*(?:\(|\w)",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\.format\s*\(",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\+\s*(?![\s'\"])",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*['\"]",
         ],
         "go": [
-            rf"([A-Za-z_]\w*)\s*(?::=|{eq})\s*fmt\.Sprintf\s*\(",
-            rf"([A-Za-z_]\w*)\s*(?::=|{eq})\s*(?:{dq}|`[^`]*`)\s*\+\s*(?![\s\"`])",
-            rf"([A-Za-z_]\w*)\s*(?::=|{eq})\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*[\"`]",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*(?::=|{eq})\s*fmt\.Sprintf\s*\(",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*(?::=|{eq})\s*(?:{dq}|`[^`]*`)\s*\+\s*(?![\s\"`])",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*(?::=|{eq})\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*[\"`]",
         ],
         "php": [
-            rf"(\$[A-Za-z_]\w*)\s*{eq}\s*\"[^\"]*\$",
-            rf"(\$[A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\.\s*(?![\s'\"])",
-            rf"(\$[A-Za-z_]\w*)\s*{eq}\s*\$[A-Za-z_]\w*(?:->\w+|\[\s*['\"]?\w+['\"]?\s*\])*\s*\.\s*['\"]",
+            rf"(?<!\w)(\$[A-Za-z_]\w*)\s*{eq}\s*\"[^\"]*\$",
+            rf"(?<!\w)(\$[A-Za-z_]\w*)\s*{eq}\s*{qstr}\s*\.\s*(?![\s'\"])",
+            rf"(?<!\w)(\$[A-Za-z_]\w*)\s*{eq}\s*\$[A-Za-z_]\w*(?:->\w+|\[\s*['\"]?\w+['\"]?\s*\])*\s*\.\s*['\"]",
         ],
         # C#: $"..." interpolation, string.Format(...), and "..." + var
         # concatenation. `var`/`string` prefixes are skipped by the
         # search, which lands on the variable name.
         "cs": [
-            rf"([A-Za-z_]\w*)\s*{eq}\s*\$\"[^\"]*\{{",
-            rf"([A-Za-z_]\w*)\s*{eq}\s*(?:string|String)\.Format\s*\(",
-            rf"([A-Za-z_]\w*)\s*{eq}\s*(?:{dq})\s*\+\s*(?![\s\"])",
-            rf"([A-Za-z_]\w*)\s*{eq}\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*\"",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*\$\"[^\"]*\{{",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*(?:string|String)\.Format\s*\(",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*(?:{dq})\s*\+\s*(?![\s\"])",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*{eq}\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*\"",
         ],
         # Rust: format!(...) and string concat with + (String + &str).
         # Also "<lit>".to_string() / String::from("<lit>") + &var, where
         # the owned literal hides the concat from the plain patterns.
         "rs": [
-            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*format!\s*\(",
-            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:{dq}|`[^`]*`)\s*\+\s*(?![\s\"`])",
-            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*[\"`]",
-            rf"([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:{dq}\s*\.\s*(?:to_string|to_owned)\s*\(\s*\)|String::from\s*\(\s*{dq}\s*\))\s*\+\s*(?![\s\"`])",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*format!\s*\(",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:{dq}|`[^`]*`)\s*\+\s*(?![\s\"`])",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*[A-Za-z_][\w.\[\]()]*\s*\+\s*[\"`]",
+            rf"(?<!\w)([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*(?:{dq}\s*\.\s*(?:to_string|to_owned)\s*\(\s*\)|String::from\s*\(\s*{dq}\s*\))\s*\+\s*(?![\s\"`])",
         ],
     }
     if lang == "rb":

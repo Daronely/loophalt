@@ -431,6 +431,19 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Performance
 
+- **`_formatted_sites` no longer quadratic on long lines (fixes
+  #489)** — the formatted-string assignment patterns shared an
+  unanchored `NAME\s*=` prefix, so on a long line that happened to
+  contain the pre-filter's gate literals (e.g. a 10 KB comment or
+  string literal containing `=` and `f`) the search retried at every
+  position inside a run of word characters and `\w*` backtracked to
+  the end of the line each time: ~2 s at 10 KB, ~50 s at 50 KB.
+  Every pattern now carries the same `(?<!\w)` identifier-start
+  guard `ASSIGN_PATTERNS` got for this issue, so a match can only
+  start where an identifier starts; the same 50 KB lines now take
+  milliseconds and formatted-string detection is unchanged
+  (selftest `TestIssue489FormattedSitesLongLine`).
+
 - **Minified / very long lines scan ~2.7x faster (fixes #141)** — a
   983 KB one-line JS bundle took ~3.6 s and now takes ~1.3 s on the
   same machine, with findings byte-identical on the full fixture
