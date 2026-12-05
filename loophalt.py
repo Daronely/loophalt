@@ -108,7 +108,9 @@ VERSION = "1.4.0"
 # need rescanning.
 # v28: EXC001 now checks C# files (issue #592), so previously silent empty
 # catch blocks are now reported and caches need rescanning.
-CACHE_VERSION = 28
+# v29: CRY007 now checks PHP files (issue #589), so previously silent
+# password_hash() calls with a low cost are now reported.
+CACHE_VERSION = 29
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -5633,6 +5635,43 @@ def rule_CRY007(ctx):
                             "to brute-force than the recommended minimum.",
                             "Raise the cost: bcrypt.hash(pw, 12) or higher "
                             "(OWASP recommends at least 10)."))
+        elif ctx.lang == "php":
+            # PHP's password_hash() with an explicit low cost. The option array
+            # may sit on the same line as the call or on the next line of the
+            # same statement, so the cost is looked for on this line and the
+            # following one.
+            if re.search(r"\bpassword_hash\s*\(", line):
+                # Collect the whole statement: the option array is often on a
+                # later line of the same call. Stop at the first closing
+                # `);`, capped so a malformed file cannot pull in a later,
+                # unrelated call.
+                window_lines = [line]
+                if ");" not in line:
+                    for nxt in ctx.lines[i:i + 5]:
+                        window_lines.append(nxt)
+                        if ");" in nxt:
+                            break
+                window = " ".join(window_lines)
+                if "PASSWORD_BCRYPT" in window:
+                    cm = re.search(r"['\"]cost['\"]\s*=>\s*(\d+)", window)
+                    if cm:
+                        n = int(cm.group(1))
+                        if n < 10:
+                            severity = "high" if n <= 4 else "medium"
+                            reason = (
+                                "A bcrypt hash with a trivial cost factor is "
+                                "barely better than a fast hash — 2^4 "
+                                "iterations fall to brute force on modern "
+                                "hardware." if n <= 4 else
+                                "A bcrypt hash with a low cost factor is "
+                                "cheaper to brute-force than the recommended "
+                                "minimum.")
+                            out.append(ctx.hit(
+                                "CRY007", severity,
+                                f"bcrypt cost factor {n} (below the "
+                                f"recommended minimum of 10)", i, reason,
+                                "Raise the cost: password_hash($pw, "
+                                "PASSWORD_BCRYPT, ['cost' => 12])."))
         elif ctx.lang == "cs":
             m = re.search(
                 r"\bBCrypt\.HashPassword\s*\(\s*[^,]+,\s*"
@@ -12727,7 +12766,7 @@ RULES = [
     ("CRY001", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY001),
     ("CRY002", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY002),
     ("CRY006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY006),
-    ("CRY007", ("js", "py", "cs"), rule_CRY007),
+    ("CRY007", ("js", "py", "cs", "php"), rule_CRY007),
     ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),

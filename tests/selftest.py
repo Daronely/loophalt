@@ -311,7 +311,7 @@ EXPECTED = {
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
                    "ZIP001", "NOSQL001", "CLEAR001", "EXC001"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
-    "php_vuln.php": {"SEC006", "SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
+    "php_vuln.php": {"CRY007", "SEC006", "SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
@@ -356,7 +356,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-05 against current main (303 of 316 supported pairs).
+# 2026-12-05 against current main (304 of 317 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -392,7 +392,7 @@ PINNED_MATRIX = {
     ("CRY005", "js"), ("CRY005", "php"), ("CRY005", "py"), ("CRY006", "cs"),
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
     ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "js"),
-    ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
+    ("CRY007", "php"), ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
     ("CSRF001", "py"), ("DBG001", "go"), ("DBG001", "js"), ("DBG001", "php"),
     ("DBG001", "py"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
@@ -8834,16 +8834,17 @@ class TestCache(unittest.TestCase):
         port and the EXC001 Go port landed together
         (issues #467 and #361), and to 27 when CRLF002 was
         added for PHP mail() header injection (issue #486), and to 28
-        when EXC001 was ported to C# (issue #592); the
+        when EXC001 was ported to C# (issue #592), and to 29 when
+        CRY007 was ported to PHP (issue #589); the
         version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 28,
-                         "CACHE_VERSION must be 28 after the EXC001 C# port "
-                         "(issue #592) landed on top of CRLF002 (issue #486), "
-                         "the HDR001 C# port (issue #467) and the EXC001 Go "
-                         "port (issue #361)")
+        self.assertEqual(loophalt.CACHE_VERSION, 29,
+                         "CACHE_VERSION must be 29 after the CRY007 PHP port "
+                         "(issue #589) landed on top of the EXC001 C# port "
+                         "(issue #592), CRLF002 (issue #486), the HDR001 C# "
+                         "port (issue #467) and the EXC001 Go port (#361)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.

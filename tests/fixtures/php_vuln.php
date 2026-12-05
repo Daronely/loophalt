@@ -199,3 +199,6 @@ try {
 
 <?php // SEC006: a provider token in a known leaked format
 $leakedProviderToken = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+<?php // CRY007: bcrypt with a trivial cost factor
+$weakHash = password_hash($pw, PASSWORD_BCRYPT, ['cost' => 4]);

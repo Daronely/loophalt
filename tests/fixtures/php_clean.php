@@ -137,3 +137,12 @@ try {
 } catch (Exception $e) {
     throw $e;
 }
+
+// CRY007 clean: a recommended cost, no explicit cost, and a multi-line call
+$strongHash = password_hash($pw, PASSWORD_BCRYPT, ['cost' => 12]);
+$defaultHash = password_hash($pw, PASSWORD_BCRYPT);
+$multiLineHash = password_hash(
+    $pw,
+    PASSWORD_BCRYPT,
+    ['cost' => 12]
+);
