@@ -276,3 +276,6 @@ app.get('/plugin', (req, res) => {
   const concat = require('./plugins/' + name); // EVAL008 (concatenated)
   res.send('ok');
 });
+
+// SEC006: a provider token in a known leaked format
+const leakedProviderToken = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";

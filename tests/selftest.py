@@ -280,7 +280,7 @@ def validate_sarif(sarif, testcase):
 # rule -> fixtures that must trigger it (subset assertion: each listed rule
 # must appear at least once in the fixture's findings)
 EXPECTED = {
-    "js_vuln.js": {"EXC001", "SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
+    "js_vuln.js": {"SEC006", "EXC001", "SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
                    "CMD001", "EVAL001", "EVAL002", "JWT001", "CORS001", "TLS001",
                    "ERR001", "RAND001", "SSRF001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
@@ -291,7 +291,7 @@ EXPECTED = {
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
-    "py_vuln.py": {"SEC001", "SEC002", "SQLI002", "CMD002", "SSRF001", "TLS001",
+    "py_vuln.py": {"SEC006", "SEC001", "SEC002", "SQLI002", "CMD002", "SSRF001", "TLS001",
                    "PATH001", "EVAL001", "EVAL006", "RAND002", "CRY001", "CRY002",
                    "AUTH001", "DBG001", "ERR001",
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
@@ -303,7 +303,7 @@ EXPECTED = {
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
     "k8s_vuln.yaml": {"KUB001", "KUB002", "KUB003", "KUB004"},
-    "go_vuln.go": {"SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
+    "go_vuln.go": {"SEC006", "SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
@@ -311,7 +311,7 @@ EXPECTED = {
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
                    "ZIP001", "NOSQL001", "CLEAR001", "EXC001"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
-    "php_vuln.php": {"SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
+    "php_vuln.php": {"SEC006", "SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LDAP001",
@@ -328,11 +328,11 @@ EXPECTED = {
     "v2_vuln.php": {"SSTI001", "COOKIE001", "TLS003", "CORS002", "CRLF001",
                     "CMP001", "RAND004", "HDR001"},
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
-    "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
+    "ruby_vuln.rb": {"SEC006", "CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
                      "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
-    "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
+    "cs_vuln.cs": {"SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
@@ -356,8 +356,8 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-05 against current main (297 of 316 supported pairs).
-# EXEMPT_MATRIX lists the 19 supported pairs that never fire on any
+# 2026-12-05 against current main (303 of 316 supported pairs).
+# EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
@@ -426,7 +426,9 @@ PINNED_MATRIX = {
     ("SEC003", "py"), ("SEC003", "rb"), ("SEC003", "rs"), ("SEC004", "cs"), ("SEC004", "go"),
     ("SEC004", "js"), ("SEC004", "php"), ("SEC004", "py"), ("SEC004", "rb"),
     ("SEC004", "rs"), ("SEC005", "cs"), ("SEC005", "go"), ("SEC005", "js"), ("SEC005", "php"),
-    ("SEC005", "py"), ("SEC005", "rb"), ("SEC005", "rs"), ("SEC006", "rs"),
+    ("SEC005", "py"), ("SEC005", "rb"), ("SEC005", "rs"),
+    ("SEC006", "cs"), ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"),
+    ("SEC006", "py"), ("SEC006", "rb"), ("SEC006", "rs"),
     ("SQLI001", "js"), ("SQLI002", "py"), ("SQLI003", "go"), ("SQLI004", "php"),
     ("SQLI005", "rb"), ("SQLI006", "cs"), ("SQLI007", "rs"), ("SSH001", "py"),
     ("SSRF001", "go"), ("SSRF001", "js"), ("SSRF001", "php"), ("SSRF001", "py"),
@@ -447,11 +449,9 @@ PINNED_MATRIX = {
 
 EXEMPT_MATRIX = {
     ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"), ("BIND001", "py"),
-    ("PERM001", "go"),
-    ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"), ("PERM001", "rb"),
-    ("SEC006", "cs"),
-    ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"), ("SEC006", "py"),
-    ("SEC006", "rb"), ("SSH001", "go"), ("SSH001", "js"), ("SSH001", "php"), ("SSH001", "rb"),
+    ("PERM001", "go"), ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"),
+    ("PERM001", "rb"), ("SSH001", "go"), ("SSH001", "js"), ("SSH001", "php"),
+    ("SSH001", "rb"),
 }
 
 
@@ -468,6 +468,27 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
         return findings
+
+    def test_sec006_documentation_placeholder_stays_silent(self):
+        """A doc placeholder is not a live credential (issue #585)."""
+        for suffix, code in (
+            (".js", 'const token = "ghp_your_token_here";'),
+            (".py", 'token = "ghp_your_token_here"'),
+            (".go", 'var token = "ghp_your_token_here"'),
+            (".php", '<?php $token = "ghp_your_token_here";'),
+            (".rb", 'token = "ghp_your_token_here"'),
+            (".cs", 'var token = "ghp_your_token_here";'),
+        ):
+            found = [f for f in self._scan_source(code, suffix)
+                     if f["rule_id"] == "SEC006"]
+            self.assertEqual(found, [], suffix)
+
+    def test_sec006_fires_on_a_full_length_token(self):
+        """The counterpart: the shape the fixtures now carry does fire."""
+        code = 'token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"'
+        found = [f for f in self._scan_source(code, ".py")
+                 if f["rule_id"] == "SEC006"]
+        self.assertEqual([f["severity"] for f in found], ["critical"])
 
     def test_python_import_lists_enable_import_gated_rules(self):
         rules = [
@@ -1254,11 +1275,13 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 72)
+        # 74 = 72 before the SEC006 fixture line (issue #585) plus the two
+        # findings that line adds: SEC006 (critical) and SEC005 (medium).
+        self.assertEqual(len(lines), 74)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 48)
-        self.assertEqual(len(warnings), 24)
+        self.assertEqual(len(errors), 49)
+        self.assertEqual(len(warnings), 25)
         for line in lines:
             self.assertRegex(
                 line,
@@ -1291,7 +1314,9 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        self.assertEqual(len(lines), 48)
+        # 49: the SEC006 fixture line adds one critical finding; its SEC005
+        # companion is medium and is filtered out here.
+        self.assertEqual(len(lines), 49)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_severity_filters_whole_run(self):

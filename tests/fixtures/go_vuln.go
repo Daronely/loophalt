@@ -385,3 +385,6 @@ func readSwallowedReadErr() {
 	}
 	_ = data
 }
+
+// SEC006: a provider token in a known leaked format
+var leakedProviderToken = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
