@@ -47,6 +47,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   (rounds 12) and a non-numeric cost stay silent. Python, JS and C#
   fixtures extended and covered by selftest; `scan --rules` lists
   CRY007 with `js,py,cs`.
+- **CRLF002 — PHP mail() header injection (fixes #486)** — a new
+  rule (high, CWE-113) for PHP's `mail()`, whose 4th argument
+  (`$additional_headers`) is written verbatim into the SMTP message
+  headers: it fires when the headers argument is built from user
+  input — a tainted variable, a direct superglobal, concatenation
+  with a variable, or `"$var"` interpolation — and when a CR/LF
+  escape is concatenated into `$to`/`$subject` from user input. A
+  fixed literal headers string stays silent, as do calls with fewer
+  than four arguments and no CR/LF in `$to`/`$subject`. New
+  `mail_php.php` fixture covered by selftest; `scan --rules` lists
+  CRLF002 with `php`; `CACHE_VERSION` 27.
 
 - **REDOS002 ported to Ruby (fixes #294)** — `Regexp.new` /
   `Regexp.compile` now fire REDOS002 (high) when the pattern is

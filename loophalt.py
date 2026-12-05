@@ -103,7 +103,10 @@ VERSION = "1.4.0"
 # v26: HDR001 now checks C# files on top of the EXC001 Go port
 # (issues #467 and #361), so caches written by either side
 # need rescanning.
-CACHE_VERSION = 26
+# v27: CRLF002 is a new rule for PHP mail() header injection (issue
+# #486), so previously silent mail() sinks are now reported and caches
+# need rescanning.
+CACHE_VERSION = 27
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -10946,6 +10949,111 @@ def rule_CRLF001(ctx):
 
 
 # ---------------------------------------------------------------------------
+# CRLF002 — PHP mail() header injection
+# ---------------------------------------------------------------------------
+
+_MAIL_SINK = re.compile(r"(?<![\w>:])mail\s*\(")
+
+
+def _php_mail_dynamic(arg):
+    """True when a mail() argument is built from a variable.
+
+    Concatenation with a variable (`"From: " . $from`, `$from . "\r\n"`)
+    or interpolation of a variable inside a double-quoted string
+    (`"From: $from"` — single-quoted strings never interpolate in PHP).
+    A concatenation of two literals (`"a" . "b"`) is not dynamic, and
+    neither is a `$` that cannot start a variable (`"Price: $5"`).
+    """
+    if re.search(r"\.\s*\$[A-Za-z_{]|\$[A-Za-z_]\w*\s*\.", arg):
+        return True
+    return re.search(r'"[^"\n]*\$[A-Za-z_{]', arg) is not None
+
+
+def rule_CRLF002(ctx):
+    """PHP mail() header injection via a user-controlled argument.
+
+    mail()'s 4th argument ($additional_headers) is written verbatim
+    into the SMTP message headers, and CR/LF in $to/$subject splits
+    headers too — so a tainted or variable-built headers string, or a
+    CR/LF escape concatenated into $to/$subject, lets an attacker
+    inject Bcc: / Content-Type: headers (CWE-113). A fixed literal
+    headers string stays silent, as do calls with fewer than four
+    arguments and no CR/LF in $to/$subject.
+    """
+    if ctx.lang != "php":
+        return []
+    out = []
+    why = ("mail()'s $additional_headers argument is written verbatim "
+           "into the SMTP message headers, and CR/LF in $to or $subject "
+           "splits headers too — an attacker who controls any of them "
+           "injects whole new headers (Bcc:, Content-Type:) and turns "
+           "the application into a spam relay or a phishing sender.")
+    fix = ("Never build mail() headers from user input: use a fixed "
+           "From:/Reply-To: or an allowlist, and strip or reject CR and "
+           "LF in $to, $subject and any header value before calling "
+           "mail().")
+    for i, line in enumerate(ctx.lines, 1):
+        # Comment stripping comes first, so a sink named only in a
+        # comment stays silent.
+        code = _strip_line_comment(line, ("//", "#"))
+        matches = list(_MAIL_SINK.finditer(code))
+        if not matches:
+            continue
+        # _iter_call_args yields one argument string per mail( match on
+        # the raw line, in order — including matches inside strings —
+        # so only process the yields of matches that are real code.
+        real_idx = [j for j, m in enumerate(matches)
+                    if not _in_string(code, m.start(), "php")]
+        if not real_idx:
+            continue
+        yields = list(_iter_call_args(ctx.lines, i, r"(?<![\w>:])mail"))
+        for j in real_idx:
+            if j >= len(yields):
+                continue
+            args = yields[j]
+            parts = _split_top_level_args(args)
+            if not parts:
+                continue
+            hit_taint = None
+            # 4th argument: $additional_headers.
+            if len(parts) >= 4:
+                headers = parts[3].strip()
+                # is_string_literal() treats "From: $from" as a
+                # literal (it only rejects ${...}), so interpolation
+                # must be excluded explicitly.
+                if not (is_string_literal(headers)
+                        and "$" not in headers):
+                    taint_var, taint_src = ctx.flow(headers, i)
+                    if (taint_var or taint_src
+                            or _php_mail_dynamic(headers)):
+                        hit_taint = (taint_var, taint_src)
+            # 1st/2nd arguments: $to/$subject — only when a CR/LF
+            # escape (inside a double-quoted string; single quotes do
+            # not interpret \r\n) is concatenated into them.
+            if hit_taint is None:
+                for idx in (0, 1):
+                    if idx >= len(parts):
+                        continue
+                    arg = parts[idx]
+                    if not re.search(r'"[^"\n]*\\[rn]', arg):
+                        continue
+                    taint_var, taint_src = ctx.flow(arg, i)
+                    if (taint_var or taint_src
+                            or _php_mail_dynamic(arg)):
+                        hit_taint = (taint_var, taint_src)
+                        break
+            if hit_taint is not None:
+                taint_var, taint_src = hit_taint
+                out.append(ctx.hit(
+                    "CRLF002", "high",
+                    "PHP mail() header injection (user-controlled "
+                    "mail argument)", i,
+                    why, fix,
+                    taint=_taint_note(taint_var, taint_src, "mail()")))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # CMP — secrets compared with == / === (timing side channel)
 # ---------------------------------------------------------------------------
 
@@ -12567,7 +12675,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 115 rules
+# Rule registry — 116 rules
 
 # ---------------------------------------------------------------------------
 
@@ -12648,6 +12756,7 @@ RULES = [
     ("TLS005", ("cs",), rule_TLS005),
     ("CORS002", ("js", "py", "go", "php"), rule_CORS002),
     ("CRLF001", ("js", "py", "php", "rb"), rule_CRLF001),
+    ("CRLF002", ("php",), rule_CRLF002),
     ("CMP001", ("js", "py", "go", "php"), rule_CMP001),
     ("REDIR002", ("js",), rule_REDIR002),
     ("XXE002", ("js",), rule_XXE002),
@@ -12793,6 +12902,7 @@ RULE_CWE = {
     "HDR001": "CWE-693",
     "COOKIE001": "CWE-614",
     "CRLF001": "CWE-113",
+    "CRLF002": "CWE-113",
     "CMP001": "CWE-208",
 }
 
@@ -13139,7 +13249,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 115 rules, fired or not) stays fast. Returns {} when the file
+    all 116 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
