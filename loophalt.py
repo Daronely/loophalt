@@ -13616,6 +13616,25 @@ def _suppressed(line, rule_id):
     return rule_id.upper() in ids
 
 
+def _above_line_suppressed(line, rule_id):
+    """True when the line is a comment-only line carrying a loophalt
+    skip/ignore comment that covers this rule (issue #578).
+
+    The above-line (disable-next-line) form only counts on a line
+    that holds no code: everything before the marker must be
+    whitespace and/or comment syntax (#, //, /*, *, <!--, --). A
+    trailing suppression on a code line silences that line only --
+    without this check it leaked onto the next line's findings,
+    silently hiding real findings on consecutive lines."""
+    m = _SKIP_RE.search(line)
+    if not m:
+        return False
+    prefix = line[:m.start()].strip()
+    if prefix.strip("#/* \t-<>!"):
+        return False
+    return _suppressed(line, rule_id)
+
+
 # ---------------------------------------------------------------------------
 # Config file (.loophalt.json)
 # ---------------------------------------------------------------------------
@@ -14137,10 +14156,14 @@ def scan_lines(path, lang, lines, config=None):
     # (eslint disable-next-line style, issue #144). The two forms stack
     # (either one suppresses), and a comment above a non-finding line
     # only reaches the next line, so it never leaks two lines down.
+    # The above-line form only counts on a comment-only line (issue
+    # #578): a trailing suppression on a code line silences that line
+    # alone and must not leak onto the next line's findings.
     findings = [f for f in findings
                 if not _suppressed(lines[f.line - 1], f.rule_id)
                 and not (f.line > 1
-                         and _suppressed(lines[f.line - 2], f.rule_id))]
+                         and _above_line_suppressed(lines[f.line - 2],
+                                                    f.rule_id))]
     findings.sort(key=lambda f: (SEV_ORDER[f.severity], f.path, f.line))
     return findings
 

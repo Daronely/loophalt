@@ -653,7 +653,9 @@ The same id-list semantics apply (`skip=`, `ignore`, bare form), and the
 two forms stack: a finding is silenced when either its own line or the
 line above carries a covering comment. An above-line comment reaches only
 the next line — a suppression above a non-finding line never leaks onto
-findings two lines down.
+findings two lines down. Note the above-line form needs a comment-only
+line: a trailing suppression on a code line silences that line alone and
+does not carry over to the next line.
 
 ## Configuration
 
