@@ -326,6 +326,7 @@ LANG_BY_EXT = {
     ".ts": "js", ".tsx": "js",          # TypeScript handled by the JS engine
     ".mts": "js", ".cts": "js",         # explicit ESM / CJS TypeScript modules
     ".py": "py", ".pyw": "py",          # .pyw is the Windows GUI script ext
+    ".pyi": "py",                       # typed stubs can hold hardcoded secrets
     ".go": "go",
     ".php": "php", ".phtml": "php",
     ".rb": "rb", ".erb": "rb",  # ERB templates scanned as plain Ruby text
