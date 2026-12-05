@@ -128,4 +128,28 @@ public class AdminController : ControllerBase
     {
         return Ok();
     }
+    // EXC001: empty catch swallows the error
+    public void SwallowError()
+    {
+        try
+        {
+            File.Delete("audit.log");
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    // EXC001: bare catch, body holds only a comment
+    public void SwallowBare()
+    {
+        try
+        {
+            File.Delete("audit.log");
+        }
+        catch
+        {
+            // nothing to see here
+        }
+    }
 }

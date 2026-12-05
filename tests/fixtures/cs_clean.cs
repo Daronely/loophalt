@@ -92,3 +92,42 @@ public class PublicController : ControllerBase
         return Ok();
     }
 }
+
+// EXC001 clean: handled, rethrown and narrowed catches are not swallowed
+public class ErrorHandling
+{
+    public void Handled()
+    {
+        try
+        {
+            File.Delete("audit.log");
+        }
+        catch (IOException ex)
+        {
+            Console.Error.WriteLine(ex.Message);
+        }
+    }
+
+    public void Rethrown()
+    {
+        try
+        {
+            File.Delete("audit.log");
+        }
+        catch (IOException)
+        {
+            throw;
+        }
+    }
+
+    public void Narrowed()
+    {
+        try
+        {
+            File.Delete("audit.log");
+        }
+        catch (IOException) when (Environment.GetEnvironmentVariable("AUDIT") == "1")
+        {
+        }
+    }
+}
