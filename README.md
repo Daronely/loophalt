@@ -328,7 +328,7 @@ Catch findings before they are committed, with the
 ```yaml
 repos:
   - repo: https://github.com/loophalt/loophalt
-    rev: v1.2.2
+    rev: v1.4.0
     hooks:
       - id: loophalt
 ```
