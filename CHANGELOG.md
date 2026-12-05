@@ -16,6 +16,16 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   defines controllers or never starts the app. C# fixtures extended
   and covered by selftest; `scan --rules` lists HDR001 with `cs`;
   `CACHE_VERSION` 23.
+- **UPL001 ported to Ruby (fixes #296)** — `params[:file]` (or
+  another file-ish key) saved with `File.binwrite` / `File.open`
+  in write mode / `File.write` / `IO.write` / `FileUtils.cp|mv`,
+  or attached via ActiveStorage `attach()`, now fires UPL001
+  (high) when no type validation appears anywhere in the file.
+  A `content_type` check, `Marcel::MimeType` sniffing or an
+  extension allowlist stays silent, as do read-mode opens and
+  non-upload params. Ruby fixtures extended and covered by
+  selftest; `scan --rules` lists UPL001 with `rb`;
+  `CACHE_VERSION` 24.
 - **CRY007 (fixes #484)** — flags an explicitly low bcrypt/argon2
   cost factor: `bcrypt.gensalt(rounds=N)` / `bcrypt.hash(pw, N)` /
   `BCrypt.HashPassword(pw, N)` with N < 10 (high at N <= 4, medium
@@ -46,6 +56,13 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   literal path stays silent. `..` combined with user input in either
   sink fires PATH002 instead. Flask fixtures added and covered by
   selftest; `CACHE_VERSION` 22.
+
+- **SEC003/SEC004/SEC005 fixtures for C# (fixes #499)** — `cs_vuln.cs`
+  now has a private-key line (`-----BEGIN PRIVATE KEY-----`), an AWS
+  access key ID (`AKIAIOSFODNN7EXAMPLE`) and a high-entropy token
+  (`apiToken`, 32 chars), so the three rules fire on C# for the first
+  time; `EXPECTED` entries added and the three pairs moved from
+  `EXEMPT_MATRIX` to `PINNED_MATRIX`.
 
 - **XPATH001 ported to Ruby (fixes #357)** — Nokogiri
   `.xpath()` / `.search()` / `.at_xpath()` / `.at()` with a user-controlled
@@ -396,6 +413,24 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   covered by `TestIssue141LongLines` in selftest.
 
 ### Bug fixes
+
+- **Stdin scan review fixes (follow-up to #417)** — the CodeRabbit /
+  Sourcery findings that went into main with the merged stdin scan
+  are fixed: the piped read is now bounded by `--max-size` (at most
+  one byte past the cap is ever read); `--diff` + `scan -` exits 2
+  instead of silently dropping every finding; a baseline written
+  from a file now matches the same content piped through stdin with
+  that file's name; the language is never inferred from a shebang on
+  the file at `--stdin-filename`; `--fix-dry` no longer reads that
+  file off disk (a FIFO filename blocked forever) and suggests the
+  fix in the piped language (a Ruby TLS002 finding now gets
+  `"TLSv1_2"`, not the Python `"TLSv1.2"`); an excluded or
+  `.loophaltignore`d filename and binary piped input are skipped
+  like a file scan; and SARIF reports stdin findings under the
+  valid URI `stdin` instead of `<stdin>`. Nine new selftest cases
+  cover the fixes, including a language-distinguishing
+  `--stdin-lang` precedence test (the old one passed even when the
+  flag was ignored).
 
 - **`--write-baseline` is rejected on stdin (fixes #495)** — `scan - --write-baseline` stored paths relative to a directory named `-`, so a later scan of the real file still reported every finding and the command had printed "Baseline written". The combination now exits 2 with a clear message and writes nothing. File and directory scans are unchanged.
 

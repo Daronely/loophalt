@@ -329,11 +329,11 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007"},
     "cs_vuln.cs": {"CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
-                   "SEC001", "SEC002", "CRY001", "CRY002", "CRY003", "CRY006", "CRY007",
-                   "AUTH001", "NOSQL001", "HDR001"},
+                   "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001"},
@@ -355,8 +355,8 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-04 against current main (285 of 310 supported pairs).
-# EXEMPT_MATRIX lists the 25 supported pairs that never fire on any
+# 2026-12-04 against current main (289 of 311 supported pairs).
+# EXEMPT_MATRIX lists the 22 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
@@ -410,10 +410,10 @@ PINNED_MATRIX = {
     ("SEC001", "go"), ("SEC001", "js"), ("SEC001", "php"), ("SEC001", "py"),
     ("SEC001", "rb"), ("SEC001", "rs"), ("SEC002", "cs"), ("SEC002", "go"),
     ("SEC002", "js"), ("SEC002", "php"), ("SEC002", "py"), ("SEC002", "rb"),
-    ("SEC002", "rs"), ("SEC003", "go"), ("SEC003", "js"), ("SEC003", "php"),
-    ("SEC003", "py"), ("SEC003", "rb"), ("SEC003", "rs"), ("SEC004", "go"),
+    ("SEC002", "rs"), ("SEC003", "cs"), ("SEC003", "go"), ("SEC003", "js"), ("SEC003", "php"),
+    ("SEC003", "py"), ("SEC003", "rb"), ("SEC003", "rs"), ("SEC004", "cs"), ("SEC004", "go"),
     ("SEC004", "js"), ("SEC004", "php"), ("SEC004", "py"), ("SEC004", "rb"),
-    ("SEC004", "rs"), ("SEC005", "go"), ("SEC005", "js"), ("SEC005", "php"),
+    ("SEC004", "rs"), ("SEC005", "cs"), ("SEC005", "go"), ("SEC005", "js"), ("SEC005", "php"),
     ("SEC005", "py"), ("SEC005", "rb"), ("SEC005", "rs"), ("SEC006", "rs"),
     ("SQLI001", "js"), ("SQLI002", "py"), ("SQLI003", "go"), ("SQLI004", "php"),
     ("SQLI005", "rb"), ("SQLI006", "cs"), ("SQLI007", "rs"), ("SSH001", "py"),
@@ -425,7 +425,7 @@ PINNED_MATRIX = {
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
     ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
     ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "go"), ("UPL001", "js"),
-    ("UPL001", "php"), ("UPL001", "py"), ("XPATH001", "js"), ("XPATH001", "php"),
+    ("UPL001", "php"), ("UPL001", "py"), ("UPL001", "rb"), ("XPATH001", "js"), ("XPATH001", "php"),
     ("XPATH001", "py"), ("XPATH001", "rb"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
     ("XSS004", "php"), ("XSS005", "go"), ("XSS005", "js"), ("XSS006", "py"),
     ("XSS007", "rb"), ("XSS008", "cs"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
@@ -437,7 +437,7 @@ EXEMPT_MATRIX = {
     ("BIND001", "go"), ("BIND001", "js"), ("BIND001", "php"), ("BIND001", "py"),
     ("BIND001", "rb"), ("EXC001", "php"), ("EXC001", "py"), ("PERM001", "go"),
     ("PERM001", "js"), ("PERM001", "php"), ("PERM001", "py"), ("PERM001", "rb"),
-    ("SEC003", "cs"), ("SEC004", "cs"), ("SEC005", "cs"), ("SEC006", "cs"),
+    ("SEC006", "cs"),
     ("SEC006", "go"), ("SEC006", "js"), ("SEC006", "php"), ("SEC006", "py"),
     ("SEC006", "rb"), ("SSH001", "go"), ("SSH001", "js"), ("SSH001", "php"), ("SSH001", "rb"),
 }
@@ -799,6 +799,80 @@ class TestFixtures(unittest.TestCase):
                           if f["rule_id"] == "PATH001"}, {"high"})
         self.assertEqual({f["line"] for f in findings}, path_lines,
                          "the snippet must produce no other findings")
+
+    def test_upl001_ruby(self):
+        """UPL001 (issue #296): Ruby uploads saved with no type check
+        fire — File.binwrite / File.open("w") / File.write / IO.write
+        / FileUtils.cp with an upload param (directly or via a local),
+        and an ActiveStorage attach() of an upload param. Like the
+        other UPL001 branches, the rule reports the first unvalidated
+        upload in a file. A content_type check, a Marcel sniff, an
+        extension allowlist, a read-mode File.open, a non-upload param
+        and a commented-out upload stay silent. Fixture lines marked
+        UPL001 fire too."""
+        vuln = [
+            # (snippet, expected UPL001 line)
+            ("uploaded = params[:file]\n"
+             "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n", 2),
+            ("File.open(\"public/uploads/x.bin\", \"wb\") { |f| f.write(params[:file].read) }\n", 1),
+            ("user.avatar.attach(params[:avatar])\n", 1),
+            ("File.write(\"public/uploads/x.bin\", params[:file].read)\n", 1),
+            ("uploaded = params[:file]\n"
+             "IO.write(\"public/uploads/x.bin\", uploaded.read)\n", 2),
+            ("uploaded = params[:file]\n"
+             "FileUtils.cp(uploaded.path, \"public/uploads/x.bin\")\n", 2),
+        ]
+        for snippet, line in vuln:
+            findings = self._scan_source(snippet, ".rb")
+            upl_lines = {f["line"] for f in findings
+                         if f["rule_id"] == "UPL001"}
+            self.assertEqual(upl_lines, {line},
+                             f"unvalidated Ruby upload must fire at "
+                             f"line {line}: {snippet!r}")
+            self.assertEqual({f["severity"] for f in findings
+                              if f["rule_id"] == "UPL001"}, {"high"})
+        silent = (
+            "data = File.open(params[:file].path, \"r\").read\n"     # read mode
+            "File.write(\"tmp/out.txt\", params[:data])\n"            # not an upload
+            "Zip::File.open(\"uploads/a.zip\") { |z| puts z }\n"     # zip, not a save
+            "# File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n"  # comment
+        )
+        findings = self._scan_source(silent, ".rb")
+        self.assertEqual([f for f in findings if f["rule_id"] == "UPL001"],
+                         [], "non-upload saves must stay silent")
+        # Validated uploads stay silent: each snippet carries its own
+        # validation marker, so the file-wide marker gate suppresses it.
+        validated = (
+            "uploaded = params[:file]\n"
+            "unless uploaded.content_type.in?(%w[image/jpeg image/png])\n"
+            "  render plain: \"bad type\", status: :bad_request and return\n"
+            "end\n"
+            "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n",
+            "uploaded = params[:file]\n"
+            "type = Marcel::MimeType.for(uploaded)\n"
+            "return head :bad_request unless %w[image/jpeg image/png].include?(type)\n"
+            "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n",
+            "uploaded = params[:file]\n"
+            "ext = File.extname(uploaded.original_filename).downcase\n"
+            "return head :bad_request unless %w[.jpg .png].include?(ext)\n"
+            "File.binwrite(\"public/uploads/x.bin\", uploaded.read)\n",
+        )
+        for snippet in validated:
+            findings = self._scan_source(snippet, ".rb")
+            self.assertEqual(
+                [f for f in findings if f["rule_id"] == "UPL001"], [],
+                f"validated upload must stay silent: {snippet!r}")
+        # Fixture lines marked UPL001 fire on their own line.
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        hits = {f["line"] for f in findings if f["rule_id"] == "UPL001"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# UPL001" in line
+        }
+        self.assertTrue(expected_lines.issubset(hits),
+                        f"UPL001 missing from fixture lines {sorted(expected_lines - hits)}")
 
     def test_ruby_redos002_each_vulnerable_call(self):
         _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
@@ -8548,13 +8622,14 @@ class TestCache(unittest.TestCase):
         send_from_directory (issue #487) and REDOS002 was
         ported to Ruby (issue #294), and to 23 when AUTH001 was
         ported to PHP (issue #164) and HDR001 was ported
-        to C# (issue #467); the version-3
+        to C# (issue #467), and to 24 when UPL001 was
+        ported to Ruby (issue #296); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 23,
-                         "CACHE_VERSION must be 23 after the AUTH001 PHP port (issue #164) "
-                         "and the HDR001 C# port (issue #467)")
+        self.assertEqual(loophalt.CACHE_VERSION, 24,
+                         "CACHE_VERSION must be 24 after the AUTH001 PHP port (issue #164), "
+                         "the HDR001 C# port (issue #467) and the UPL001 Ruby port (issue #296)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -9580,10 +9655,16 @@ class TestStdinScan(unittest.TestCase):
     def test_stdin_lang_wins_over_filename(self):
         # --stdin-lang states the language even when the filename
         # would guess another one; the filename still names the report.
-        code, findings = scan_stdin("eval(x)\n", "--stdin-lang", "js",
+        # The input must distinguish the languages: eval(x) fires
+        # EVAL001 in both Python and JS, so it would pass even if
+        # --stdin-lang were ignored (PR #417 review fix). rand() for
+        # a token fires RAND005 only in Ruby.
+        code, findings = scan_stdin("token = rand(1000000)\n",
+                                    "--stdin-lang", "rb",
                                     "--stdin-filename", "app.py")
-        self.assertEqual(code, 1)
-        self.assertEqual(findings[0]["rule_id"], "EVAL001")
+        self.assertEqual(code, 0, "RAND005 is medium, below the "
+                         "default --fail-on high")
+        self.assertEqual([f["rule_id"] for f in findings], ["RAND005"])
         self.assertEqual(findings[0]["path"], "app.py")
 
     def test_stdin_csharp_rule_via_stdin_lang(self):
@@ -9680,7 +9761,10 @@ class TestStdinScan(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_stdin_sarif_report_uses_synthetic_path(self):
+    def test_stdin_sarif_report_uses_valid_uri(self):
+        # `<stdin>` is not a valid URI reference (SARIF 2.1.0
+        # §3.14.3), so stdin findings are reported under the plain
+        # relative reference "stdin" (PR #417 review fix).
         with tempfile.NamedTemporaryFile(suffix=".sarif",
                                          delete=False) as tmp:
             out = tmp.name
@@ -9698,9 +9782,162 @@ class TestStdinScan(unittest.TestCase):
             self.assertEqual(results[0]["ruleId"], "EVAL001")
             loc = results[0]["locations"][0]["physicalLocation"]
             self.assertEqual(
-                loc["artifactLocation"]["uri"], "<stdin>")
+                loc["artifactLocation"]["uri"], "stdin")
         finally:
             os.unlink(out)
+
+    def test_stdin_oversized_pipe_is_skipped_not_read(self):
+        # The --max-size cap bounds the read itself (PR #417 review
+        # fix): a pipe far past the cap is skipped, not slurped.
+        proc, report = run_scan_stdin(
+            "eval(x)\n" * 500, "--stdin-lang", "py", "--max-size", "1")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["summary"]["skipped"], 1)
+        self.assertEqual(report["summary"]["files_scanned"], 0)
+
+    def test_stdin_diff_exits_2(self):
+        # --diff filters findings to git-changed lines, and there is
+        # no git path for piped code: refusing beats silently
+        # dropping every finding and exiting 0 (PR #417 review fix).
+        proc, report = run_scan_stdin(
+            "eval(x)\n", "--stdin-lang", "py", "--diff", "HEAD")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIsNone(report, "no JSON report on a usage error")
+        self.assertIn("--diff", proc.stderr)
+        self.assertNotIn("Traceback", proc.stderr)
+
+    def test_stdin_baseline_matches_file_baseline(self):
+        # A baseline written from a file scan suppresses the same
+        # content piped through stdin with that file's name (PR #417
+        # review fix: the baseline root used to derive from "-").
+        d = tempfile.mkdtemp()
+        try:
+            target = os.path.join(d, "app.py")
+            with open(target, "w") as fh:
+                fh.write("eval(x)\n")
+            base = os.path.join(d, "base.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--write-baseline", base, "--no-color"],
+                capture_output=True, text=True, cwd=d)
+            self.assertEqual(proc.returncode, 0)
+            proc, report = run_scan_stdin(
+                "eval(x)\n", "--stdin-filename", target,
+                "--baseline", base)
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(report["findings"], [])
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_shebang_on_disk_is_ignored(self):
+        # The language comes from --stdin-lang or the filename's
+        # extension, never from a shebang on the file at
+        # --stdin-filename (PR #417 review fix): that file may be an
+        # unrelated script.
+        d = tempfile.mkdtemp()
+        try:
+            script = os.path.join(d, "script")
+            with open(script, "w") as fh:
+                fh.write("#!/usr/bin/env python3\n")
+            code, findings = scan_stdin(
+                "token = rand(1000000)\n", "--stdin-lang", "rb",
+                "--stdin-filename", script)
+            self.assertEqual([f["rule_id"] for f in findings],
+                             ["RAND005"])
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_extensionless_filename_without_lang_exits_2(self):
+        # With no extension and no on-disk shebang to consult, the
+        # language must be stated (PR #417 review fix).
+        d = tempfile.mkdtemp()
+        try:
+            script = os.path.join(d, "script")
+            with open(script, "w") as fh:
+                fh.write("#!/usr/bin/env python3\n")
+            proc, report = run_scan_stdin(
+                "token = rand(1000000)\n", "--stdin-filename", script)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIsNone(report)
+            self.assertIn("--stdin-lang", proc.stderr)
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_excluded_filename_is_skipped(self):
+        # An excluded --stdin-filename is skipped like an ignored
+        # file, before any piped bytes are read (PR #417 review fix).
+        proc, report = run_scan_stdin(
+            "eval(x)\n", "--stdin-filename", "app.py",
+            "--exclude", "app.py")
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(report["findings"], [])
+        self.assertEqual(report["summary"]["ignored"], 1)
+        self.assertEqual(report["summary"]["files_scanned"], 0)
+
+    def test_stdin_loophaltignore_skips_filename(self):
+        # .loophaltignore in the filename's directory applies to a
+        # stdin scan exactly as to a file scan (PR #417 review fix).
+        d = tempfile.mkdtemp()
+        try:
+            with open(os.path.join(d, ".loophaltignore"), "w") as fh:
+                fh.write("app.py\n")
+            proc, report = run_scan_stdin(
+                "eval(x)\n", "--stdin-filename",
+                os.path.join(d, "app.py"))
+            self.assertEqual(proc.returncode, 0)
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["ignored"], 1)
+        finally:
+            shutil.rmtree(d)
+
+    def test_stdin_binary_input_is_skipped(self):
+        # Piped bytes with a NUL in the first 8 KB are skipped like a
+        # binary file (PR #417 review fix).
+        with tempfile.NamedTemporaryFile(suffix=".json",
+                                         delete=False) as tmp:
+            out = tmp.name
+        try:
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "-",
+                 "--json", out, "--no-color", "--stdin-lang", "py"],
+                input=b"eval(x)\n\x00\x01\x02binary\n" * 200,
+                capture_output=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0)
+            with open(out) as fh:
+                report = json.load(fh)
+            self.assertEqual(report["findings"], [])
+            self.assertEqual(report["summary"]["skipped"], 1)
+            self.assertEqual(report["summary"]["files_scanned"], 0)
+        finally:
+            os.unlink(out)
+
+    def test_stdin_fix_dry_with_fifo_filename_does_not_block(self):
+        # --fix-dry used to read --stdin-filename off disk before
+        # overwriting it with the piped lines, so a FIFO filename
+        # blocked forever (PR #417 review fix). The suggestion must
+        # also use the Ruby value: the old code dispatched on the
+        # report path, so a Ruby TLS002 finding piped through stdin
+        # got the Python "TLSv1.2".
+        d = tempfile.mkdtemp()
+        fifo = os.path.join(d, "app.rb")
+        try:
+            os.mkfifo(fifo)
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "-",
+                 "--no-color", "--stdin-lang", "rb",
+                 "--stdin-filename", fifo, "--fix-dry"],
+                input='ctx.ssl_version = "TLSv1"\n',
+                capture_output=True, text=True, cwd=ROOT, timeout=15)
+            self.assertEqual(proc.returncode, 0)
+            # Assert on the suggested diff only: the rule's own fix
+            # prose legitimately mentions "TLSv1.2".
+            suggested = proc.stdout.split("Suggested fixes", 1)[1]
+            self.assertIn('"TLSv1_2"', suggested)
+            self.assertNotIn("TLSv1.2", suggested)
+        finally:
+            os.unlink(fifo)
+            shutil.rmtree(d)
 
 
 class TestSSRFHttpClients(unittest.TestCase):

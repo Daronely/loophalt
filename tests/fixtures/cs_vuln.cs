@@ -78,6 +78,10 @@ public class Vulnerable
         var found = users.Find(BsonDocument.Parse(Request.Query["filter"])).FirstOrDefault(); // NOSQL001 (BsonDocument.Parse of request data)
         var byId = users.Find(Builders<User>.Filter.Eq(u => u.Id, id)).FirstOrDefault(); // NOSQL001 (tainted filter)
         var safeUser = users.Find(Builders<User>.Filter.Eq(u => u.Id, "507f1f77bcf86cd799439011")).FirstOrDefault(); // safe: literal filter
+        // --- Issue #499: positive fixtures for SEC003/SEC004/SEC005 on C# ---
+        var privateKey = "-----BEGIN PRIVATE KEY-----"; // SEC003
+        var awsAccessKey = "AKIAIOSFODNN7EXAMPLE"; // SEC004
+        var apiToken = "Zx9kQ2mV7pL4tR8wB3nF6yH1cJ5dG0sA"; // SEC005
     }
 
     public void ConfigureApp(string[] args)

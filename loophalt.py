@@ -36,7 +36,12 @@ Usage:
     guesses it from the extension instead and is also the path shown in
     reports. The full rule set, inline suppressions, config and exit-code
     contract behave exactly as for a file scan; the report path is
-    `<stdin>` when no --stdin-filename is given.
+    `<stdin>` when no --stdin-filename is given. `--stdin-filename`
+    also drives the baseline key, the --exclude / .loophaltignore match
+    and the app-entrypoint filename heuristic, so pass the real filename
+    when those matter. --diff and --history cannot scan stdin. The piped
+    bytes are read bounded by --max-size, and SARIF reports stdin
+    findings under the URI `stdin`.
 
 Exit code is 1 when any critical/high finding exists (CI-friendly), else 0.
 
@@ -94,7 +99,7 @@ VERSION = "1.4.0"
 # v22: PATH001/PATH002 now check Flask send_file / send_from_directory
 # (issue #487), so previously silent Flask file-serving sinks are now
 # reported and caches need rescanning.
-CACHE_VERSION = 23
+CACHE_VERSION = 24
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -382,12 +387,15 @@ def shebang_lang(path):
     return None
 
 
-def detect_lang(path):
+def detect_lang(path, allow_shebang=True):
     """The language to scan a file as, or None to leave it alone.
 
     The extension decides when there is one. A file without one is
     matched by name (Rakefile, Gemfile, …) and then by its shebang, so
     extensionless scripts are no longer invisible (issue #226).
+    With allow_shebang False the shebang is not consulted: a stdin
+    scan must not infer the piped language from whatever file happens
+    to sit at --stdin-filename on disk (PR #417 review fix).
     """
     base = os.path.basename(path)
     if base.lower().startswith("dockerfile"):
@@ -396,7 +404,8 @@ def detect_lang(path):
     if ext:
         return (LANG_BY_EXT.get(ext.lower()) or
                 LANG_BY_NAME.get(base.lower()))
-    return LANG_BY_NAME.get(base.lower()) or shebang_lang(path)
+    return LANG_BY_NAME.get(base.lower()) or (
+        shebang_lang(path) if allow_shebang else None)
 
 
 # ---------------------------------------------------------------------------
@@ -8674,7 +8683,7 @@ def rule_CSRF001(ctx):
 _UPL_MARKERS = re.compile(
     r"(?i)(allowed_file|ALLOWED_EXTENSIONS|fileFilter|mimetype|"
     r"content_type|magic|finfo|getimagesize|pathinfo\s*\([^)]*PATHINFO_EXTENSION"
-    r"|extension\s+in|allowedExtensions|DetectContentType|mime\.)")
+    r"|extension\s+in|allowedExtensions|DetectContentType|mime\.|Marcel|File\.extname)")
 
 
 def rule_UPL001(ctx):
@@ -8740,6 +8749,49 @@ def rule_UPL001(ctx):
                     "the content type with http.DetectContentType, store "
                     "uploads outside the served tree, and save under a "
                     "randomised name."))
+                break
+    elif ctx.lang == "rb":
+        # Uploads arrive as params[:file] (or another file-ish key) and
+        # are saved with File.binwrite / File.open("w") / File.write, or
+        # attached via ActiveStorage. Locals assigned from an upload
+        # param count too, so the save can happen on a later line.
+        # Comment-stripped lines: a commented-out upload stays silent.
+        if ctx._rb_code_lines is None:
+            ctx._rb_code_lines = [_code_line(l, "rb") for l in ctx.lines]
+        code_lines = ctx._rb_code_lines
+        upload_key = (r"(?:file|avatar|upload|document|attachment|"
+                      r"image|photo)")
+        upload_src = re.compile(
+            r"(?:params|request\.params)\s*\[\s*(?::" + upload_key +
+            r"|['\"]" + upload_key + r"['\"])\s*\]")
+        upload_vars = set()
+        for line in code_lines:
+            m = re.search(r"(\w+)\s*=\s*" + upload_src.pattern, line)
+            if m:
+                upload_vars.add(m.group(1))
+        sink = re.compile(
+            r"(?<![A-Za-z0-9_.:])File\.binwrite\s*\(|"
+            r"(?<![A-Za-z0-9_.:])File\.open\s*\([^)]*[\"'][wa]b?[\"']|"
+            r"(?<![A-Za-z0-9_.:])File\.write\s*\(|"
+            r"(?<![A-Za-z0-9_.:])IO\.(?:bin)?write\s*\(|"
+            r"(?<![A-Za-z0-9_.:])FileUtils\.(?:cp|mv)\s*\(")
+        for i, line in enumerate(code_lines, 1):
+            has_upload = (upload_src.search(line) is not None
+                          or any(re.search(r"\b" + re.escape(v) + r"\b",
+                                          line)
+                                 for v in upload_vars))
+            if has_upload and (sink.search(line)
+                               or re.search(r"\.\s*attach\s*\(", line)):
+                out.append(ctx.hit(
+                    "UPL001", "high",
+                    "File upload saved without type validation", i,
+                    "params[:file] is saved with no extension/MIME "
+                    "allowlist anywhere in the file — a visitor can "
+                    "upload a script or malicious payload.",
+                    "Validate the extension against an allowlist and "
+                    "check content_type (or sniff it with "
+                    "Marcel::MimeType), cap size, and save with a "
+                    "generated name outside the web root."))
                 break
     return out
 
@@ -12488,7 +12540,7 @@ RULES = [
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go"), rule_CSRF001),
-    ("UPL001", ("js", "py", "php", "go"), rule_UPL001),
+    ("UPL001", ("js", "py", "php", "go", "rb"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
@@ -14333,6 +14385,16 @@ def write_json(findings, out_path, ignored=0, cached=0, skipped=0,
 _SARIF_LEVEL = {"critical": "error", "high": "error", "medium": "warning"}
 
 
+def _sarif_uri(path):
+    """A SARIF artifactLocation URI for a finding path.
+
+    `<stdin>` is not a valid URI reference (SARIF 2.1.0 §3.14.3), so
+    stdin findings are reported under the plain relative reference
+    "stdin" (PR #417 review fix); real paths pass through unchanged.
+    """
+    return "stdin" if path == "<stdin>" else path
+
+
 def _sarif_fingerprints(findings):
     """One stable partialFingerprint per finding, in findings order.
 
@@ -14457,7 +14519,7 @@ def write_sarif(findings, out_path, custom_rules=None):
 
     def _result(f, fp):
         loc = {"physicalLocation": {
-            "artifactLocation": {"uri": f.path},
+            "artifactLocation": {"uri": _sarif_uri(f.path)},
             "region": {"startLine": f.line,
                        "snippet": {"text": f.snippet}},
         }}
@@ -14488,7 +14550,7 @@ def write_sarif(findings, out_path, custom_rules=None):
             if f.trace:
                 flow_locs = [{
                     "location": {"physicalLocation": {
-                        "artifactLocation": {"uri": f.path},
+                        "artifactLocation": {"uri": _sarif_uri(f.path)},
                         "region": {"startLine": ln},
                     }},
                     "kinds": ["taint"],
@@ -14940,10 +15002,23 @@ def _one_line_diff(path, lineno, old_line, new_line):
         tofile=f"{path}:{lineno} (suggested)"))
 
 
-def suggest_fix(finding, lines):
-    """Return (old_line, new_line, note) or None if no safe suggestion."""
+def suggest_fix(finding, lines, lang=None):
+    """Return (old_line, new_line, note) or None if no safe suggestion.
+
+    `lang` is the language the finding was scanned as. File scans
+    derive it from the path's extension; a stdin finding's path is
+    `<stdin>` (or a --stdin-filename whose extension may name another
+    language), so the caller passes the resolved stdin language
+    instead (PR #417 review fix) — otherwise a Ruby finding piped
+    through stdin would get the Python fix value.
+    """
     raw = lines[finding.line - 1]
     rid = finding.rule_id
+    if lang is None:
+        # Extension only — never the on-disk shebang: suggest_fix
+        # must not open the finding's path.
+        lang = LANG_BY_EXT.get(
+            os.path.splitext(finding.path)[1].lower())
     if rid == "RAND001" and "Math.random()" in raw:
         new = raw.replace("Math.random()",
                           "crypto.randomInt(0, Number.MAX_SAFE_INTEGER)")
@@ -14994,7 +15069,7 @@ def suggest_fix(finding, lines):
         return raw, raw.replace(".innerHTML =", ".textContent ="), \
             "only safe when you meant to insert text, not HTML"
     if rid == "TLS002":
-        if finding.path.endswith((".rb", ".erb")):
+        if lang == "rb":
             # Ruby ssl_version pins (issue #287): a dotted "TLSv1.2" is
             # not a valid Ruby ssl_version value, so suggest the
             # underscore form instead. The _1 form must come before the
@@ -15085,19 +15160,14 @@ def suggest_fix(finding, lines):
     if rid == "JWT002":
         new = raw
         notes = []
-        # Weak secret literal -> environment lookup (language from the
-        # finding's file extension).
-        ext = os.path.splitext(finding.path)[1].lower()
+        # Weak secret literal -> environment lookup, in the scanned
+        # language's idiom (a .ts/.mts/.cts file is scanned as js).
         env_expr = {
-            ".py": 'os.environ["JWT_SECRET"]',
-            ".js": "process.env.JWT_SECRET",
-            ".ts": "process.env.JWT_SECRET",
-            ".mts": "process.env.JWT_SECRET",
-            ".cts": "process.env.JWT_SECRET",
-            ".php": "getenv('JWT_SECRET')",
-            ".rb": 'ENV["JWT_SECRET"]',
-            ".erb": 'ENV["JWT_SECRET"]',
-        }.get(ext)
+            "py": 'os.environ["JWT_SECRET"]',
+            "js": "process.env.JWT_SECRET",
+            "php": "getenv('JWT_SECRET')",
+            "rb": 'ENV["JWT_SECRET"]',
+        }.get(lang)
         if env_expr:
             m = re.search(
                 r"(?i)\bjwt(?:\.|::)(?:verify|decode|sign|encode)\b"
@@ -15106,7 +15176,7 @@ def suggest_fix(finding, lines):
             if m:
                 new = raw[:m.start(1)] + env_expr + raw[m.end(0):]
                 notes.append("set JWT_SECRET in the environment"
-                             + ("; needs: import os" if ext == ".py"
+                             + ("; needs: import os" if lang == "py"
                                 else ""))
         # 'none' in the accepted algorithms -> HS256 (the standard
         # default). Only the token inside the algorithms list is
@@ -15166,13 +15236,13 @@ def suggest_fix(finding, lines):
     return None
 
 
-def print_fix_dry(findings, files_lines):
+def print_fix_dry(findings, files_lines, lang=None):
     any_fix = False
     for f in findings:
         lines = files_lines.get(f.path)
         if not lines:
             continue
-        sug = suggest_fix(f, lines)
+        sug = suggest_fix(f, lines, lang)
         if not sug:
             continue
         any_fix = True
@@ -15404,40 +15474,83 @@ def _write_report(write, out_path, label):
 
 def _scan_stdin(args):
     """Scan piped stdin (issue #143). Returns (findings, plan, stats,
-    display_path, lines).
+    display_path, lines, lang).
 
     `-` is the only path. --stdin-lang states the language;
     --stdin-filename guesses it from the extension and is the path
     shown in reports (default `<stdin>`); its directory is the config
     root, so a piped snippet honours the same .loophalt.json as the
     file it came from. The --max-size cap applies to the piped bytes
-    exactly as to a file. Raises ValueError with a user-facing message
-    on a usage error; stdin is read once, here.
+    exactly as to a file: at most one byte past the cap is ever read,
+    so an unbounded pipe cannot exhaust memory. A --stdin-filename
+    matching --exclude, the config's exclude list or .loophaltignore
+    is skipped like an ignored file, and binary piped input is
+    skipped like a binary file. Raises ValueError with a user-facing
+    message on a usage error; stdin is read once, here.
     """
     lang = args.stdin_lang
     display_path = args.stdin_filename or "<stdin>"
     if lang is None and args.stdin_filename:
-        lang = detect_lang(args.stdin_filename)
+        # Filename only — never the on-disk shebang: the file at
+        # --stdin-filename may be an unrelated script (PR #417 review
+        # fix). Without an extension or known name the caller must
+        # state the language with --stdin-lang.
+        lang = detect_lang(args.stdin_filename, allow_shebang=False)
     if lang is None:
         raise ValueError(
             "scan - needs --stdin-lang "
             "{cs,docker,go,js,php,py,rb,tf,yaml} or --stdin-filename "
             "with a known extension")
-    raw = (sys.stdin.buffer.read() if hasattr(sys.stdin, "buffer")
-           else sys.stdin.read().encode("utf-8"))
     config_root = (os.path.dirname(os.path.abspath(args.stdin_filename))
                    if args.stdin_filename else ".")
     config = load_config(args.config, config_root)
     plan = [(config_root, config, [])]
+    if args.stdin_filename:
+        # Same ignore/exclude policy as a file passed directly on the
+        # command line (issue #155): match the filename against
+        # --exclude, the config's exclude list and .loophaltignore,
+        # relative to the config root — before reading any piped
+        # bytes, so an excluded pipe is never slurped.
+        excludes = [e.strip()
+                    for e in getattr(args, "exclude", "").split(",")
+                    if e.strip()]
+        excludes += config.get("exclude", [])
+        rel = os.path.relpath(os.path.abspath(display_path),
+                              os.path.abspath(config_root))
+        ignore_patterns = load_ignore_patterns(config_root)
+        if (any(fnmatch.fnmatch(rel, pat)
+                or fnmatch.fnmatch(os.path.basename(display_path), pat)
+                for pat in excludes)
+                or (ignore_patterns
+                    and ignore_match(rel, ignore_patterns))):
+            return [], plan, {"scanned": 0, "ignored": 1}, \
+                display_path, [], lang
+    # Bounded read: at most one byte past the cap, so the oversize
+    # check below can still tell, without ever slurping a pipe of
+    # unknown length. max_size 0 means uncapped, as for files.
+    limit = args.max_size * 1024 + 1 if args.max_size else None
+    if hasattr(sys.stdin, "buffer"):
+        raw = (sys.stdin.buffer.read(limit) if limit is not None
+               else sys.stdin.buffer.read())
+    else:
+        raw = (sys.stdin.read(limit) if limit is not None
+               else sys.stdin.read()).encode("utf-8")
     if args.max_size and len(raw) > args.max_size * 1024:
         # same cap as a file scan (see skip_reason): oversized input is
         # skipped, not scanned — the shared tail reports the count.
-        return [], plan, {"scanned": 0, "skipped": 1}, display_path, []
+        return [], plan, {"scanned": 0, "skipped": 1}, \
+            display_path, [], lang
+    if (b"\x00" in raw[:SKIP_SNIFF_BYTES]
+            and not utf16_encoding(raw[:SKIP_SNIFF_BYTES])):
+        # Binary piped input is skipped like a binary file
+        # (see skip_reason); UTF-16 text is scanned, as for files.
+        return [], plan, {"scanned": 0, "skipped": 1}, \
+            display_path, [], lang
     text = raw.decode(utf16_encoding(raw[:SKIP_SNIFF_BYTES]) or "utf-8",
                       errors="replace")
     lines = text.splitlines()
     findings = scan_lines(display_path, lang, lines, config)
-    return findings, plan, {"scanned": 1}, display_path, lines
+    return findings, plan, {"scanned": 1}, display_path, lines, lang
 
 
 def main(argv=None):
@@ -15529,6 +15642,14 @@ def main(argv=None):
             print("loophalt: --history cannot scan stdin",
                   file=sys.stderr)
             return 2
+        if getattr(args, "diff", None):
+            # --diff filters findings to git-changed lines, and there
+            # is no git path for piped code: silently dropping every
+            # finding (and exiting 0) would be worse than refusing
+            # (PR #417 review fix).
+            print("loophalt: --diff cannot scan stdin",
+                  file=sys.stderr)
+            return 2
         if args.write_baseline:
             # The baseline root would be the literal path "-", so the
             # stored keys can never match a later file scan (issue #495).
@@ -15567,21 +15688,23 @@ def main(argv=None):
         # stdin is read once, scanned in memory, and then flows
         # through the same severity filter, baseline, report writers
         # and exit-code contract as a file scan below. --cache does
-        # not apply to a one-shot pipe, and there is nothing to
-        # ignore — the config still comes from --stdin-filename's
-        # directory (or the working directory) via _scan_stdin.
+        # not apply to a one-shot pipe. Exclude / .loophaltignore and
+        # the binary / oversize skips apply inside _scan_stdin, and
+        # the config still comes from --stdin-filename's directory
+        # (or the working directory) via _scan_stdin.
         try:
             (findings, plan, stats, stdin_path,
-             stdin_lines) = _scan_stdin(args)
+             stdin_lines, stdin_lang) = _scan_stdin(args)
         except ValueError as exc:
             print(f"loophalt: {exc}", file=sys.stderr)
             return 2
-        ignored = 0
+        ignored = stats.get("ignored", 0)
         cached = 0
         skipped = stats.get("skipped", 0)
     else:
         stdin_path = None
         stdin_lines = None
+        stdin_lang = None
         # Each root keeps its own .loophalt.json / .loophaltignore; an
         # explicit --config wins for every root.
         plan = [(root, load_config(args.config, orig),
@@ -15641,9 +15764,18 @@ def main(argv=None):
                   f"{', '.join(args.paths)} "
                   f"(nothing scannable found)", file=sys.stderr)
 
+    # A stdin scan's baseline is keyed on the piped file's own path,
+    # not on the "-" placeholder: _baseline_root(["-"]) resolves to
+    # the working directory plus "-", so a baseline written from the
+    # file never matched the same content piped through stdin
+    # (PR #417 review fix). With no --stdin-filename there is no file
+    # path to key on, so the working directory stands in.
+    if stdin_mode:
+        scan_roots = [stdin_path] if stdin_path != "<stdin>" else ["."]
+    else:
+        scan_roots = getattr(args, "paths", None) or [args.path]
     if args.write_baseline:
         try:
-            scan_roots = getattr(args, "paths", None) or [args.path]
             baseline_root = _baseline_root(scan_roots)
         except ValueError as exc:
             print(f"loophalt: cannot write baseline: {exc}",
@@ -15666,7 +15798,6 @@ def main(argv=None):
                   f"{exc}", file=sys.stderr)
             return 2
         try:
-            scan_roots = getattr(args, "paths", None) or [args.path]
             baseline_root = _baseline_root(scan_roots)
         except ValueError as exc:
             print(f"loophalt: cannot read baseline: {exc}",
@@ -15735,16 +15866,21 @@ def main(argv=None):
     if args.fix_dry:
         print(color.bold("\n── Suggested fixes (dry run — nothing modified) ──\n"))
         files_lines = {}
-        for path in {f.path for f in findings}:
-            try:
-                files_lines[path] = read_text(path).splitlines()
-            except OSError:
-                continue
         if stdin_mode:
-            # suggestions diff against the piped lines, not against
-            # whatever file --stdin-filename happens to name on disk
+            # Suggestions diff against the piped lines, not against
+            # whatever file --stdin-filename happens to name on disk:
+            # opening it would block on a FIFO and exhaust memory on
+            # an unbounded device (PR #417 review fix). The fix
+            # language is the resolved stdin language, not the
+            # report path's extension.
             files_lines[stdin_path] = stdin_lines
-        print_fix_dry(findings, files_lines)
+        else:
+            for path in {f.path for f in findings}:
+                try:
+                    files_lines[path] = read_text(path).splitlines()
+                except OSError:
+                    continue
+        print_fix_dry(findings, files_lines, lang=stdin_lang)
 
     if args.fail_on == "never":
         return 0
