@@ -324,3 +324,12 @@ WEBrick::HTTPServer.new(:Host => '0.0.0.0') # BIND001
 
 # SEC006: a provider token in a known leaked format
 leaked_provider_token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+# SSTI001: user input rendered AS the template (ERB / render inline:).
+tpl_src = params[:template] # tainted
+tpl = ERB.new(tpl_src) # SSTI001 (tainted var)
+output = tpl.result(binding)
+ERB.new(params[:layout]).result # SSTI001 (direct source)
+ERB.new("Hello " + params[:name]).result(binding) # SSTI001 (concat)
+render inline: params[:body] # SSTI001 (direct source)
+user_tpl = params[:tpl] # tainted
+render(inline: user_tpl) # SSTI001 (tainted var, paren form)
