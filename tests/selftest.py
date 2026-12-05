@@ -11694,6 +11694,59 @@ class TestIssue489AssignPatternLongLine(unittest.TestCase):
                 self.assertIn(expected, found)
 
 
+class TestIssue489FormattedSitesLongLine(unittest.TestCase):
+    """Issue #489: _formatted_sites must not go quadratic on a long line
+    that passes the DNF pre-filter. The patterns shared an unanchored
+    `NAME\\s*=` prefix, so a 10 KB line containing the gate literals
+    (e.g. `=` and `f` in a comment) cost ~2 s of \\w* backtracking and
+    a 50 KB line ~50 s. The (?<!\\w) identifier-start guard (same as
+    ASSIGN_PATTERNS) leaves one attempt per identifier run."""
+
+    def test_gate_passing_long_lines_are_fast(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        # Each line contains its pattern's gate literals but no real
+        # formatted-string assignment, so the regex itself runs.
+        cases = [
+            ("py", "#" + "a" * 50000 + " = f"),
+            ("py", "a" * 50000 + ' = "x" %'),
+            ("js", "a" * 50000 + " = `x` ${"),
+            ("go", "a" * 50000 + " := fmt.Sprintf x ("),
+            ("php", "$" + "a" * 50000 + ' = "x'),
+            ("cs", "a" * 50000 + ' = $"x" {'),
+            ("rs", "a" * 50000 + " = format! x ("),
+        ]
+        for lang, line in cases:
+            with self.subTest(lang=lang):
+                start = time.monotonic()
+                sites = loophalt._formatted_sites([line], lang)
+                self.assertLess(
+                    time.monotonic() - start, 5.0,
+                    "a 50 KB %s line must not backtrack quadratically"
+                    % lang)
+                self.assertEqual(sites, [])
+
+    def test_formatted_detection_unchanged(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            ("py", 'q = f"SELECT * FROM t WHERE id = {uid}"', "q"),
+            ("py", 'self.q = f"SELECT {uid}"', "q"),
+            ("py", 'q = "SELECT %s" % uid', "q"),
+            ("js", "const q = `SELECT ${uid}`;", "q"),
+            ("js", "obj.q = `SELECT ${uid}`;", "q"),
+            ("go", 'q := fmt.Sprintf("SELECT %d", uid)', "q"),
+            ("php", '$q = "SELECT $uid";', "$q"),
+            ("cs", 'var q = $"SELECT {uid}";', "q"),
+            ("rs", 'let q = format!("SELECT {}", uid);', "q"),
+        ]
+        for lang, line, expected in cases:
+            with self.subTest(lang=lang, line=line):
+                self.assertEqual(
+                    loophalt._formatted_sites([line], lang),
+                    [(expected, 0)])
+
+
 class TestIssue580Bind001RubyHost(unittest.TestCase):
     """BIND001 must catch Ruby :Host => '0.0.0.0' symbol bindings without
     false-positiving on embedded identifiers or safe bind addresses."""
