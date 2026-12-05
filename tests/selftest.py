@@ -3430,6 +3430,77 @@ class TestFixtures(unittest.TestCase):
                         [f["rule_id"] for f in data["findings"]], [rule],
                         f"{name} was not scanned as expected")
 
+    def test_no_rule_metadata_leaks_a_format_placeholder(self):
+        """Issue #581: the catalogue paths must not show `{name}`-style text.
+
+        Some rules build their title from the matched sink. The AST reader
+        that recovers those literals keeps the placeholder, so `--rules
+        --json`, `--explain` and the SARIF rule cards used to print
+        `{name}() with dynamic input` to users. This walks every rule rather
+        than the six that were affected, so the next one is caught too.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "rules.json")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "--rules", "--json", out],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(out, encoding="utf-8") as fh:
+                rules = json.load(fh)
+            if isinstance(rules, dict):
+                rules = rules.get("rules", [])
+            offenders = [(r["id"], r["title"]) for r in rules
+                         if re.search(r"\{[^}]*\}", r.get("title", ""))]
+            self.assertEqual(offenders, [],
+                             f"placeholder titles in --rules --json: {offenders}")
+
+    def test_explain_shows_no_placeholder(self):
+        """The same guarantee for `--explain`, title/why/fix alike."""
+        for rule_id in ("CMD004", "CMD006", "CRY007", "EVAL001", "EVAL004",
+                        "DESER003"):
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", "--explain", rule_id],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIsNone(
+                re.search(r"\{[a-z_][^}]*\}", proc.stdout),
+                f"--explain {rule_id} still shows a placeholder:\n"
+                + proc.stdout[:400])
+
+    def test_sarif_rule_cards_have_no_placeholder(self):
+        """SARIF `name`/`shortDescription` feed GitHub code scanning."""
+        vuln = '<?php $h = password_hash($pw, PASSWORD_BCRYPT, ["cost" => 4]);\n'
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "x.php")
+            with open(target, "w") as fh:
+                fh.write(vuln)
+            out = os.path.join(tmp, "out.sarif")
+            subprocess.run([sys.executable, SCANNER, "scan", target,
+                            "--sarif", out, "--no-color"],
+                           capture_output=True, text=True, cwd=ROOT)
+            with open(out, encoding="utf-8") as fh:
+                sarif = json.load(fh)
+            rules = sarif["runs"][0]["tool"]["driver"]["rules"]
+            offenders = []
+            for rule in rules:
+                for field in ("name",
+                              (rule.get("shortDescription") or {}).get("text", "")):
+                    if field and re.search(r"\{[^}]*\}", field):
+                        offenders.append((rule["id"], field))
+            self.assertEqual(offenders, [],
+                             f"placeholder SARIF rule cards: {offenders}")
+
+    def test_per_finding_titles_stay_sink_specific(self):
+        """The catalogue is static; a real finding must still name the sink."""
+        with tempfile.TemporaryDirectory() as tmp:
+            target = os.path.join(tmp, "x.py")
+            with open(target, "w") as fh:
+                fh.write("eval(user_input)\n")
+            _code, findings = scan(target)
+            titles = [f["title"] for f in findings
+                      if f["rule_id"] == "EVAL001"]
+            self.assertEqual(titles, ["eval() with dynamic input"])
+
     def test_pyi_stub_files_are_scanned_as_python(self):
         """Issue #576: a hardcoded secret in a .pyi stub was skipped.
 
