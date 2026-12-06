@@ -9055,7 +9055,8 @@ def rule_CSRF002(ctx):
 
 _UPL_MARKERS = re.compile(
     r"(?i)(allowed_file|ALLOWED_EXTENSIONS|fileFilter|mimetype|"
-    r"content_type|magic|finfo|getimagesize|pathinfo\s*\([^)]*PATHINFO_EXTENSION"
+    r"content_type|ContentType|Path\.GetExtension\s*\(|"
+    r"magic|finfo|getimagesize|pathinfo\s*\([^)]*PATHINFO_EXTENSION"
     r"|extension\s+in|allowedExtensions|DetectContentType|mime\.|Marcel|File\.extname)")
 
 
@@ -9165,6 +9166,28 @@ def rule_UPL001(ctx):
                     "check content_type (or sniff it with "
                     "Marcel::MimeType), cap size, and save with a "
                     "generated name outside the web root."))
+                break
+    elif ctx.lang == "cs":
+        code_lines = [_code_line(l, "cs") for l in ctx.lines]
+        cs_text = "\n".join(code_lines)
+        if not re.search(
+                r"\bIFormFile\b|(?:HttpContext\.)?Request\.Form\.Files\b",
+                cs_text):
+            return out
+        sink = re.compile(
+            r"\bFile\.Create\s*\(|\.(?:CopyTo|CopyToAsync)\s*\("
+            r"|\bnew\s+FileStream\s*\(")
+        for i, line in enumerate(code_lines, 1):
+            if sink.search(line):
+                out.append(ctx.hit(
+                    "UPL001", "high",
+                    "File upload (IFormFile) without type validation", i,
+                    "IFormFile / Request.Form.Files upload is saved with no "
+                    "extension allowlist or content-type validation anywhere "
+                    "in the file — attackers can upload executable files.",
+                    "Check Path.GetExtension against an allowlist and sniff "
+                    "content type, store uploads outside the served tree, "
+                    "and randomise stored names."))
                 break
     return out
 
@@ -13586,7 +13609,7 @@ RULES = [
     ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go", "php"), rule_CSRF001),
     ("CSRF002", ("rb",), rule_CSRF002),
-    ("UPL001", ("js", "py", "php", "go", "rb"), rule_UPL001),
+    ("UPL001", ("js", "py", "php", "go", "rb", "cs"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),

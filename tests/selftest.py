@@ -334,7 +334,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001"},
@@ -451,7 +451,7 @@ PINNED_MATRIX = {
     ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "go"), ("TLS002", "js"),
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
     ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
-    ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "go"), ("UPL001", "js"),
+    ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "cs"), ("UPL001", "go"), ("UPL001", "js"),
     ("UPL001", "php"), ("UPL001", "py"), ("UPL001", "rb"), ("XPATH001", "js"), ("XPATH001", "php"),
     ("XPATH001", "py"), ("XPATH001", "rb"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
     ("XSS004", "php"), ("XSS005", "go"), ("XSS005", "js"), ("XSS006", "py"),
@@ -12769,6 +12769,64 @@ class TestIssue580Bind001RubyHost(unittest.TestCase):
         for src in cases:
             with self.subTest(src=src.strip()):
                 self.assertEqual(self._bind_lines(src), [])
+
+
+class TestUpl001Cs(unittest.TestCase):
+    """Issue #594: UPL001 C# IFormFile / Request.Form.Files upload without validation."""
+
+    def _scan_cs(self, src):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile(
+                suffix=".cs", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            return [f for f in loophalt.scan_file(path)
+                    if f.rule_id == "UPL001"]
+        finally:
+            os.unlink(path)
+
+    def test_unvalidated_upload_flags_high(self):
+        cases = [
+            (
+                "[HttpPost]\n"
+                "public async Task<IActionResult> Upload(IFormFile file) {\n"
+                '    using var stream = System.IO.File.Create(Path.Combine("uploads", file.FileName));\n'
+                "    await file.CopyToAsync(stream);\n"
+                "    return Ok();\n"
+                "}\n"
+            ),
+            (
+                "public void Save() {\n"
+                "    var f = HttpContext.Request.Form.Files[0];\n"
+                '    using var s = new FileStream("uploads/out.bin", FileMode.Create);\n'
+                "    f.CopyTo(s);\n"
+                "}\n"
+            ),
+        ]
+        for src in cases:
+            hits = self._scan_cs(src)
+            self.assertEqual(len(hits), 1, f"expected 1 UPL001 for:\n{src}")
+            self.assertEqual(hits[0].severity, "high")
+
+    def test_extension_or_content_type_check_stays_silent(self):
+        with_ext = (
+            "public async Task Upload(IFormFile file) {\n"
+            "    var ext = Path.GetExtension(file.FileName);\n"
+            '    using var s = System.IO.File.Create("uploads/a");\n'
+            "    await file.CopyToAsync(s);\n"
+            "}\n"
+        )
+        with_ct = (
+            "public async Task Upload(IFormFile file) {\n"
+            '    if (file.ContentType != "image/png") return;\n'
+            '    using var s = System.IO.File.Create("uploads/a");\n'
+            "    await file.CopyToAsync(s);\n"
+            "}\n"
+        )
+        self.assertEqual(self._scan_cs(with_ext), [])
+        self.assertEqual(self._scan_cs(with_ct), [])
 
 
 if __name__ == "__main__":
