@@ -7085,6 +7085,38 @@ class TestFixtures(unittest.TestCase):
             finally:
                 os.unlink(path)
 
+    def test_interproc_call_sites_collected_once(self):
+        """Issue #393: interprocedural taint must not re-collect every
+        function's call sites on every fixpoint round — that made scan
+        time super-linear in the function count (400 helpers took
+        ~11x a plain file of the same length). With many helpers the
+        call-site walk runs once per function, and the taint facts
+        (seeded parameters, tainted returners, the final sink) are
+        exactly what the uncached fixpoint produced."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        n = 60
+        lines = ["import os, sys"]
+        for i in range(n):
+            lines.append(f"def helper{i}(x):")
+            lines.append(f"    return x + str({i})")
+            lines.append(f"v{i} = helper{i}(sys.argv[1])")
+        lines.append(f"os.system(v{n - 1})")
+        with mock.patch.object(
+                loophalt, "_call_sites",
+                wraps=loophalt._call_sites) as spy:
+            scoped, returners = loophalt._interproc_facts(lines, "py")
+        self.assertEqual(
+            spy.call_count, n,
+            "call sites must be collected once per function, not once "
+            "per function per fixpoint round")
+        self.assertEqual(len(scoped), n)
+        self.assertEqual(len(returners), n)
+        findings = self._scan_source("\n".join(lines) + "\n", ".py")
+        hits = [f for f in findings if f["rule_id"] == "CMD002"]
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["line"], len(lines))
+
     def test_taint_method_js_and_go_triggers(self):
         """Issue #387: the JS class-method and Go receiver-method
         triggers fire PATH001 with a taint note, for both parameter
