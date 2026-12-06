@@ -4,7 +4,11 @@
 name: MergeGate
 
 on:
-  pull_request:
+  # pull_request_target: fork PRs get a read-only token under plain
+  # pull_request, so MergeGate could never post its score comment on
+  # them. This workflow runs no PR code (no checkout; the action only
+  # reads PR data via the API), so the base-context token is safe.
+  pull_request_target:
     types: [opened, synchronize, reopened, edited, labeled, unlabeled]
 
 permissions:
