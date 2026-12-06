@@ -17,4 +17,4 @@ jobs:
   triage:
     runs-on: ubuntu-latest
     steps:
-      - uses: loophalt/mergegate@v0.1.1
+      - uses: loophalt/mergegate@v0.1.2
