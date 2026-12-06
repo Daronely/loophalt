@@ -120,3 +120,9 @@ async fn serve_app() {
 fn permissive_cors() {
     let _app = App::new().wrap(Cors::permissive()); // CORS001
 }
+
+fn weak_jwt_validation(token: &str, key: &DecodingKey) {
+    let mut validation = Validation::new(Algorithm::HS256);
+    validation.validate_exp = false; // JWT002
+    let _data = decode::<Claims>(token, key, &validation);
+}

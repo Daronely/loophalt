@@ -9663,6 +9663,15 @@ def rule_JWT002(ctx):
         r"(?i)WithValidMethods\s*\([^)]*['\"]none['\"]")
     go_no_validation_pat = re.compile(
         r"\bWithoutClaimsValidation\s*\(")
+    # Rust (jsonwebtoken): Validation with expiry/nbf/aud checks disabled,
+    # required_spec_claims cleared, or signature validation disabled.
+    rs_validation_off_pat = re.compile(
+        r"\b(?:validate_exp|validate_nbf|validate_aud)\s*(?:=|:)\s*false\b"
+        r"|\.required_spec_claims\s*(?:\.\s*clear\s*\("
+        r"|=\s*(?:HashSet::new|Default::default)\s*\()"
+        r"|\.set_required_spec_claims\s*(?:::<[^>]*>)?\s*\(\s*&\s*\[\s*\]"
+        r"|\.insecure_disable_signature_validation\s*\("
+        r"|\bdangerous_insecure_decode(?:_with_validation)?\s*(?:::<[^>]*>)?\s*\(")
     if ctx.lang == "rb":
         # Recognize heredoc bodies before stripping comments: plain body
         # text is inert, but interpolation in an unquoted heredoc executes.
@@ -9786,11 +9795,13 @@ def rule_JWT002(ctx):
                     "secret from the environment / a KMS."))
         return out
     for i, line in enumerate(ctx.lines, 1):
-        if none_pat.search(line) or weak_pat.search(line) \
-                or verify_off.search(line) \
+        code = _code_line(line, ctx.lang) if ctx.lang == "rs" else line
+        if none_pat.search(code) or weak_pat.search(code) \
+                or verify_off.search(code) \
                 or (ctx.lang == "go" and (
-                    go_none_pat.search(line)
-                    or go_no_validation_pat.search(line))):
+                    go_none_pat.search(code)
+                    or go_no_validation_pat.search(code))) \
+                or (ctx.lang == "rs" and rs_validation_off_pat.search(code)):
             out.append(ctx.hit(
                 "JWT002", "high",
                 "JWT 'none' algorithm or weak secret accepted", i,
@@ -13624,7 +13635,7 @@ RULES = [
     ("UPL001", ("js", "py", "php", "go", "rb", "cs"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
-    ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
+    ("JWT002", ("js", "py", "php", "go", "rb", "rs"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go", "cs"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php", "rb"), rule_LOG001),
