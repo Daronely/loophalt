@@ -152,3 +152,13 @@ public List<User> SafeEfCore(AppDbContext db, string name)
     var second = db.Users.FromSqlRaw("SELECT * FROM Users WHERE Name = @p0", name).ToList();
     return db.Users.FromSqlInterpolated($"SELECT * FROM Users WHERE Name = {name}").ToList();
 }
+
+
+public async Task<IActionResult> SafeUpload(IFormFile file)
+{
+    var ext = Path.GetExtension(file.FileName).ToLowerInvariant();
+    if (ext != ".png" && ext != ".jpg") return BadRequest();
+    using var stream = System.IO.File.Create(Path.Combine("uploads", Guid.NewGuid() + ext));
+    await file.CopyToAsync(stream);
+    return Ok();
+}

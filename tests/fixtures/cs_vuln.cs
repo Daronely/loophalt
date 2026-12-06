@@ -174,3 +174,12 @@ public List<User> WeakEfCore(AppDbContext db, string name)
 {
     return db.Users.FromSqlRaw($"SELECT * FROM Users WHERE Name = '{name}'").ToList();
 }
+
+
+[HttpPost]
+public async Task<IActionResult> Upload(IFormFile file)
+{
+    using var stream = System.IO.File.Create(Path.Combine("uploads", file.FileName)); // UPL001
+    await file.CopyToAsync(stream);
+    return Ok();
+}
