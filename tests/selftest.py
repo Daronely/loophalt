@@ -1940,6 +1940,41 @@ class TestFixtures(unittest.TestCase):
                     "https://github.com/loophalt/loophalt#rule-"
                     + entry["id"].lower())
 
+    def test_skill_reference_rule_table_matches_the_scanner(self):
+        """Issue #376: the skill's REFERENCE.md rule table is generated.
+
+        The file says so in its own header, but it had drifted to a `## Rules
+        (90)` heading over 98 rows while the scanner listed 101 - three rules
+        missing and eight language lists stale. A generated file with no
+        generator check drifts exactly like that, so this compares every row
+        against the registry and the heading against the count.
+        """
+        sys.path.insert(0, ROOT)
+        import loophalt
+        ref = os.path.join(ROOT, "skills", "loophalt-security-scan",
+                           "REFERENCE.md")
+        with open(ref, encoding="utf-8") as fh:
+            text = fh.read()
+        heading = re.search(r"^## Rules \((\d+)\)$", text, re.MULTILINE)
+        self.assertIsNotNone(heading, "REFERENCE.md has no `## Rules (N)` heading")
+        rows = re.findall(r"^\| ([A-Z][A-Z0-9]+) \| ([^|]*) \| ([^|]*) \|$",
+                          text, re.MULTILINE)
+        registered = {rid: langs for rid, langs, _fn in loophalt.RULES}
+        self.assertEqual(int(heading.group(1)), len(registered),
+                         "the `## Rules (N)` heading is stale")
+        self.assertEqual(len(rows), len(registered),
+                         "the table has a different number of rows than the registry")
+        documented = {rid: [l.strip() for l in langs.split(",") if l.strip()]
+                      for rid, _cwe, langs in rows}
+        self.assertEqual(sorted(documented), sorted(registered),
+                         "the table lists different rule ids than the registry")
+        for rid, langs in registered.items():
+            self.assertEqual(documented[rid], list(langs),
+                             f"{rid}: REFERENCE.md languages differ from RULES")
+        for rid, cwe, _langs in rows:
+            self.assertEqual(cwe.strip() or "—", loophalt.rule_cwe(rid) or "—",
+                             f"{rid}: REFERENCE.md CWE differs from rule_cwe()")
+
     def test_action_inputs(self):
         """action.yml exposes config/baseline inputs (issue #148) plus
         jobs/max-size/cache/diff/write-baseline/html/junit/gitlab
