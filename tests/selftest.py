@@ -334,7 +334,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002"},
@@ -459,6 +459,7 @@ PINNED_MATRIX = {
     ("ZIP001", "go"), ("ZIP001", "js"), ("ZIP001", "php"), ("ZIP001", "py"),
     ("ZIP001", "rb"),
     ("JWT002", "rs"),
+    ("PATH002", "cs"),
 }
 
 EXEMPT_MATRIX = {
@@ -13177,6 +13178,41 @@ class TestIssue222TaintDerived(unittest.TestCase):
         self.assertEqual(
             [f for f in data["findings"]
              if f["rule_id"] in ("PATH001", "SSRF001")], [])
+
+
+class TestPath002Cs(unittest.TestCase):
+    """Issue #591: PATH002 C# directory traversal ('..') with user input."""
+
+    def _scan_cs(self, src):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile(
+                suffix=".cs", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            return [f for f in loophalt.scan_file(path)
+                    if f.rule_id == "PATH002"]
+        finally:
+            os.unlink(path)
+
+    def test_tainted_traversal_flags_medium_with_taint(self):
+        cases = [
+            'File.ReadAllText("data/../" + Request.Query["f"]);\n',
+            'new FileStream($"../uploads/{Request.Form["name"]}", FileMode.Open);\n',
+        ]
+        for src in cases:
+            hits = self._scan_cs(src)
+            self.assertEqual(len(hits), 1, f"expected 1 PATH002 for:\n{src}")
+            self.assertEqual(hits[0].severity, "medium")
+            self.assertTrue(hits[0].taint)
+
+    def test_static_and_non_traversal_stay_silent(self):
+        clean = (
+            'File.ReadAllText("../data/x.txt");\n'
+            'File.ReadAllText("data/" + Request.Query["f"]);\n'
+        )
+        self.assertEqual(self._scan_cs(clean), [])
 
 
 if __name__ == "__main__":

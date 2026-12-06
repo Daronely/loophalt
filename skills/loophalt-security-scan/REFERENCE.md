@@ -50,7 +50,7 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | CMD006 | CWE-78 | cs |
 | CMD007 | CWE-78 | rs |
 | PATH001 | CWE-22 | js,py,go,php,rb,rs |
-| PATH002 | CWE-22 | js,py,go,php,rs |
+| PATH002 | CWE-22 | js,py,go,php,rs,cs |
 | PATH003 | CWE-377 | py |
 | RAND001 | CWE-338 | js |
 | RAND002 | CWE-338 | py |
