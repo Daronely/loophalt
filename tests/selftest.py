@@ -371,7 +371,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001", "XXE001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001", "CRY007"},
@@ -505,6 +505,7 @@ PINNED_MATRIX = {
     ("JWT002", "cs"),
     ("TIMEOUT001", "cs"),
     ("XPATH001", "cs"),
+    ("XXE001", "cs"),
 }
 
 EXEMPT_MATRIX = {
@@ -14491,6 +14492,62 @@ class TestXpath001Cs(unittest.TestCase):
         )
         self.assertEqual(self._scan_cs(static), [])
         self.assertEqual(self._scan_cs(linq_and_compiled), [])
+
+
+class TestXxe001Cs(unittest.TestCase):
+    """Issue #565: XXE001 C# XmlDocument / XmlReader without DTD hardening."""
+
+    def _scan_cs(self, src):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile(
+                suffix=".cs", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            return [f for f in loophalt.scan_file(path)
+                    if f.rule_id == "XXE001"]
+        finally:
+            os.unlink(path)
+
+    def test_unhardened_xml_document_and_dtd_parse_flag_high(self):
+        cases = [
+            (
+                "var doc = new XmlDocument();\n"
+                "doc.LoadXml(userXml);\n"
+            ),
+            (
+                "var doc = new XmlDocument();\n"
+                "doc.Load(xmlPath);\n"
+            ),
+            (
+                "var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Parse };\n"
+                "using var reader = XmlReader.Create(path, settings);\n"
+            ),
+            (
+                "var settings = new XmlReaderSettings();\n"
+                "settings.DtdProcessing = DtdProcessing.Parse;\n"
+                "using var reader = XmlReader.Create(path, settings);\n"
+            ),
+        ]
+        for src in cases:
+            hits = self._scan_cs(src)
+            self.assertEqual(len(hits), 1, f"expected 1 XXE001 for:\n{src}")
+            self.assertEqual(hits[0].severity, "high")
+
+    def test_hardened_and_static_xml_stay_silent(self):
+        clean = (
+            "var doc = new XmlDocument();\n"
+            "doc.XmlResolver = null;\n"
+            "doc.LoadXml(userXml);\n"
+            "var safe = new XmlDocument();\n"
+            "safe.LoadXml(\"<root/>\");\n"
+            "var settings = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit };\n"
+            "using var reader = XmlReader.Create(path, settings);\n"
+            "using var defReader = XmlReader.Create(path);\n"
+            "// doc.LoadXml(userXml);\n"
+        )
+        self.assertEqual(self._scan_cs(clean), [])
 
 
 if __name__ == "__main__":
