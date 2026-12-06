@@ -14162,8 +14162,31 @@ def _rs_statement_text(code_lines, start):
 
 
 def rule_TIMEOUT001(ctx):
-    """HTTP client call with no timeout (Python requests / Ruby HTTParty / Rust reqwest)."""
+    """HTTP client call with no timeout (Python requests / Ruby HTTParty / Rust reqwest / C# HttpClient)."""
     out = []
+    if ctx.lang == "cs":
+        # .NET's HttpClient defaults to 100s (not infinite), so firing at
+        # medium only when HttpClient is created and no .Timeout = ...
+        # assignment appears anywhere in the file mirrors our heuristic.
+        # HttpClientFactory clients needing cross-file analysis are out of scope.
+        code_lines = [_code_line(line, "cs") for line in ctx.lines]
+        if any(re.search(r"(?:\.|[{,]\s*)Timeout\s*=", l)
+               for l in code_lines):
+            return out
+        for i, line in enumerate(code_lines, 1):
+            if re.search(r"\bnew\s+HttpClient\s*\(", line):
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "HttpClient created without an explicit timeout", i,
+                    "new HttpClient() relies on the 100s default with no "
+                    "explicit Timeout assignment anywhere in the file, so "
+                    "slow or stalled upstreams can exhaust thread-pool or "
+                    "socket capacity.",
+                    "Set client.Timeout = TimeSpan.FromSeconds(30) (or pass "
+                    "a CancellationToken with a timeout) sized to the "
+                    "slowest legitimate response."))
+                break
+        return out
     if ctx.lang == "rs":
         # Rust (issue #692): reqwest sets no default timeout either, so
         # a stalled server hangs the calling task forever, piling up
@@ -15362,7 +15385,7 @@ RULES = [
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb", "rs", "cs"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
-    ("TIMEOUT001", ("py", "rb", "rs"), rule_TIMEOUT001),
+    ("TIMEOUT001", ("py", "rb", "rs", "cs"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
     ("EXC001", ("py", "js", "php", "go", "cs"), rule_EXC001),
     ("ASSERT001", ("py", "php"), rule_ASSERT001),
