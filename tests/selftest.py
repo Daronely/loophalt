@@ -301,8 +301,8 @@ EXPECTED = {
                    "CLEAR001", "CRY007", "SEC007", "EXC001"},
     "py_suppress_next.py": {"EVAL001", "SEC001"},
     "mktemp_vuln.py": {"PATH003"},
-    "tf_vuln.tf": {"TF001", "TF002", "TF003", "TF004"},
-    "k8s_vuln.yaml": {"KUB001", "KUB002", "KUB003", "KUB004"},
+    "tf_vuln.tf": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", "TF001", "TF002", "TF003", "TF004", },
+    "k8s_vuln.yaml": {"KUB001", "KUB002", "KUB003", "KUB004", "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", },
     "go_vuln.go": {"SEC006", "SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "XSS005", "AUTH001",
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
@@ -338,7 +338,8 @@ EXPECTED = {
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001"},
-    "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005"},
+    "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
+                        "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
 }
 
 # Same rules must fire for the alternate extensions as for their .php counterpart.
@@ -373,6 +374,11 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # the difference. Both sets must stay subsets of the RULES registry and must
 # not overlap (test_fixture_matrix_pinned checks that).
 PINNED_MATRIX = {
+    ("SEC001", "tf"), ("SEC001", "yaml"), ("SEC001", "docker"), ("SEC002", "tf"),
+    ("SEC002", "yaml"), ("SEC002", "docker"), ("SEC003", "tf"), ("SEC003", "yaml"),
+    ("SEC003", "docker"), ("SEC004", "tf"), ("SEC004", "yaml"), ("SEC004", "docker"),
+    ("SEC005", "tf"), ("SEC005", "yaml"), ("SEC005", "docker"), ("SEC006", "tf"),
+    ("SEC006", "yaml"), ("SEC006", "docker"),
     ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "cs"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"),
     ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
     ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
@@ -9567,8 +9573,9 @@ class TestCache(unittest.TestCase):
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 35,
-                         "CACHE_VERSION must be 35 after the HDR001 Rust port "
+        self.assertEqual(loophalt.CACHE_VERSION, 36,
+                         "CACHE_VERSION must be 36 after the SEC001-SEC006 IaC coverage "
+                         "(issue #485) landed on top of the HDR001 Rust port "
                          "(issue #598) landed on top of the CORS002 Ruby port "
                          "(issue #283) landed on top of the LDAP001 C# port "
                          "(issue #569), the CRY005 C# port (issue #566), the "

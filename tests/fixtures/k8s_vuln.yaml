@@ -15,3 +15,13 @@ spec:
             allowPrivilegeEscalation: true
         - name: sidecar
           image: myapp:latest
+# SEC002 (issue #485): a manifest with a literal password
+database:
+  password: "Sk9qm2Lp8Zr4Tv"
+# SEC001 / SEC003 / SEC004 / SEC005 / SEC006 (issue #485)
+service:
+  api_key: "sk9Qm2Lp8Zr4Tv6Wb1Yc3Nd7"
+  private_key: "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA"
+  aws_access_key_id: "AKIAIOSFODNN7REALKEY"
+  session_token: "Zx8Qm2Lp8Zr4Tv6Wb1Y"
+  provider_token: "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

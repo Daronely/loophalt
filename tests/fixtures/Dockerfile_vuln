@@ -4,3 +4,10 @@ ENV API_KEY=<redacted> # DOCK003
 RUN curl -fsSL https://example.com/install.sh | sh # DOCK004
 RUN apt-get update && apt-get install -y sudo # DOCK005
 CMD ["python", "app.py"]
+# SEC001 / SEC005 (issue #485): a credential baked into the image
+ENV API_KEY=sk9Qm2Lp8Zr4Tv6Wb1Yc3Nd7
+# SEC002 / SEC003 / SEC004 / SEC006 (issue #485)
+ENV DB_PASSWORD=Sk9qm2Lp8Zr4Tv
+RUN echo "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA" > /tmp/k.pem
+ENV AWS_KEY=AKIAIOSFODNN7REALKEY
+ENV PROVIDER_TOKEN=ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
