@@ -239,3 +239,25 @@ headers = {"Authorization": "Bearer " + api_token}
 requests.get("https://api.example.com/data", headers=headers, timeout=10)  # SEC007-safe: credential in header, not URL
 requests.get("https://api.example.com/data?page=2", timeout=10)  # SEC007-safe: non-sensitive query param
 requests.post("https://api.example.com/login", data={"password": pw}, timeout=10)  # SEC007-safe: credential in POST body
+
+# --- Issue #364: MASS001 safe counterparts (must stay silent) ---
+def create_user_safe(request):
+    user = User(name=request.form["name"], email=request.form["email"])  # MASS001-safe: explicit fields
+    return user
+
+
+def save_form_safe(request):
+    form = UserForm(request.POST)
+    if form.is_valid():
+        form.save()  # MASS001-safe: validated form
+    return form
+
+
+def create_user_literal(request):
+    user = User(**{"name": "x"})  # MASS001-safe: literal mapping
+    return user
+
+
+def update_profile_safe(request):
+    profile.update({"name": request.json["name"]})  # MASS001-safe: explicit keys
+    return profile

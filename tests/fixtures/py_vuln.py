@@ -369,3 +369,24 @@ requests.get(url, timeout=10)  # SEC007 (variable: sensitive param in query stri
 token = request.args.get("token")  # tainted
 requests.get("https://api.example.com/data?token=" + token, timeout=10)  # SEC007 (taint shape)
 requests.get("https://api.example.com/data?password=hunter2", timeout=10)  # SEC007 (literal shape)
+
+# --- Issue #364: MASS001 ported to Python (model built from raw request data) ---
+def create_user(request):
+    user = User(**request.form.to_dict())  # MASS001
+    return user
+
+
+def update_profile(request):
+    profile.update(request.json)  # MASS001
+    return profile
+
+
+def create_account(request):
+    account = Account.objects.create(**request.POST)  # MASS001
+    return account
+
+
+def create_member(request):
+    data = request.data  # tainted
+    member = Member(**data)  # MASS001 (tainted var)
+    return member
