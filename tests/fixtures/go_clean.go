@@ -376,3 +376,9 @@ func readSwallowPatternInert() {
 func hashPasswordSafe(pw []byte) ([]byte, error) {
 	return bcrypt.GenerateFromPassword(pw, 12) // CRY007-safe
 }
+// --- Issue #222: sanitized values stay clean ---
+func safeDerived(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query().Get("f")
+	p := sanitize(q)
+	os.ReadFile(p) // clean: sanitize() may validate
+}

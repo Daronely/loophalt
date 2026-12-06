@@ -1290,17 +1290,19 @@ class TestFixtures(unittest.TestCase):
         with workflow-command escaping, and exit code unchanged."""
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"))
         self.assertEqual(code, 1)
-        # 83 = 74 before the SEC007 fixture block (issue #571) plus
+        # 92 = 74 before the SEC007 fixture block (issue #571) plus
         # the five findings that block adds, plus the four MASS001
-        # findings (issue #364): SEC001 (high) on the api_key
-        # assignment, SSRF001 (high) on the tainted-URL line, three
-        # SEC007 (medium) findings, and four MASS001 (high) findings
-        # on the **request.form.to_dict(), .update(request.json),
-        # .objects.create(**request.POST) and **data lines.
-        self.assertEqual(len(lines), 83)
+        # findings (issue #364), plus the nine findings the issue #222
+        # fixture lines add: SEC001 (high) on the api_key assignment,
+        # SSRF001 (high) on the tainted-URL line, three SEC007 (medium)
+        # findings, four MASS001 (high) findings on the
+        # **request.form.to_dict(), .update(request.json),
+        # .objects.create(**request.POST) and **data lines, and eight
+        # PATH001 + one SSRF001 (all high) from #222.
+        self.assertEqual(len(lines), 92)
         errors = [l for l in lines if l.startswith("::error ")]
         warnings = [l for l in lines if l.startswith("::warning ")]
-        self.assertEqual(len(errors), 55)
+        self.assertEqual(len(errors), 64)
         self.assertEqual(len(warnings), 28)
         for line in lines:
             self.assertRegex(
@@ -1334,13 +1336,12 @@ class TestFixtures(unittest.TestCase):
         code, lines = scan_annotations(os.path.join(FIX, "py_vuln.py"),
                                        "--severity", "high")
         self.assertEqual(code, 1)
-        # 55: the SEC006 fixture line adds one critical finding; its SEC005
-        # companion is medium and is filtered out here. The SEC007 block
-        # adds two more high findings (SEC001 on the api_key assignment,
-        # SSRF001 on the tainted-URL line); its SEC007 findings are
-        # medium and are filtered out here. MASS001 (issue #364) adds
-        # four high findings.
-        self.assertEqual(len(lines), 55)
+        # 64: 49 before either block plus two high findings from the
+        # SEC007 block (SEC001 on the api_key assignment, SSRF001 on the
+        # tainted-URL line), four high MASS001 findings (issue #364),
+        # and nine high findings from the issue #222 lines (eight
+        # PATH001, one SSRF001).
+        self.assertEqual(len(lines), 64)
         self.assertFalse(any(l.startswith("::warning ") for l in lines))
 
     def test_severity_filters_whole_run(self):
@@ -9909,13 +9910,15 @@ class TestCache(unittest.TestCase):
         SQLI006 gained EF Core sinks (issue #481), and to 39 when CORS001
         was ported to Rust (issue #570), and to 40 when CSRF002 was added
         for Rails CSRF opt-outs (issue #309), and to 41 when CRY004 was
-        ported to Ruby (issue #289); the version-3
+        ported to Ruby (issue #289), and to 42 when taint started
+        flowing through derived expressions (issue #222); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 41,
-                         "CACHE_VERSION must be 41 after the CRY004 Ruby "
-                         "port (issue #289) landed on top of CSRF002 "
+        self.assertEqual(loophalt.CACHE_VERSION, 42,
+                         "CACHE_VERSION must be 42 after taint flows through derived "
+                         "expressions (issue #222) landed on top of the CRY004 Ruby "
+                         "port (issue #289), CSRF002 "
                          "(issue #309), the CORS001 Rust port "
                          "(issue #570), the SQLI006 EF Core sinks "
                          "(issue #481), the MASS001 Python port (issue #364), "
@@ -9926,8 +9929,7 @@ class TestCache(unittest.TestCase):
                          "(issue #567), the CSRF001 PHP port (issue #165), "
                          "the CRY007 PHP port (issue #589), the EXC001 C# "
                          "port (issue #592), CRLF002 (issue #486), the "
-                         "HDR001 C# port (issue #467) and the EXC001 Go "
-                         "port (#361)")
+                         "HDR001 C# port (issue #467) and the EXC001 Go "                         "port (#361)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -12958,6 +12960,156 @@ class TestJwt002Rust(unittest.TestCase):
             "let _d = decode::<Claims>(&tok, &key, &Validation::default());\n"
         )
         self.assertEqual(self._scan_rs(clean), [])
+class TestIssue222TaintDerived(unittest.TestCase):
+    """Issue #222: taint flows through derived expressions — concat,
+    method calls on the tainted value, interpolation, ternary,
+    augmented assignment and containers — and stays silent through a
+    bare sanitising call such as sanitize(u) / escape(u)."""
+
+    POSITIVE = [
+        ("py_concat.py",
+         "u = input()\np = \"/data/\" + u\nopen(p)\n",
+         "PATH001", "input() -> p -> open()"),
+        ("py_method.py",
+         "u = input()\np = u.strip()\nopen(p)\n",
+         "PATH001", "input() -> p -> open()"),
+        ("py_ssrf.py",
+         "import requests\nu = input()\n"
+         "url = \"https://api.example.com/\" + u\n"
+         "requests.get(url, timeout=10)\n",
+         "SSRF001", "input() -> url -> requests.get()"),
+        ("py_augassign.py",
+         "u = input()\np = \"/data/\"\np += u\nopen(p)\n",
+         "PATH001", "input() -> p -> open()"),
+        ("py_ternary.py",
+         "u = input()\np = u if True else \"safe\"\nopen(p)\n",
+         "PATH001", "input() -> p -> open()"),
+        ("py_container_dict.py",
+         "u = input()\nd = {\"k\": u}\nopen(d[\"k\"])\n",
+         "PATH001", "input() -> d -> open()"),
+        ("py_container_list.py",
+         "u = input()\nlst = [u]\nopen(lst[0])\n",
+         "PATH001", "input() -> lst -> open()"),
+        ("py_req_alias.py",
+         "from flask import request\nargs = request.args\n"
+         "q = args.get(\"x\")\nopen(q)\n",
+         "PATH001", "request.args -> q -> open()"),
+        ("py_fstring.py",
+         "u = input()\np = f\"/data/{u}\"\nopen(p)\n",
+         "PATH001", "input() -> p -> open()"),
+        ("js_concat.js",
+         "const u = req.query.f;\nconst p = \"/data/\" + u;\n"
+         "const fs = require(\"fs\");\nfs.readFile(p);\n",
+         "PATH001", "req.query.f; -> p -> fs.readFile()"),
+        ("js_ssrf.js",
+         "const u = req.query.f;\n"
+         "const url = \"https://api.example.com/\" + u;\nfetch(url);\n",
+         "SSRF001", "req.query.f; -> url -> fetch()"),
+        ("js_template.js",
+         "const u = req.query.f;\nconst p = `/data/${u}`;\n"
+         "const fs = require(\"fs\");\nfs.readFile(p);\n",
+         "PATH001", "req.query.f; -> p -> fs.readFile()"),
+        ("js_destructure.js",
+         "const {query} = req;\nconst q = query.q;\n"
+         "const fs = require(\"fs\");\nfs.readFile(q);\n",
+         "PATH001", "req -> q -> fs.readFile()"),
+        ("go_concat.go",
+         "package main\n\nimport (\n\t\"net/http\"\n\t\"os\"\n)\n\n"
+         "func h(w http.ResponseWriter, r *http.Request) {\n"
+         "\tq := r.URL.Query().Get(\"f\")\n"
+         "\tp := \"/data/\" + q\n\tos.ReadFile(p)\n}\n",
+         "PATH001", "r.URL.Query().Get(\"f\") -> p -> os.ReadFile()"),
+        ("go_ssrf.go",
+         "package main\n\nimport \"net/http\"\n\n"
+         "func h(w http.ResponseWriter, r *http.Request) {\n"
+         "\tq := r.URL.Query().Get(\"f\")\n"
+         "\turl := \"https://api.example.com/\" + q\n"
+         "\thttp.Get(url)\n}\n",
+         "SSRF001", "r.URL.Query().Get(\"f\") -> url -> http.Get()"),
+        ("php_concat.php",
+         "<?php\n$u = $_GET['f'];\n$p = \"/data/\" . $u;\n"
+         "file_get_contents($p);\n",
+         "PATH001", "$_GET['f']; -> $p -> file_get_contents()"),
+    ]
+
+    NEGATIVE = [
+        ("py_sanitize.py",
+         "u = input()\np = sanitize(u)\nopen(p)\n"),
+        ("py_escape.py",
+         "u = input()\np = escape(u)\nopen(p)\n"),
+        ("js_sanitize.js",
+         "const u = req.query.f;\nconst p = sanitize(u);\n"
+         "const fs = require(\"fs\");\nfs.readFile(p);\n"),
+        ("go_sanitize.go",
+         "package main\n\nimport (\n\t\"net/http\"\n\t\"os\"\n)\n\n"
+         "func h(w http.ResponseWriter, r *http.Request) {\n"
+         "\tq := r.URL.Query().Get(\"f\")\n"
+         "\tp := sanitize(q)\n\tos.ReadFile(p)\n}\n"),
+        ("php_sanitize.php",
+         "<?php\n$u = $_GET['f'];\n$p = sanitize($u);\n"
+         "file_get_contents($p);\n"),
+    ]
+
+    def _hits(self, name, body, rule):
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, name), "w") as fh:
+                fh.write(body)
+            _code, data = scan_json(tmp)
+        return [f for f in data["findings"] if f["rule_id"] == rule]
+
+    def test_derived_expressions_fire_with_flow(self):
+        for name, body, rule, flow in self.POSITIVE:
+            with self.subTest(name=name):
+                hits = self._hits(name, body, rule)
+                self.assertEqual(len(hits), 1, name)
+                self.assertEqual(hits[0].get("taint_flow"), flow, name)
+
+    def test_sanitising_call_stays_clean(self):
+        for name, body in self.NEGATIVE:
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory() as tmp:
+                    with open(os.path.join(tmp, name), "w") as fh:
+                        fh.write(body)
+                    _code, data = scan_json(tmp)
+                self.assertEqual(
+                    [f for f in data["findings"]
+                     if f["rule_id"] in ("PATH001", "SSRF001")],
+                    [], name)
+
+    def test_comparison_does_not_taint(self):
+        # `a == u` is a comparison, not an assignment: it must not
+        # taint `a`, even though the text contains an `=` and a
+        # tainted name.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "app.py")
+            with open(path, "w") as fh:
+                fh.write("import os\n"
+                         "u = input()\n"
+                         "a = 1\n"
+                         "if a == u:\n"
+                         "    pass\n"
+                         "open(a)\n")
+            _code, data = scan_json(tmp)
+        self.assertEqual(
+            [f for f in data["findings"]
+             if f["rule_id"] in ("PATH001", "SSRF001")], [])
+
+    def test_multi_statement_line_no_false_taint(self):
+        # `a = 1; b = u` matches the first assignment and swallows the
+        # rest into its RHS — the tainted name belongs to the later
+        # statement, so `a` must stay clean (the scanner replays
+        # multi-statement lines per statement only for Ruby).
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "app.py")
+            with open(path, "w") as fh:
+                fh.write("import os\n"
+                         "u = input()\n"
+                         "a = 1; b = u\n"
+                         "open(a)\n")
+            _code, data = scan_json(tmp)
+        self.assertEqual(
+            [f for f in data["findings"]
+             if f["rule_id"] in ("PATH001", "SSRF001")], [])
 
 
 if __name__ == "__main__":

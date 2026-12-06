@@ -369,7 +369,6 @@ requests.get(url, timeout=10)  # SEC007 (variable: sensitive param in query stri
 token = request.args.get("token")  # tainted
 requests.get("https://api.example.com/data?token=" + token, timeout=10)  # SEC007 (taint shape)
 requests.get("https://api.example.com/data?password=hunter2", timeout=10)  # SEC007 (literal shape)
-
 # --- Issue #364: MASS001 ported to Python (model built from raw request data) ---
 def create_user(request):
     user = User(**request.form.to_dict())  # MASS001
@@ -390,3 +389,27 @@ def create_member(request):
     data = request.data  # tainted
     member = Member(**data)  # MASS001 (tainted var)
     return member
+
+# --- Issue #222: taint flows through derived expressions ---
+user_input = input()
+built_path = "/data/" + user_input
+open(built_path)  # PATH001
+stripped_path = user_input.strip()
+open(stripped_path)  # PATH001
+built_url = "https://api.example.com/" + user_input
+requests.get(built_url, timeout=10)  # SSRF001
+acc_path = "/data/"
+acc_path += user_input
+open(acc_path)  # PATH001
+chosen_path = user_input if True else "safe"
+open(chosen_path)  # PATH001
+holder = {"k": user_input}
+open(holder["k"])  # PATH001
+user_items = [user_input]
+open(user_items[0])  # PATH001
+fbuilt_path = f"/data/{user_input}"
+open(fbuilt_path)  # PATH001
+req_args = request.args
+aliased = req_args.get("x")
+open(aliased)  # PATH001
+

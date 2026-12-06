@@ -210,3 +210,12 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     update_profile($email);
     echo "saved";
 }
+<?php // --- Issue #222: taint flows through derived expressions ---
+$userInput = $_GET['f'];
+$builtPath = "/data/" . $userInput;
+file_get_contents($builtPath); // PATH001 (concatenated)
+$interpPath = "/data/$userInput";
+file_get_contents($interpPath); // PATH001 (interpolated)
+$accPath = "/data/";
+$accPath .= $userInput;
+file_get_contents($accPath); // PATH001 (concat-assign)
