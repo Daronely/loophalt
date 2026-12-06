@@ -114,7 +114,9 @@ VERSION = "1.4.0"
 # no CSRF token check are now reported.
 # v31: CRY007 now checks Go files (issue #567), so previously silent
 # bcrypt.GenerateFromPassword() calls with a low cost are now reported.
-CACHE_VERSION = 31
+# v32: CRY005 now checks C# files (issue #566), so previously silent ECB-mode
+# and all-zero-IV uses are now reported.
+CACHE_VERSION = 32
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -9656,6 +9658,12 @@ def rule_CRY005(ctx):
         "php": [r"(?i)['\"][a-z0-9-]*-ecb['\"]",
                 r"(?i)openssl_encrypt\s*\([^)]*['\"][^'\"]*ecb['\"]",
                 r"(?i)\$iv\s*=\s*str_repeat\s*\("],
+        # .NET: CipherMode.ECB is explicit; `new byte[n]` as an IV is an
+        # all-zero IV, which defeats CBC the same way a hardcoded one does.
+        # AES-GCM (AesGcm) and CBC with a random IV match none of these.
+        "cs": [r"CipherMode\.ECB\b",
+               r"(?i)\.IV\s*=\s*new\s+byte\s*\[\s*\d*\s*\]",
+               r"(?i)\.IV\s*=\s*new\s+byte\s*\[\s*\]\s*\{"],
     }
     return regex_rule(
         ctx, "CRY005", "medium", "ECB mode or zero/static IV", pats,
@@ -13046,7 +13054,7 @@ RULES = [
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb"), rule_JWT002),
     ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
-    ("CRY005", ("js", "py", "php", "go"), rule_CRY005),
+    ("CRY005", ("js", "py", "php", "go", "cs"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php", "rb"), rule_LOG001),
     ("LDAP001", ("js", "py", "php", "rb"), rule_LDAP001),
     ("HDR001", ("js", "py", "go", "php", "cs"), rule_HDR001),

@@ -332,7 +332,7 @@ EXPECTED = {
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
                      "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
-    "cs_vuln.cs": {"SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
+    "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
@@ -388,7 +388,7 @@ PINNED_MATRIX = {
     ("CRY002", "go"), ("CRY002", "js"), ("CRY002", "php"), ("CRY002", "py"),
     ("CRY002", "rb"), ("CRY002", "rs"), ("CRY003", "cs"), ("CRY003", "go"),
     ("CRY003", "js"), ("CRY003", "php"), ("CRY003", "py"), ("CRY004", "go"),
-    ("CRY004", "js"), ("CRY004", "php"), ("CRY004", "py"), ("CRY005", "go"),
+    ("CRY004", "js"), ("CRY004", "php"), ("CRY004", "py"), ("CRY005", "cs"), ("CRY005", "go"),
     ("CRY005", "js"), ("CRY005", "php"), ("CRY005", "py"), ("CRY006", "cs"),
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
     ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "go"), ("CRY007", "js"),
@@ -9292,10 +9292,11 @@ class TestCache(unittest.TestCase):
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 31,
-                         "CACHE_VERSION must be 31 after the CRY007 Go port "
-                         "(issue #567) landed on top of the CSRF001 PHP port "
-                         "(issue #165), CRY007 PHP port (issue #589), "
+        self.assertEqual(loophalt.CACHE_VERSION, 32,
+                         "CACHE_VERSION must be 32 after the CRY005 C# port "
+                         "(issue #566) landed on top of the CRY007 Go port "
+                         "(issue #567), the CSRF001 PHP port (issue #165), the "
+                         "CRY007 PHP port (issue #589), the "
                          "EXC001 C# port (issue #592), CRLF002 (issue #486), "
                          "the HDR001 C# port (issue #467) and the EXC001 Go "
                          "port (#361)")

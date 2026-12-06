@@ -131,3 +131,11 @@ public class ErrorHandling
         }
     }
 }
+// CRY005 clean: AES-GCM, and CBC with a fresh random IV
+public void StrongAes()
+{
+    using var gcm = new AesGcm(key);
+    using var aes = Aes.Create();
+    aes.Mode = CipherMode.CBC;
+    aes.IV = RandomNumberGenerator.GetBytes(16);
+}
