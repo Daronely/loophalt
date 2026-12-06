@@ -2255,6 +2255,39 @@ class TestFixtures(unittest.TestCase):
         self.assertIn("SEC001", proc.stderr,
                       "close matches should be suggested")
 
+    def test_iac_secret_rules_ignore_variable_references(self):
+        """Issue #485 follow-up: a reference is not a literal secret.
+
+        `ENV DB_PASSWORD=$DB_PASSWORD`, `ENV API_KEY=${API_KEY}` and a
+        Terraform `password = var.db_password` all resolve at deploy time; none
+        of them is a credential in the repository. The first version of the IaC
+        coverage reported the `$VAR` form, because the value filter saw a bare
+        token that was not a placeholder.
+        """
+        cases = [
+            ("Dockerfile", "FROM alpine\nENV DB_PASSWORD=$DB_PASSWORD\n"),
+            ("Dockerfile", "FROM alpine\nENV API_KEY=${API_KEY}\n"),
+            ("x.tf", 'resource "a" "b" {\n  password = var.db_password\n}\n'),
+        ]
+        for name, source in cases:
+            with self.subTest(case=source.strip()):
+                with tempfile.TemporaryDirectory() as d:
+                    target = os.path.join(d, name)
+                    with open(target, "w") as fh:
+                        fh.write(source)
+                    _code, findings = scan(target)
+                    secrets = [f for f in findings
+                               if f["rule_id"].startswith("SEC")]
+                    self.assertEqual(secrets, [],
+                                     f"reported a variable reference: {secrets}")
+        # and a real literal in the same shape still fires
+        with tempfile.TemporaryDirectory() as d:
+            target = os.path.join(d, "Dockerfile")
+            with open(target, "w") as fh:
+                fh.write("FROM alpine\nENV OTHER_PASSWORD=Sk9qm2Lp8Zr4Tv\n")
+            _code, findings = scan(target)
+            self.assertIn("SEC002", [f["rule_id"] for f in findings])
+
     def test_no_rule_crashes(self):
         """Every rule function must run without raising (regression net for
         bad-regex crashes that scan_file would otherwise swallow)."""
