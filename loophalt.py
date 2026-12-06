@@ -142,7 +142,10 @@ VERSION = "1.4.0"
 # v43: DBG001 now checks Ruby files (issue #295), so previously silent
 # consider_all_requests_local / debugger calls are now reported and
 # caches need rescanning.
-CACHE_VERSION = 43
+# v44: AUTH001 now checks Ruby files (issue #355), so previously silent
+# Rails admin controllers without authentication are now reported and
+# caches need rescanning.
+CACHE_VERSION = 44
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -7955,6 +7958,132 @@ def _auth001_cs(ctx):
     return out
 
 
+# Ruby branch of AUTH001 (Rails controllers).
+_AUTH001_RB_CLASS = re.compile(
+    r"^\s*class\s+([\w:]+)(?:\s*<\s*([\w:]+))?")
+_AUTH001_RB_MODULE = re.compile(r"^(\s*)module\s+([\w:]+)")
+_AUTH001_RB_DEF = re.compile(
+    r"^\s*def\s+(?!self\.)([A-Za-z_]\w*[?!]?)(?![\w=])")
+_AUTH001_RB_AUTH = re.compile(
+    r"(?<!skip_)before_action\s*\(?\s*:"
+    r"(authenticate_user!|require_login|authenticate_admin!)"
+    r"(?![A-Za-z0-9_])|"
+    r"\bhttp_basic_authenticate_with\b|"
+    r"\bauthenticate_or_request_with_http_token\b")
+_AUTH001_RB_PRIVATE = re.compile(r"^\s*(?:private|protected)\s*$")
+_AUTH001_RB_PUBLIC = re.compile(r"^\s*public\s*$")
+
+
+def _auth001_rb_class_path(name):
+    """"/admin/users/controller" pseudo-path for a Ruby class name."""
+    words = []
+    for part in name.split("::"):
+        words += re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", part)
+    return "/" + "/".join(w.lower() for w in words)
+
+
+def _auth001_rb_modules(lines, lineno, indent):
+    """Enclosing module names (outermost first) for a class line.
+
+    Mirrors `_rb_class_body`'s indentation rule: a `module` encloses
+    the class when its body — up to the first `end` at the module's
+    own indentation — contains the class line.
+    """
+    mods = []
+    for i in range(lineno - 1, -1, -1):
+        code = _code_line(lines[i], "rb")
+        m = _AUTH001_RB_MODULE.match(code)
+        if m and len(m.group(1)) < indent:
+            mind = len(m.group(1))
+            end = None
+            for j in range(i + 1, len(lines)):
+                mm = re.match(r"(\s*)end\b", _code_line(lines[j], "rb"))
+                if mm and len(mm.group(1)) == mind:
+                    end = j
+                    break
+            if end is None or lineno - 1 < end:
+                mods.append((mind, m.group(2)))
+                indent = mind
+    mods.sort()
+    return [name for _, name in mods]
+
+
+def _auth001_rb(ctx):
+    """Ruby branch of AUTH001: Rails admin controllers without auth.
+
+    A controller class counts as sensitive when its (module-qualified)
+    name maps onto `_SENSITIVE_PATH` — e.g. `Admin::UsersController`
+    or a `UsersController` nested in `module Admin`. Flag each public
+    action (`def`) in a sensitive controller whose class body shows no
+    authentication: a `before_action` naming `:authenticate_user!`,
+    `:require_login` or `:authenticate_admin!`,
+    `http_basic_authenticate_with`, or
+    `authenticate_or_request_with_http_token`. A `skip_before_action`
+    naming an auth callback is not authentication — the lookbehind in
+    `_AUTH001_RB_AUTH` keeps it from counting — and neither is auth
+    inherited from a parent controller defined elsewhere (known
+    limitation: only the class's own body is checked). Actions after a
+    bare `private`/`protected` line are helpers, not routes, and stay
+    silent, as do `initialize` and class methods.
+    """
+    out = []
+    classes = []  # (body_start, body_end, sensitive)
+    for i, raw in enumerate(ctx.lines, 1):
+        code = _code_line(raw, "rb")
+        m = _AUTH001_RB_CLASS.match(code)
+        if m:
+            name = m.group(1)
+            base = m.group(2)
+            indent = len(code) - len(code.lstrip())
+            mods = _auth001_rb_modules(ctx.lines, i, indent)
+            full = "::".join(mods + [name]) if mods else name
+            is_controller = (
+                name.split("::")[-1].endswith("Controller")
+                or base in ("ApplicationController",
+                            "ActionController::Base"))
+            sensitive = (is_controller and _SENSITIVE_PATH.search(
+                _auth001_rb_class_path(full)) is not None)
+            lo, hi = _rb_class_body(ctx.lines, i)
+            classes.append((lo, hi, sensitive))
+    for lo, hi, sensitive in classes:
+        if not sensitive:
+            continue
+        body = "\n".join(_code_line(l, "rb") for l in ctx.lines[lo:hi])
+        if _AUTH001_RB_AUTH.search(body):
+            continue
+        # No auth in the class body: flag each public action, skipping
+        # actions that belong to a nested class (they are that class's
+        # own, checked separately).
+        nested = [(a, b) for a, b, _ in classes
+                  if (a, b) != (lo, hi) and lo <= a and b <= hi]
+        private = False
+        for j in range(lo, hi):
+            if any(a <= j < b for a, b in nested):
+                continue
+            code = _code_line(ctx.lines[j], "rb")
+            if _AUTH001_RB_PRIVATE.match(code):
+                private = True
+                continue
+            if _AUTH001_RB_PUBLIC.match(code):
+                private = False
+                continue
+            if private:
+                continue
+            dm = _AUTH001_RB_DEF.match(code)
+            if dm and dm.group(1) != "initialize":
+                out.append(ctx.hit(
+                    "AUTH001", "medium",
+                    "Sensitive Rails controller action without "
+                    "authentication?", j + 1,
+                    "A controller action under /admin (or similar) shows "
+                    "no before_action authentication (or equivalent) in "
+                    "its controller — it may be exposed to anonymous "
+                    "users. (Heuristic: verify manually.)",
+                    "Add before_action :authenticate_user! (plus a role "
+                    "check) to the controller."))
+    return out
+
+
 def rule_AUTH001(ctx):
     """Sensitive route without visible auth middleware (heuristic)."""
     out = []
@@ -7964,6 +8093,8 @@ def rule_AUTH001(ctx):
         return _auth001_php(ctx)
     if ctx.lang == "cs":
         return _auth001_cs(ctx)
+    if ctx.lang == "rb":
+        return _auth001_rb(ctx)
     for i, line in enumerate(ctx.lines, 1):
         # Express-style: app.get('/admin/...', handler) or with middleware
         m = re.search(
@@ -14196,7 +14327,7 @@ RULES = [
     ("EVAL008", ("js",), rule_EVAL008),
     ("EVAL009", ("php",), rule_EVAL009),
     ("SSRF001", ("js", "py", "go", "php", "rb"), rule_SSRF001),
-    ("AUTH001", ("js", "py", "go", "php", "cs"), rule_AUTH001),
+    ("AUTH001", ("js", "py", "go", "php", "rb", "cs"), rule_AUTH001),
     ("CORS001", ("js", "py", "go", "php", "rs"), rule_CORS001),
     ("JWT001", ("js", "py", "php", "go"), rule_JWT001),
     ("TLS001", ("js", "py", "php", "rb", "rs"), rule_TLS001),
