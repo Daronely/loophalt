@@ -27,6 +27,8 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
   covered by selftest; `scan --rules` lists HDR001 with `rs`;
   `CACHE_VERSION` 35.
 
+- **CSRF002: new rule for Rails CSRF protection disabled (fixes #309)** — a controller that opts out of Rails' default forgery protection now fires CSRF002 (medium, CWE-352): `skip_before_action :verify_authenticity_token`, `skip_forgery_protection`, or `protect_from_forgery with: :null_session` in a controller that renders HTML forms. The default `with: :exception` stays clean, as does `:null_session` in an API-only controller that renders only JSON. Ruby fixtures extended and covered by selftest; `scan --rules` lists CSRF002 with `rb`; `CACHE_VERSION` 40.
+
 - **CSRF001 ported to PHP (fixes #165)** — a `$_POST` handler (or a
   `REQUEST_METHOD === "POST"` check) with no CSRF token check anywhere
   in the file now fires CSRF001 (medium), mirroring the Flask branch.

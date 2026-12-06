@@ -260,3 +260,19 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
     resource '*', headers: :any, methods: [:get, :post], credentials: true # CORS002-safe
   end
 end
+
+# --- Issue #309: default forgery protection stays clean (CSRF002-safe) ---
+# The default :exception strategy keeps Rails' protection on.
+class SessionsController < ApplicationController
+  protect_from_forgery with: :exception # CSRF002-safe
+end
+
+# An API-only controller legitimately uses :null_session — it renders
+# JSON, never HTML forms.
+class Api::V1::UsersController < ApplicationController
+  protect_from_forgery with: :null_session # CSRF002-safe
+
+  def index
+    render json: User.all
+  end
+end

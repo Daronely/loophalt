@@ -346,3 +346,33 @@ Rails.application.config.middleware.insert_before 0, Rack::Cors do
     resource '*', headers: :any, methods: [:get, :post], credentials: true # CORS002 (credentials + wildcard)
   end
 end
+
+# --- Issue #309: Rails CSRF protection disabled (CSRF002) ---
+# Skipping authenticity-token verification removes Rails' default
+# forgery protection for the whole controller.
+class SessionsController < ApplicationController
+  skip_before_action :verify_authenticity_token # CSRF002
+
+  def create
+    render :new
+  end
+end
+
+# skip_forgery_protection is the same opt-out by another name.
+class PasswordsController < ApplicationController
+  skip_forgery_protection # CSRF002
+
+  def update
+    render :edit
+  end
+end
+
+# :null_session is only a hole in a controller that renders HTML
+# forms — this one renders the form view.
+class UsersController < ApplicationController
+  protect_from_forgery with: :null_session # CSRF002
+
+  def new
+    render :new
+  end
+end
