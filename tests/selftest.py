@@ -371,7 +371,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001"},
@@ -502,6 +502,7 @@ PINNED_MATRIX = {
     ("PATH002", "cs"),
     ("REDIR001", "cs"),
     ("NOSQL001", "rs"),
+    ("JWT002", "cs"),
 }
 
 EXEMPT_MATRIX = {
@@ -14326,6 +14327,47 @@ class TestIssue726Cmd002NumericCast(unittest.TestCase):
             self.assertEqual(len(hits), 1,
                              "expected one CMD002 for:\n" + code)
             self.assertEqual(hits[0]["severity"], "critical")
+
+
+class TestJwt002Cs(unittest.TestCase):
+    """Issue #472: JWT002 C# TokenValidationParameters with alg none / validation disabled."""
+
+    def _scan_cs(self, src):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile(
+                suffix=".cs", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            return [f for f in loophalt.scan_file(path)
+                    if f.rule_id == "JWT002"]
+        finally:
+            os.unlink(path)
+
+    def test_weak_validation_parameters_flag_high(self):
+        cases = [
+            "var tvp = new TokenValidationParameters { ValidateIssuerSigningKey = false };\n",
+            "var tvp = new TokenValidationParameters { ValidAlgorithms = new[] { SecurityAlgorithms.None } };\n",
+            "var tvp = new TokenValidationParameters { ValidAlgorithms = new[] { \"none\" } };\n",
+            "var tvp = new TokenValidationParameters { SignatureValidator = (tok, p) => new JwtSecurityToken(tok) };\n",
+            "var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(\"secret\"));\n",
+        ]
+        for src in cases:
+            hits = self._scan_cs(src)
+            self.assertEqual(len(hits), 1, f"expected 1 JWT002 for:\n{src}")
+            self.assertEqual(hits[0].severity, "high")
+
+    def test_strict_validation_and_comments_stay_silent(self):
+        clean = (
+            "// ValidateIssuerSigningKey = false;\n"
+            "var tvp = new TokenValidationParameters {\n"
+            "    ValidateIssuerSigningKey = true,\n"
+            "    IssuerSigningKey = strongKey,\n"
+            "    ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }\n"
+            "};\n"
+        )
+        self.assertEqual(self._scan_cs(clean), [])
 
 
 if __name__ == "__main__":

@@ -229,3 +229,12 @@ public class BindAllInterfaces
         var endpoint = new IPEndPoint(IPAddress.Any, 8080); // BIND001
     }
 }
+
+public TokenValidationParameters WeakTokenValidation()
+{
+    return new TokenValidationParameters
+    {
+        ValidateIssuerSigningKey = false, // JWT002
+        ValidAlgorithms = new[] { SecurityAlgorithms.None } // JWT002
+    };
+}
