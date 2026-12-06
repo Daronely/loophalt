@@ -135,3 +135,9 @@ fn unverified_jwt(token: &str, key: &DecodingKey) {
     let _data = jsonwebtoken::dangerous_insecure_decode::<Claims>(&token); // JWT001 (also JWT002)
     let _data2 = decode::<Claims>(&token, key, &Validation::new(Algorithm::None)); // JWT001
 }
+
+async fn find_user_untrusted(collection: &mongodb::Collection<Document>) {
+    let username = std::env::args().nth(1).unwrap();
+    let filter = doc! { "user": username };
+    let _cur = collection.find(filter).await.unwrap(); // NOSQL001
+}
