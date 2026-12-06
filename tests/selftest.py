@@ -2138,6 +2138,26 @@ class TestFixtures(unittest.TestCase):
                     if scanner_code == 2:
                         self.assertIn("no such file or directory", proc.stderr)
 
+    def test_skill_docs_rule_count_matches_the_scanner(self):
+        """Issue #375: the rule count is stated in the docs and drifts.
+
+        SKILL.md said "90 rules" in the frontmatter description and again in
+        the opening paragraph while the scanner had 117. The number appears in
+        README.md and SKILL.md independently, so both are checked here rather
+        than one standing in for the other.
+        """
+        sys.path.insert(0, ROOT)
+        import loophalt
+        expected = len(loophalt.RULES)
+        for name in (os.path.join("skills", "loophalt-security-scan", "SKILL.md"),
+                     "README.md"):
+            with open(os.path.join(ROOT, name), encoding="utf-8") as fh:
+                text = fh.read()
+            stated = set(re.findall(r"(\d+) rules", text))
+            self.assertTrue(stated, f"{name} states no rule count")
+            self.assertEqual(stated, {str(expected)},
+                             f"{name} rule counts {sorted(stated)} != {expected}")
+
     def test_explain_every_rule(self):
         """--explain works for every ID from --rules: non-empty
         description and fix text for each, exit 0."""
