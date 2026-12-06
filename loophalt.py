@@ -5799,6 +5799,11 @@ FILE_SINKS = {
     # the path as their first argument (also matches std::fs:: / tokio::fs::).
     "rs": [r"\bfs::(?:read|read_to_string|write)\s*\(",
            r"\bFile::(?:open|create)\s*\("],
+    # C# (issue #591): System.IO.File.* and FileStream sinks taking path as first arg.
+    "cs": [r"\bFile\.(?:ReadAllText|ReadAllBytes|ReadAllLines|WriteAllText|"
+           r"WriteAllBytes|WriteAllLines|Open|OpenRead|OpenWrite|Create|"
+           r"Delete|Copy|Move|AppendAllText)(?:Async)?\s*\(",
+           r"\bnew\s+FileStream\s*\("],
 }
 
 
@@ -5923,6 +5928,8 @@ def rule_PATH002(ctx):
     out = []
     flask = _py_uses_flask(ctx) if ctx.lang == "py" else False
     for i, line in enumerate(ctx.lines, 1):
+        if ctx.lang == "cs":
+            line = _code_line(line, "cs")
         for pat in FILE_SINKS[ctx.lang]:
             m = re.search(pat, line)
             if not m:
@@ -5956,7 +5963,7 @@ def rule_PATH002(ctx):
                 continue
             taint_var, taint_src = ctx.flow(args, i)
             if taint_var or taint_src or re.search(
-                    r"\+\s*|\.\s*\$|\$\{", args):
+                    r"\+\s*|\.\s*\$|\$\{|(?:\$@?|@\$)\"", args):
                 out.append(ctx.hit(
                     "PATH002", "medium",
                     "Directory traversal ('..') with user input", i,
@@ -14088,7 +14095,7 @@ RULES = [
     ("CMD006", ("cs",), rule_CMD006),
     ("CMD007", ("rs",), rule_CMD007),
     ("PATH001", ("js", "py", "go", "php", "rb", "rs"), rule_PATH001),
-    ("PATH002", ("js", "py", "go", "php", "rs"), rule_PATH002),
+    ("PATH002", ("js", "py", "go", "php", "rs", "cs"), rule_PATH002),
     ("PATH003", ("py",), rule_PATH003),
     ("RAND001", ("js",), rule_RAND001),
     ("RAND002", ("py",), rule_RAND002),

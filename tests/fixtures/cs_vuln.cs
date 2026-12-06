@@ -183,3 +183,8 @@ public async Task<IActionResult> Upload(IFormFile file)
     await file.CopyToAsync(stream);
     return Ok();
 }
+
+public string ReadTraversal(HttpRequest Request)
+{
+    return File.ReadAllText("data/../" + Request.Query["f"]); // PATH002
+}

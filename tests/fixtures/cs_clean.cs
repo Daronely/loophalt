@@ -162,3 +162,8 @@ public async Task<IActionResult> SafeUpload(IFormFile file)
     await file.CopyToAsync(stream);
     return Ok();
 }
+
+public string ReadStaticRelative()
+{
+    return File.ReadAllText("../data/x.txt"); // PATH002-safe: static literal
+}
