@@ -390,3 +390,17 @@ config.consider_all_requests_local = true # DBG001
 binding.pry # DBG001
 byebug # DBG001
 debugger # DBG001
+
+# --- Issue #355: AUTH001 ported to Ruby ---
+# A Rails admin controller with no authentication exposes its actions.
+class Admin::UsersController < ApplicationController
+  def index # AUTH001
+    @users = User.all
+    render json: @users
+  end
+
+  def show # AUTH001
+    @user = User.find(params[:id])
+    render json: @user
+  end
+end

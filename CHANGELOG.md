@@ -6,6 +6,21 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **AUTH001 ported to Ruby (fixes #355)** — a Rails admin controller
+  (`Admin::UsersController`, or a controller nested in `module Admin`)
+  with no authentication now fires AUTH001 (medium, CWE-306) once per
+  public action: no `before_action :authenticate_user!` (or
+  `:require_login` / `:authenticate_admin!`),
+  `http_basic_authenticate_with`, or
+  `authenticate_or_request_with_http_token` anywhere in the class body.
+  `skip_before_action :authenticate_user!` does not count as
+  authentication, and actions after a bare `private`/`protected` line
+  (plus `initialize` and class methods) stay silent, as do
+  non-sensitive controllers, controllers whose auth is named only in a
+  comment, and nested-class actions (checked against their own class).
+  Ruby fixtures extended and covered by selftest; `scan --rules` lists
+  AUTH001 with `rb`; `CACHE_VERSION` 44.
+
 - **MASS001 ported to Python (fixes #364)** — `Model(**request.form)` /
   `Model(**request.form.to_dict())`, `Model.objects.create(**request.POST)`
   and `model.update(request.json)` now fire MASS001 (high, CWE-915),

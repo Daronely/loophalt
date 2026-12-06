@@ -290,3 +290,14 @@ config.consider_all_requests_local = Rails.env.development?
 # binding.pry was removed before shipping
 example = 'binding.pry' # safe: quoted example
 debugger = build_debugger # safe: local variable, not the debugger call
+
+# --- Issue #355: an admin controller WITH authentication stays clean (AUTH001-safe) ---
+class Admin::UsersController < ApplicationController
+  before_action :authenticate_user!
+  before_action :require_admin!
+
+  def index
+    @users = User.all
+    render json: @users
+  end
+end
