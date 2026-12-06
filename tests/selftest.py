@@ -330,7 +330,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"SEC006", "CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002", "CSRF002"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
@@ -360,7 +360,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-05 against current main (332 of 345 supported pairs).
+# 2026-12-06 against current main (334 of 347 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -404,7 +404,7 @@ PINNED_MATRIX = {
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
     ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "go"), ("CRY007", "js"),
     ("CRY007", "php"), ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
-    ("CSRF001", "php"), ("CSRF001", "py"), ("DBG001", "go"), ("DBG001", "js"),
+    ("CSRF001", "php"), ("CSRF001", "py"), ("CSRF002", "rb"), ("DBG001", "go"), ("DBG001", "js"),
     ("DBG001", "php"),
     ("DBG001", "py"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
@@ -1253,8 +1253,8 @@ class TestFixtures(unittest.TestCase):
         self.assertTrue(results, "SARIF has no results")
         self.assertTrue(all("ruleId" in r for r in results))
         # every rule carries full metadata, not just the ones that fired
-        self.assertEqual(len(rules), 117, "SARIF should list all 117 rules")
-        self.assertEqual(len({r["id"] for r in rules}), 117,
+        self.assertEqual(len(rules), 118, "SARIF should list all 118 rules")
+        self.assertEqual(len({r["id"] for r in rules}), 118,
                          "SARIF rule IDs must be unique")
         for rule in rules:
             with self.subTest(rule=rule["id"]):
@@ -1495,12 +1495,12 @@ class TestFixtures(unittest.TestCase):
                     validate_sarif(doc, self)
 
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 117 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 118 rules with full        descriptions and help links (issue #7)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
-        self.assertEqual(len(rules), 117)
+        self.assertEqual(len(rules), 118)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
             and r.get("help", {}).get("text", "").strip()
@@ -1864,7 +1864,7 @@ class TestFixtures(unittest.TestCase):
             [sys.executable, SCANNER, "scan", "--rules", "."],
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
-        self.assertIn("117 rules total", proc.stdout)
+        self.assertIn("118 rules total", proc.stdout)
         total = re.search(r"\b(\d+) rules total\b", proc.stdout)
         self.assertIsNotNone(total, "--rules output has no rule count")
         with open(os.path.join(ROOT, "action.yml"), encoding="utf-8") as fh:
@@ -2205,8 +2205,8 @@ class TestFixtures(unittest.TestCase):
             capture_output=True, text=True, cwd=ROOT)
         self.assertEqual(proc.returncode, 0)
         ids = sorted(set(re.findall(r"\b[A-Z]+\d{3}\b", proc.stdout)))
-        self.assertEqual(len(ids), 117,
-                         "--rules should list 117 rule IDs")
+        self.assertEqual(len(ids), 118,
+                         "--rules should list 118 rule IDs")
         for rid in ids:
             with self.subTest(rule=rid):
                 proc = subprocess.run(
@@ -3326,6 +3326,79 @@ class TestFixtures(unittest.TestCase):
         # CRLF001 also fires on line 1: a request value written into a
         # response header is its own (correct) finding, not a CORS002
         # false positive, so it is allowed here.
+
+    def test_ruby_csrf002_fixture_lines(self):
+        """Issue #309: every CSRF002-marked line in ruby_vuln.rb fires
+        CSRF002, and no other line in the fixture does."""
+        _code, findings = scan(os.path.join(FIX, "ruby_vuln.rb"))
+        hit_lines = {f["line"] for f in findings
+                     if f["rule_id"] == "CSRF002"}
+        with open(os.path.join(FIX, "ruby_vuln.rb"),
+                  encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "# CSRF002" in line
+        }
+        self.assertEqual(
+            hit_lines, expected_lines,
+            "ruby_vuln.rb: CSRF002 fixture lines mismatch: "
+            f"missing {sorted(expected_lines - hit_lines)}, "
+            f"extra {sorted(hit_lines - expected_lines)}")
+        self.assertEqual(
+            {f["severity"] for f in findings
+             if f["rule_id"] == "CSRF002"}, {"medium"})
+
+    def test_ruby_csrf002_silent_idioms(self):
+        """Issue #309: the default :exception strategy stays clean, and
+        :null_session stays clean in an API-only controller (it renders
+        JSON, never HTML) — but the same :null_session fires in a
+        controller that renders a form view, as do both skip spellings
+        in any controller."""
+        clean = (
+            "class SessionsController < ApplicationController\n"
+            "  protect_from_forgery with: :exception\n"
+            "end\n"
+            "class Api::V1::UsersController < ApplicationController\n"
+            "  protect_from_forgery with: :null_session\n"
+            "\n"
+            "  def index\n"
+            "    render json: User.all\n"
+            "  end\n"
+            "end\n"
+        )
+        self.assertEqual(self._scan_source(clean, ".rb"), [],
+                         "CSRF002 clean idioms must not fire in .rb")
+        vuln = (
+            "class UsersController < ApplicationController\n"
+            "  protect_from_forgery with: :null_session\n"
+            "\n"
+            "  def new\n"
+            "    render :new\n"
+            "  end\n"
+            "end\n"
+            "class SessionsController < ApplicationController\n"
+            "  skip_before_action :verify_authenticity_token\n"
+            "end\n"
+            "class PasswordsController < ApplicationController\n"
+            "  skip_forgery_protection\n"
+            "end\n"
+        )
+        findings = self._scan_source(vuln, ".rb")
+        csrf = [f for f in findings if f["rule_id"] == "CSRF002"]
+        self.assertEqual({f["line"] for f in csrf}, {2, 9, 12},
+                         ":null_session in an HTML controller (line 2), "
+                         "skip_before_action (line 9) and "
+                         "skip_forgery_protection (line 12) must each fire "
+                         "CSRF002 once")
+        self.assertEqual(len(csrf), 3,
+                         "HTML :null_session + both skips = 3 findings")
+        # A :null_session with no class and no render anywhere is
+        # out of scope: nothing shows the controller renders HTML.
+        bare = "protect_from_forgery with: :null_session\n"
+        self.assertEqual(self._scan_source(bare, ".rb"), [],
+                         "bare :null_session with no HTML render must stay "
+                         "silent")
 
     def test_dedupe_identical_findings(self):
         """Issue #55: a rule double-emitting the same finding on one
@@ -9798,16 +9871,20 @@ class TestCache(unittest.TestCase):
         CORS002 was ported to Ruby (issue #283), and to 35 when
         HDR001 was ported to Rust (issue #598), and to 36 when
         SEC001-SEC006 gained IaC coverage (issue #485), and to
-        37 when MASS001 was ported to Python (issue #364); the
-        version-3
+        37 when MASS001 was ported to Python (issue #364), and to 38 when
+        SQLI006 gained EF Core sinks (issue #481), and to 39 when CORS001
+        was ported to Rust (issue #570), and to 40 when CSRF002 was added
+        for Rails CSRF opt-outs (issue #309); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 39,
-                         "CACHE_VERSION must be 39 after the CORS001 Rust port (issue #570) "
-                         "landed on top of the SQLI006 EF Core "
+        self.assertEqual(loophalt.CACHE_VERSION, 40,
+                         "CACHE_VERSION must be 40 after CSRF002 was added "
+                         "(issue #309) on top of the CORS001 Rust port "
+                         "(issue #570) landed on top of the SQLI006 EF Core "
                          "sinks (issue #481), the MASS001 "
                          "Python port (issue #364), the SEC001-SEC006 IaC "
+
                          "coverage (issue #485) landed on top of the HDR001 Rust "
                          "port (issue #598) landed on top of the CORS002 Ruby "
                          "port (issue #283) landed on top of the LDAP001 C# port "

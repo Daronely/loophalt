@@ -131,7 +131,11 @@ VERSION = "1.4.0"
 # (issue #481), so previously silent interpolated raw SQL is reported.
 # v39: CORS001 now checks Rust files (issue #570), so Cors::permissive()
 # and allow_origin(Any) are now reported.
-CACHE_VERSION = 39
+# v40: CSRF002 is a new rule for Rails controllers that disable CSRF
+# protection (issue #309), so previously silent opt-outs are now
+# reported and caches need rescanning.
+CACHE_VERSION = 40
+
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -8948,6 +8952,104 @@ def rule_CSRF001(ctx):
 
 
 # ---------------------------------------------------------------------------
+# CSRF002 — Rails CSRF protection disabled
+# ---------------------------------------------------------------------------
+
+# Rails ships CSRF protection on by default (protect_from_forgery), and
+# apps lose it only by an explicit opt-out in a controller (issue #309):
+# skipping authenticity-token verification, or asking for a null
+# session. The null-session opt-out is legitimate for API-only
+# controllers, so it only fires in a controller that renders HTML.
+_CSRF002_SKIP_TOKEN = re.compile(
+    r"skip_before_action\s+[^#\n]*:verify_authenticity_token\b")
+_CSRF002_SKIP_FORGERY = re.compile(r"\bskip_forgery_protection\b")
+_CSRF002_NULL_SESSION = re.compile(
+    r"protect_from_forgery\b[^#\n]*\bwith\s*(?::|=>)\s*:null_session\b")
+# A controller renders HTML when its class body renders a template
+# (`render :new`, `render "users/show"`, `render html:` / `inline:` …)
+# or a form helper — `render json:` / `render plain:` / `head …` are
+# API responses, not HTML.
+_CSRF002_HTML_RENDER = re.compile(
+    r"\brender\s+(?:\(\s*)?(?::\w+|['\"][^'\"]+['\"]|html\s*:|inline\s*:|"
+    r"template\s*:|file\s*:|action\s*:|partial\s*:|layout\s*:)|"
+    r"\brender\s*(?:$|\))|"
+    r"\bform_(?:with|for|tag)\b")
+_CSRF002_WHY = ("Rails protects every form POST with an authenticity "
+                "token by default — skipping that check (or answering "
+                "with a null session in a controller that renders HTML "
+                "forms) lets a malicious page ride a logged-in victim's "
+                "session for any state-changing action.")
+_CSRF002_FIX = ("Restore the default: remove the skip / "
+                "skip_forgery_protection call, or switch the controller "
+                "back to `protect_from_forgery with: :exception`. Keep "
+                "`:null_session` only for API-only controllers that "
+                "never render HTML forms.")
+
+
+def _rb_class_body(lines, lineno):
+    """0-based (start, end) slice of the `class` body enclosing a 1-based
+    line number, or the whole file when the line sits outside any class.
+
+    The body ends at the first `end` at the same indentation as the
+    `class` line — standard Ruby layout, and the shape every Rails
+    controller file uses.
+    """
+    start = None
+    indent = None
+    for i in range(lineno - 1, -1, -1):
+        code = _code_line(lines[i], "rb")
+        if re.match(r"\s*class\s+[\w:]+", code):
+            start = i
+            indent = len(code) - len(code.lstrip())
+            break
+    if start is None:
+        return 0, len(lines)
+    for j in range(start + 1, len(lines)):
+        code = _code_line(lines[j], "rb")
+        m = re.match(r"(\s*)end\b", code)
+        if m and len(m.group(1)) == indent:
+            return start + 1, j
+    return start + 1, len(lines)
+
+
+def rule_CSRF002(ctx):
+    """Rails controller with CSRF protection explicitly disabled (Ruby)."""
+    if ctx.lang != "rb":
+        return []
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        code = _code_line(line, "rb")
+        if _CSRF002_SKIP_TOKEN.search(code):
+            out.append(ctx.hit(
+                "CSRF002", "medium",
+                "Rails CSRF protection disabled "
+                "(skip_before_action :verify_authenticity_token)", i,
+                _CSRF002_WHY, _CSRF002_FIX))
+            continue
+        if _CSRF002_SKIP_FORGERY.search(code):
+            out.append(ctx.hit(
+                "CSRF002", "medium",
+                "Rails CSRF protection disabled "
+                "(skip_forgery_protection)", i,
+                _CSRF002_WHY, _CSRF002_FIX))
+            continue
+        if _CSRF002_NULL_SESSION.search(code):
+            # :null_session is the legitimate posture for an API-only
+            # controller — only flag it when this controller renders
+            # HTML forms (issue #309).
+            lo, hi = _rb_class_body(ctx.lines, i)
+            body = "\n".join(
+                _code_line(l, "rb") for l in ctx.lines[lo:hi])
+            if _CSRF002_HTML_RENDER.search(body):
+                out.append(ctx.hit(
+                    "CSRF002", "medium",
+                    "Rails CSRF protection disabled "
+                    "(protect_from_forgery with: :null_session)", i,
+                    _CSRF002_WHY, _CSRF002_FIX))
+    return out
+
+
+# ---------------------------------------------------------------------------
 # UPL — file upload without type validation
 # ---------------------------------------------------------------------------
 
@@ -13413,7 +13515,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 117 rules
+# Rule registry — 118 rules
 
 # ---------------------------------------------------------------------------
 
@@ -13483,6 +13585,7 @@ RULES = [
     ("REDIR001", ("js", "py", "go", "php", "rb"), rule_REDIR001),
     ("ZIP001", ("js", "py", "php", "go", "rb"), rule_ZIP001),
     ("CSRF001", ("js", "py", "go", "php"), rule_CSRF001),
+    ("CSRF002", ("rb",), rule_CSRF002),
     ("UPL001", ("js", "py", "php", "go", "rb"), rule_UPL001),
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
@@ -13638,7 +13741,7 @@ RULE_CWE = {
     "NOSQL001": "CWE-943",
     "XXE001": "CWE-611", "XXE002": "CWE-611",
     "REDIR001": "CWE-601", "REDIR002": "CWE-601",
-    "CSRF001": "CWE-352",
+    "CSRF001": "CWE-352", "CSRF002": "CWE-352",
     "UPL001": "CWE-434",
     "REDOS001": "CWE-1333",
     # RegExp built from user input (CWE-1333; merged into main after
@@ -14032,7 +14135,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 117 rules, fired or not) stays fast. Returns {} when the file
+    all 118 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
