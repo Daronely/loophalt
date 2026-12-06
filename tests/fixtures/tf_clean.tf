@@ -43,3 +43,7 @@ resource "aws_iam_policy" "reader" {
 }
 JSON
 }
+# reference, not a literal: reads from a variable or data source
+resource "aws_db_instance" "main" {
+  password = var.db_password
+}

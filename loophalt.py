@@ -3487,9 +3487,13 @@ def rule_SEC001(ctx):
         if ctx.lang in ("tf", "yaml", "docker"):
             # IaC values are frequently unquoted (`password: changeme`,
             # `ENV KEY=changeme`) and HCL/YAML interpolate `${...}`, so the
-            # placeholder filter has to read the bare trailing token.
+            # placeholder filter has to read the bare trailing token. A value
+            # that starts with `$` is a shell/variable reference
+            # (`ENV DB_PASSWORD=$DB_PASSWORD`) and never a literal secret.
             m = re.search(r"[=:]\s*['\"]?([^'\"\s]+)['\"]?\s*$", line)
-            return m is None or not _secret_value_ok(m.group(1))
+            if m is None or m.group(1).startswith("$"):
+                return True
+            return not _secret_value_ok(m.group(1))
         # the secret value is the last quoted string on the line; a
         # trailing `;` (Rust) must not hide it from the placeholder
         # check.
@@ -3529,7 +3533,9 @@ def rule_SEC002(ctx):
             return True
         if ctx.lang in ("tf", "yaml", "docker"):
             m = re.search(r"[=:]\s*['\"]?([^'\"\s]+)['\"]?\s*$", line)
-            return m is None or not _secret_value_ok(m.group(1))
+            if m is None or m.group(1).startswith("$"):
+                return True
+            return not _secret_value_ok(m.group(1))
         m = re.search(r"['\"]([^'\"]+)['\"]", line)
         return m is not None and not _secret_value_ok(m.group(1))
 
