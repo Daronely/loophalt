@@ -284,3 +284,9 @@ cipher.iv = OpenSSL::Random.random_bytes(16)
 cipher.iv = iv_from_key_derivation
 cipher.iv = "#{iv_prefix}0123456789"
 cipher.iv = "short"
+# DBG001-safe: debug pages off / env-gated, no live debugger calls.
+config.consider_all_requests_local = false
+config.consider_all_requests_local = Rails.env.development?
+# binding.pry was removed before shipping
+example = 'binding.pry' # safe: quoted example
+debugger = build_debugger # safe: local variable, not the debugger call

@@ -330,7 +330,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"SEC006", "CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY004", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002", "CSRF002"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY004", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002", "CSRF002", "DBG001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
@@ -360,7 +360,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-06 against current main (335 of 348 supported pairs).
+# 2026-12-06 against current main (338 of 351 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -406,8 +406,7 @@ PINNED_MATRIX = {
     ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "go"), ("CRY007", "js"),
     ("CRY007", "php"), ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
     ("CSRF001", "php"), ("CSRF001", "py"), ("CSRF002", "rb"), ("DBG001", "go"), ("DBG001", "js"),
-    ("DBG001", "php"),
-    ("DBG001", "py"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
+    ("DBG001", "php"), ("DBG001", "py"), ("DBG001", "rb"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
     ("DISP001", "php"), ("DISP001", "rb"), ("DOCK001", "docker"), ("DOCK002", "docker"),
     ("DOCK003", "docker"), ("DOCK004", "docker"), ("DOCK005", "docker"), ("DOS001", "go"),
@@ -9911,15 +9910,17 @@ class TestCache(unittest.TestCase):
         was ported to Rust (issue #570), and to 40 when CSRF002 was added
         for Rails CSRF opt-outs (issue #309), and to 41 when CRY004 was
         ported to Ruby (issue #289), and to 42 when taint started
-        flowing through derived expressions (issue #222); the version-3
+        flowing through derived expressions (issue #222), and to 43
+        when DBG001 was ported to Ruby (issue #295); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 42,
-                         "CACHE_VERSION must be 42 after taint flows through derived "
-                         "expressions (issue #222) landed on top of the CRY004 Ruby "
-                         "port (issue #289), CSRF002 "
-                         "(issue #309), the CORS001 Rust port "
+        self.assertEqual(loophalt.CACHE_VERSION, 43,
+                         "CACHE_VERSION must be 43 after the DBG001 Ruby "
+                         "port (issue #295) landed on top of taint flowing "
+                         "through derived expressions (issue #222) on top "
+                         "of the CRY004 Ruby port (issue #289) on top of "
+                         "CSRF002 (issue #309), the CORS001 Rust port "
                          "(issue #570), the SQLI006 EF Core sinks "
                          "(issue #481), the MASS001 Python port (issue #364), "
                          "the SEC001-SEC006 IaC coverage (issue #485), the "
@@ -9929,7 +9930,8 @@ class TestCache(unittest.TestCase):
                          "(issue #567), the CSRF001 PHP port (issue #165), "
                          "the CRY007 PHP port (issue #589), the EXC001 C# "
                          "port (issue #592), CRLF002 (issue #486), the "
-                         "HDR001 C# port (issue #467) and the EXC001 Go "                         "port (#361)")
+                         "HDR001 C# port (issue #467) and the EXC001 Go "
+                         "port (#361)")
         # The original guard pinned VERSION to the release current when
         # PR #112 landed; releases since then (1.3.0) legitimately move
         # VERSION, so assert its shape instead of a frozen value.
@@ -11573,6 +11575,71 @@ class TestCry004Ruby(unittest.TestCase):
         cry = [f for f in findings if f["rule_id"] == "CRY004"]
         self.assertEqual(len(cry), 1)
         self.assertEqual(cry[0]["cwe"], "CWE-323")
+
+
+class TestDbg001Ruby(unittest.TestCase):
+    """Issue #295: DBG001 ported to Ruby — Rails debug pages left on
+    and debugger calls left in shipped code."""
+
+    def _dbg001_lines(self, src, name="app.rb", subdir=None):
+        with tempfile.TemporaryDirectory() as d:
+            folder = os.path.join(d, subdir) if subdir else d
+            os.makedirs(folder, exist_ok=True)
+            path = os.path.join(folder, name)
+            with open(path, "w") as fh:
+                fh.write(src)
+            _, findings = scan(path)
+        return sorted(f["line"] for f in findings
+                      if f["rule_id"] == "DBG001")
+
+    def test_debug_setting_and_debugger_calls_flagged(self):
+        src = (
+            "config.consider_all_requests_local = true\n"
+            "binding.pry\n"
+            "byebug\n"
+            "debugger\n"
+            "x = 1; binding.irb\n"
+        )
+        self.assertEqual(self._dbg001_lines(src), [1, 2, 3, 4, 5])
+
+    def test_false_and_env_gated_settings_stay_clean(self):
+        src = (
+            "config.consider_all_requests_local = false\n"
+            "config.consider_all_requests_local = Rails.env.development?\n"
+            "config.consider_all_requests_local = ENV['DEBUG_PAGES'] == '1'\n"
+            "config.consider_all_requests_local = true if Rails.env.development?\n"
+        )
+        self.assertEqual(self._dbg001_lines(src), [])
+
+    def test_commented_and_quoted_debugger_calls_stay_clean(self):
+        src = (
+            "# binding.pry was removed before shipping\n"
+            "example = 'binding.pry'\n"
+            "debugger = build_debugger\n"
+            "obj.debugger\n"
+            "def debugger\n"
+            "end\n"
+        )
+        self.assertEqual(self._dbg001_lines(src), [])
+
+    def test_debugger_calls_in_test_files_stay_clean(self):
+        src = "binding.pry\nbyebug\n"
+        self.assertEqual(self._dbg001_lines(src, name="user_test.rb"), [])
+        self.assertEqual(self._dbg001_lines(src, name="user_spec.rb"), [])
+        self.assertEqual(
+            self._dbg001_lines(src, name="user.rb", subdir="spec"), [])
+        self.assertEqual(
+            self._dbg001_lines(src, name="user.rb", subdir="test"), [])
+        self.assertEqual(self._dbg001_lines(src, name="user.rb"), [1, 2])
+
+    def test_nonprod_environment_configs_stay_clean(self):
+        src = "config.consider_all_requests_local = true\n"
+        self.assertEqual(
+            self._dbg001_lines(src, name="development.rb",
+                               subdir="environments"), [])
+        self.assertEqual(
+            self._dbg001_lines(src, name="production.rb",
+                               subdir="environments"), [1])
 
 
 class TestCWE(unittest.TestCase):
