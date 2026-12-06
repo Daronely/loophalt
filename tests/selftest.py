@@ -337,7 +337,7 @@ EXPECTED = {
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
-                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002"},
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
                         "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
     "vue_vuln.vue": {"EVAL001"},
@@ -387,7 +387,7 @@ PINNED_MATRIX = {
     ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
     ("CMD007", "rs"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
-    ("CMP001", "py"), ("COOKIE001", "js"), ("COOKIE001", "php"), ("COOKIE001", "py"),
+    ("CMP001", "py"), ("COOKIE001", "js"), ("COOKIE001", "php"), ("COOKIE001", "py"), ("COOKIE001", "rs"),
     ("CORS001", "go"), ("CORS001", "js"), ("CORS001", "php"), ("CORS001", "py"),
     ("CORS001", "rs"),
     ("CORS002", "go"), ("CORS002", "js"), ("CORS002", "php"), ("CORS002", "py"),
@@ -13213,6 +13213,48 @@ class TestPath002Cs(unittest.TestCase):
             'File.ReadAllText("data/" + Request.Query["f"]);\n'
         )
         self.assertEqual(self._scan_cs(clean), [])
+
+
+class TestCookie001Rust(unittest.TestCase):
+    """Issue #466: COOKIE001 Rust Cookie::build / Set-Cookie without HttpOnly / Secure."""
+
+    def _scan_rs(self, src):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile(
+                suffix=".rs", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            return [f for f in loophalt.scan_file(path)
+                    if f.rule_id == "COOKIE001"]
+        finally:
+            os.unlink(path)
+
+    def test_cookie_build_and_explicit_off_flag_medium(self):
+        cases = [
+            'let _c = Cookie::build("session", &token).path("/").finish();\n',
+            'let _c = Cookie::build("session", &token).http_only(false).secure(true).finish();\n',
+            'let _c = Cookie::build("session", &token).http_only(true).secure(false).finish();\n',
+            'let _r = Response::builder().header("Set-Cookie", format!("session={}", tok));\n',
+        ]
+        for src in cases:
+            hits = self._scan_rs(src)
+            self.assertEqual(len(hits), 1, f"expected 1 COOKIE001 for:\n{src}")
+            self.assertEqual(hits[0].severity, "medium")
+
+    def test_hardened_rust_cookies_and_comments_stay_silent(self):
+        clean = (
+            '// Cookie::build("session", &token).path("/").finish();\n'
+            'let _c = Cookie::build("session", &token).http_only(true).secure(true).finish();\n'
+            'let _m = Cookie::build("session", &token)\n'
+            '    .path("/")\n'
+            '    .http_only(true)\n'
+            '    .secure(true)\n'
+            '    .finish();\n'
+            'let _r = Response::builder().header("Set-Cookie", "session=abc; HttpOnly; Secure; SameSite=Lax");\n'
+        )
+        self.assertEqual(self._scan_rs(clean), [])
 
 
 if __name__ == "__main__":

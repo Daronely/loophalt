@@ -126,3 +126,7 @@ fn weak_jwt_validation(token: &str, key: &DecodingKey) {
     validation.validate_exp = false; // JWT002
     let _data = decode::<Claims>(token, key, &validation);
 }
+
+fn weak_cookie(token: &str) {
+    let _c = Cookie::build("session", token).path("/").finish(); // COOKIE001
+}
