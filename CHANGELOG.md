@@ -500,6 +500,19 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Performance
 
+- **Interprocedural taint no longer super-linear in function count
+  (fixes #393)** — `_interproc_facts` re-collected every function's
+  call sites by rescanning the whole file on every fixpoint round,
+  and the taint checks compiled a fresh regex per tainted variable /
+  per returner helper on every call, so a 400-helper file scanned
+  ~11x slower than a plain file of the same length. Call sites,
+  method-ness and return expressions are now collected once per
+  function before the fixpoint, `_call_sites` skips lines that never
+  mention the function name, and `tainted_in_call` / `_returner_desc`
+  pre-filter by the identifiers actually present in the text.
+  Findings are unchanged; selftest pins that call-site collection
+  runs once per function.
+
 - **`_formatted_sites` no longer quadratic on long lines (fixes
   #489)** — the formatted-string assignment patterns shared an
   unanchored `NAME\s*=` prefix, so on a long line that happened to

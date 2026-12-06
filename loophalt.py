@@ -1887,8 +1887,11 @@ def _call_sites(lines, lang, name, method=False):
         pat = r"\." + re.escape(name)
     else:
         pat = r"(?<![\w.$])" + re.escape(name)
+    call_re = re.compile(pat + r"\s*\(")
     sites = []
     for i, line in enumerate(lines):
+        if name not in line:
+            continue  # neither a declaration nor a call of `name`
         code = _code_line(line, lang)
         dm = _FUNC_DECL[lang].match(code)
         if dm:
@@ -1899,12 +1902,12 @@ def _call_sites(lines, lang, name, method=False):
             if pos < 0:
                 continue
             body = line[pos + 1:]
-            if not re.search(pat + r"\s*\(", _code_line(body, lang)):
+            if not call_re.search(_code_line(body, lang)):
                 continue
             for args in _iter_call_args([body] + lines[i + 1:], 1, pat):
                 sites.append(_split_top_level_args(args))
             continue
-        if not re.search(pat + r"\s*\(", code):
+        if not call_re.search(code):
             continue
         for args in _iter_call_args(lines, i + 1, pat):
             sites.append(_split_top_level_args(args))
@@ -1918,11 +1921,20 @@ def _returner_desc(text, returners):
     (issue #387) matches `obj.name(` instead, so a plain `get(` call is
     never tainted by a method returner of the same name.
     """
+    if not returners:
+        return None
+    # Only helpers actually called in the text can match; collect the
+    # called names once instead of compiling a regex per returner on
+    # every check (issue #393). Order and matching are unchanged.
+    called = set(re.findall(r"([A-Za-z_$][\w$]*)\s*\(", text))
     for name, desc in returners.items():
         if name.startswith("method:"):
+            if name[7:] not in called:
+                continue
             if re.search(r"\." + re.escape(name[7:]) + r"\s*\(", text):
                 return desc
-        elif re.search(r"(?<![\w.$])" + re.escape(name) + r"\s*\(", text):
+        elif name in called and re.search(
+                r"(?<![\w.$])" + re.escape(name) + r"\s*\(", text):
             return desc
     return None
 
@@ -2028,34 +2040,45 @@ def _interproc_facts(lines, lang):
                 hit = _rs_extractor_param(part)
                 if hit:
                     seeded[(fi, k)] = "%s extractor parameter" % hit[0]
+    # Per-function facts that do not depend on taint — method-ness,
+    # return expressions and call sites — are collected once, before
+    # the fixpoint (issue #393). Re-collecting every function's call
+    # sites by rescanning the whole file on every round made scan
+    # time super-linear in the function count.
+    func_info = []
+    for name, start, end, params in funcs:
+        is_method = _span_is_method(lines, lang, start, name, params)
+        # Method returners are keyed "method:name" so _returner_desc
+        # only matches them as `obj.name(` calls (issue #387).
+        key = "method:" + name if is_method else name
+        # Method call sites pass no receiver: their arguments start
+        # at params[offset] (issue #387).
+        offset = (_method_arg_offset(lines, lang, start, name, params)
+                  if is_method else 0)
+        returns = []
+        for idx in range(start, end + 1):
+            m = re.search(r"\breturn\b(.*)", _code_line(lines[idx], lang))
+            if m:
+                returns.append(m.group(1))
+        sites = _call_sites(lines, lang, name, method=is_method)
+        func_info.append((key, offset, returns, sites))
     for _ in range(len(funcs) + 1):
         flat = {funcs[fi][3][k]: desc for (fi, k), desc in seeded.items()}
         tainted = find_tainted_vars(lines, lang, returners, flat)
         new_rets = dict(returners)
-        for name, start, end, _params in funcs:
-            # Method returners are keyed "method:name" so _returner_desc
-            # only matches them as `obj.name(` calls (issue #387).
-            key = ("method:" + name if _span_is_method(
-                lines, lang, start, name, _params) else name)
+        for key, _offset, returns, _sites in func_info:
             if key in new_rets:
                 continue
-            for idx in range(start, end + 1):
-                m = re.search(r"\breturn\b(.*)", _code_line(lines[idx], lang))
-                if m:
-                    desc = _flow_desc(m.group(1), tainted, lang, returners)
-                    if desc:
-                        new_rets[key] = desc
-                        break
+            for expr in returns:
+                desc = _flow_desc(expr, tainted, lang, returners)
+                if desc:
+                    new_rets[key] = desc
+                    break
         new_seeded = dict(seeded)
         for fi, (name, start, _end, params) in enumerate(funcs):
-            is_method = _span_is_method(lines, lang, start, name, params)
-            sites = _call_sites(lines, lang, name, method=is_method)
+            _key, offset, _returns, sites = func_info[fi]
             if not sites:
                 continue
-            # Method call sites pass no receiver: their arguments start
-            # at params[offset] (issue #387).
-            offset = (_method_arg_offset(lines, lang, start, name, params)
-                      if is_method else 0)
             for k, pname in enumerate(params):
                 if not pname or (fi, k) in new_seeded or k < offset:
                     continue
@@ -2240,9 +2263,26 @@ def _php_tainted_asof(lines, upto_line):
     return dict(tainted)
 
 
+_IDENT_RE = re.compile(r"[@$]?[A-Za-z_$][\w$]*")
+
+
 def tainted_in_call(arg_text, tainted):
-    """Return the tainted var name flowing into this call, or None."""
+    """Return the tainted var name flowing into this call, or None.
+
+    The identifiers present in the text are collected once and only
+    tainted names among them get the whole-word regex check (issue
+    #393): with hundreds of tainted variables, running a freshly
+    compiled per-variable regex for each one on every call made the
+    interprocedural fixpoint super-linear. Iteration stays in
+    tainted-map order, and a name that is not identifier-shaped
+    still goes through word_in, so results are unchanged.
+    """
+    if not tainted:
+        return None
+    present = set(_IDENT_RE.findall(arg_text))
     for var in tainted:
+        if var not in present and _IDENT_RE.fullmatch(var):
+            continue
         if word_in(arg_text, var):
             return var
     return None
