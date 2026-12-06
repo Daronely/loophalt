@@ -229,3 +229,8 @@ public async Task<string> FetchWithTimeout(string url)
     http.Timeout = TimeSpan.FromSeconds(30); // TIMEOUT001-safe
     return await http.GetStringAsync(url);
 }
+
+public XmlNode SafeXpath(XmlDocument doc)
+{
+    return doc.SelectSingleNode("//user[name='alice']");
+}
