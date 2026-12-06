@@ -1865,9 +1865,10 @@ def _brace_end(lines, idx, lang):
 def _call_sites(lines, lang, name, method=False):
     """Argument lists (top-level split) of each call `name(...)`.
 
-    Declarations are skipped; `obj.name(...)` is not a call of a
-    file-level helper and is ignored — unless method=True, which
-    collects exactly those `obj.name(...)` calls (issue #387).
+    Declaration headers are skipped so `def run(x):` never seeds itself,
+    while calls placed on the same line after `:` / `{` (issue #388)
+    are still collected. `obj.name(...)` is ignored unless method=True,
+    which collects those `obj.name(...)` calls (issue #387).
     """
     if method:
         pat = r"\." + re.escape(name)
@@ -1876,7 +1877,21 @@ def _call_sites(lines, lang, name, method=False):
     sites = []
     for i, line in enumerate(lines):
         code = _code_line(line, lang)
-        if _FUNC_DECL[lang].match(code) or not re.search(pat + r"\s*\(", code):
+        dm = _FUNC_DECL[lang].match(code)
+        if dm:
+            _, nxt = _call_args_at(
+                line, _FUNC_HEAD[lang] + re.escape(dm.group(1)))
+            sep = ":" if lang == "py" else "{"
+            pos = line.find(sep, nxt) if nxt is not None else -1
+            if pos < 0:
+                continue
+            body = line[pos + 1:]
+            if not re.search(pat + r"\s*\(", _code_line(body, lang)):
+                continue
+            for args in _iter_call_args([body] + lines[i + 1:], 1, pat):
+                sites.append(_split_top_level_args(args))
+            continue
+        if not re.search(pat + r"\s*\(", code):
             continue
         for args in _iter_call_args(lines, i + 1, pat):
             sites.append(_split_top_level_args(args))
