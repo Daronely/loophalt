@@ -29,3 +29,15 @@ resource "aws_iam_policy" "admin" {
 }
 JSON
 }
+# SEC001 / SEC002 (issue #485): credentials in IaC are literals
+variable "db" {
+  default = "changeme" # placeholder: stays silent
+}
+api_key  = "sk9Qm2Lp8Zr4Tv6Wb1Yc3Nd7"
+password = "Sk9qm2Lp8Zr4Tv"
+# SEC003 / SEC004 / SEC006 (issue #485): the same shapes as in code
+resource "local_file" "k" {
+  content = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA"
+}
+aws_key = "AKIAIOSFODNN7REALKEY"
+provider_token = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"

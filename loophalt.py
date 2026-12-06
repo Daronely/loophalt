@@ -122,7 +122,10 @@ VERSION = "1.4.0"
 # v34: CORS002 now checks Ruby files, so previous caches need rescanning.
 # v35: HDR001 now checks Rust files (issue #598), so previously silent
 # axum/actix servers are now reported and caches need rescanning.
-CACHE_VERSION = 35
+# v36: SEC001-SEC006 now check .tf, YAML and Dockerfile files (issue #485), so
+# credentials previously invisible in infrastructure-as-code are reported.
+CACHE_VERSION = 36
+
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -3469,6 +3472,11 @@ def rule_SEC001(ctx):
                r"access[_-]?token|secret[_-]?key|client[_-]?secret)\s*(?::[^=]+)?=\s*"
                r"\"([^\"]{12,})\""],
         "rb": [_RB_SEC001],
+        # IaC (issue #485): HCL `key = "value"`, YAML `key: value` (quotes
+        # optional), Dockerfile `ENV KEY=value` / `ARG KEY=value`.
+        "tf": [r"(?i)(?<![A-Za-z0-9])(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token|access[_-]?token|secret[_-]?key|client[_-]?secret)\s*=\s*\"([^\"\s]{12,})\""],
+        "yaml": [r"(?i)^\s*(api[_-]?key|apikey|api[_-]?secret|auth[_-]?token|access[_-]?token|secret[_-]?key|client[_-]?secret)\s*:\s*['\"]?([^'\"\s]{12,})['\"]?\s*$"],
+        "docker": [r"(?i)(?<![A-Za-z0-9])(API[_-]?KEY|API[_-]?SECRET|AUTH[_-]?TOKEN|ACCESS[_-]?TOKEN|SECRET[_-]?KEY|CLIENT[_-]?SECRET)\s*[=\s]\s*['\"]?([^'\"\s]{12,})['\"]?"],
     }
 
     def exclude(line):
@@ -3476,6 +3484,12 @@ def rule_SEC001(ctx):
             return not _rb_secret_value_ok(_RB_SEC001, line)
         if re.search(r"(?i)(process\.env|os\.environ|getenv)", line):
             return True
+        if ctx.lang in ("tf", "yaml", "docker"):
+            # IaC values are frequently unquoted (`password: changeme`,
+            # `ENV KEY=changeme`) and HCL/YAML interpolate `${...}`, so the
+            # placeholder filter has to read the bare trailing token.
+            m = re.search(r"[=:]\s*['\"]?([^'\"\s]+)['\"]?\s*$", line)
+            return m is None or not _secret_value_ok(m.group(1))
         # the secret value is the last quoted string on the line; a
         # trailing `;` (Rust) must not hide it from the placeholder
         # check.
@@ -3502,6 +3516,10 @@ def rule_SEC002(ctx):
         "cs": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*[:=]\s*\"([^\"]{4,})\""],
         "rs": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*(?::[^=]+)?=\s*\"([^\"]{4,})\""],
         "rb": [_RB_SEC002],
+        # IaC (issue #485): the same three assignment shapes as SEC001.
+        "tf": [r"(?i)(?<![A-Za-z0-9])(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*=\s*\"([^\"\s]{4,})\""],
+        "yaml": [r"(?i)^\s*(passw(or)?d|passwd|pwd)(?![A-Za-z])\s*:\s*['\"]?([^'\"\s]{4,})['\"]?\s*$"],
+        "docker": [r"(?i)(?<![A-Za-z0-9])(PASSW(or)?D|PASSWD|PWD)(?![A-Za-z])\s*[=\s]\s*['\"]?([^'\"\s]{4,})['\"]?"],
     }
 
     def exclude(line):
@@ -3509,6 +3527,9 @@ def rule_SEC002(ctx):
             return not _rb_secret_value_ok(_RB_SEC002, line)
         if re.search(r"(?i)(process\.env|os\.environ|getenv|getpass|prompt\s*\()", line):
             return True
+        if ctx.lang in ("tf", "yaml", "docker"):
+            m = re.search(r"[=:]\s*['\"]?([^'\"\s]+)['\"]?\s*$", line)
+            return m is None or not _secret_value_ok(m.group(1))
         m = re.search(r"['\"]([^'\"]+)['\"]", line)
         return m is not None and not _secret_value_ok(m.group(1))
 
@@ -3524,7 +3545,10 @@ def rule_SEC002(ctx):
 def rule_SEC003(ctx):
     """Private key material committed to source."""
     pats = {lang: [r"-----BEGIN (?:RSA )?PRIVATE KEY-----"]
-            for lang in ("js", "py", "go", "php", "cs", "rs", "rb")}
+            for lang in ("js", "py", "go", "php", "cs", "rs", "rb",
+                         # IaC files hold credentials as often as code does
+                         # (issue #485): .tf, Kubernetes YAML and Dockerfiles.
+                         "tf", "yaml", "docker")}
     return regex_rule(
         ctx, "SEC003", "critical", "Private key in source code", pats,
         "A committed private key is a fully compromised identity. Cloning "
@@ -3537,7 +3561,8 @@ def rule_SEC003(ctx):
 def rule_SEC004(ctx):
     """AWS access key ID."""
     pats = {lang: [r"\bAKIA[0-9A-Z]{16}\b"]
-            for lang in ("js", "py", "go", "php", "cs", "rs", "rb")}
+            for lang in ("js", "py", "go", "php", "cs", "rs", "rb",
+                         "tf", "yaml", "docker")}
     return regex_rule(
         ctx, "SEC004", "high", "Hardcoded AWS access key ID", pats,
         "AWS keys in code get harvested by scanners within minutes of a "
@@ -3558,6 +3583,11 @@ def rule_SEC005(ctx):
         "cs": re.compile(r"\"([^\"]{20,})\""),
         "rs": re.compile(r"\"([^\"]{20,})\""),
         "rb": re.compile(r"['\"]([^'\"\s]{20,})['\"]"),
+        # IaC (issue #485): HCL and YAML quote the value; a Dockerfile ENV line
+        # may leave it bare, so the closing quote is optional there.
+        "tf": re.compile(r"\"([^\"\s]{20,})\""),
+        "yaml": re.compile(r"['\"]?([^'\"\s]{20,})['\"]?"),
+        "docker": re.compile(r"=([^\s'\"]{20,})"),
     }
     # don't double-report lines already caught by SEC001/SEC002
     findings = []
@@ -12071,7 +12101,9 @@ _PROVIDER_TOKEN_RES = [
 def rule_SEC006(ctx):
     """Provider token / credential in a known leaked format."""
     pat = r"(?:%s)" % "|".join(_PROVIDER_TOKEN_RES)
-    pats = {lang: [pat] for lang in ("js", "py", "go", "php", "rb", "cs", "rs")}
+    pats = {lang: [pat]
+            for lang in ("js", "py", "go", "php", "rb", "cs", "rs",
+                         "tf", "yaml", "docker")}
 
     def exclude(line):
         # Documentation placeholders are the top false-positive source
@@ -13209,11 +13241,18 @@ def rule_EXTRACT001(ctx):
 
 RULES = [
     # id,       languages,        check function
-    ("SEC001", ("js", "py", "go", "php", "cs", "rs", "rb"), rule_SEC001),
-    ("SEC002", ("js", "py", "go", "php", "cs", "rs", "rb"), rule_SEC002),
-    ("SEC003", ("js", "py", "go", "php", "cs", "rs", "rb"), rule_SEC003),
-    ("SEC004", ("js", "py", "go", "php", "cs", "rs", "rb"), rule_SEC004),
-    ("SEC005", ("js", "py", "go", "php", "cs", "rs", "rb"), rule_SEC005),
+    # IaC files carry credentials as often as source code does; the SEC rules
+    # cover .tf, Kubernetes YAML and Dockerfiles too (issue #485).
+    ("SEC001", ("js", "py", "go", "php", "cs", "rs", "rb",
+                "tf", "yaml", "docker"), rule_SEC001),
+    ("SEC002", ("js", "py", "go", "php", "cs", "rs", "rb",
+                "tf", "yaml", "docker"), rule_SEC002),
+    ("SEC003", ("js", "py", "go", "php", "cs", "rs", "rb",
+                "tf", "yaml", "docker"), rule_SEC003),
+    ("SEC004", ("js", "py", "go", "php", "cs", "rs", "rb",
+                "tf", "yaml", "docker"), rule_SEC004),
+    ("SEC005", ("js", "py", "go", "php", "cs", "rs", "rb",
+                "tf", "yaml", "docker"), rule_SEC005),
     ("SQLI001", ("js",), _sqli_js),
     ("SQLI002", ("py",), _sqli_py),
     ("SQLI003", ("go",), _sqli_go),
@@ -13295,7 +13334,8 @@ RULES = [
     ("DESER004", ("cs",), rule_DESER004),
     ("MASS001", ("rb",), rule_MASS001),
     ("DISP001", ("rb", "php"), rule_DISP001),
-    ("SEC006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_SEC006),
+    ("SEC006", ("js", "py", "go", "php", "rb", "cs", "rs",
+                "tf", "yaml", "docker"), rule_SEC006),
     ("SEC007", ("py", "js"), rule_SEC007),
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
