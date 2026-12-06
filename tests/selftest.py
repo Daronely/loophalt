@@ -6842,6 +6842,67 @@ class TestFixtures(unittest.TestCase):
             finally:
                 os.unlink(path)
 
+    def test_same_line_declaration_calls_taint_helpers(self):
+        """Issue #388: one-line declarations calling helpers seed taint."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        cases = [
+            (".py",
+             "import os, sys\n"
+             "def run(cmd):\n"
+             "    os.system(cmd)\n"
+             "def main(): run(sys.argv[1])\n"
+             "main()\n",
+             "CMD002"),
+            (".js",
+             "const { exec } = require('child_process');\n"
+             "function run(cmd) {\n"
+             "    exec(cmd);\n"
+             "}\n"
+             "function main() { run(process.argv[2]); }\n"
+             "main();\n",
+             "CMD001"),
+            (".go",
+             "package main\n"
+             "import (\n"
+             '    "os"\n'
+             '    "os/exec"\n'
+             ")\n"
+             "func Run(cmd string) {\n"
+             '    exec.Command("sh", "-c", cmd)\n'
+             "}\n"
+             "func main() { Run(os.Args[1]) }\n",
+             "CMD003"),
+        ]
+        for suffix, src, rule in cases:
+            with tempfile.NamedTemporaryFile(
+                    suffix=suffix, mode="w", delete=False) as tmp:
+                tmp.write(src)
+                path = tmp.name
+            try:
+                findings = [f for f in loophalt.scan_file(path)
+                            if f.rule_id == rule]
+                self.assertEqual(len(findings), 1,
+                                 f"{suffix} expected 1 {rule}: {findings}")
+                self.assertTrue(findings[0].taint,
+                                f"{suffix} one-line caller must carry taint")
+            finally:
+                os.unlink(path)
+
+        # Uncalled declaration must not self-seed taint.
+        with tempfile.NamedTemporaryFile(
+                suffix=".py", mode="w", delete=False) as tmp:
+            tmp.write("import os\ndef run(cmd): os.system(cmd)\n")
+            path = tmp.name
+        try:
+            findings = [f for f in loophalt.scan_file(path)
+                        if f.rule_id == "CMD002"]
+            self.assertEqual(len(findings), 1)
+            self.assertFalse(findings[0].taint,
+                             "uncalled one-line declaration must not self-seed")
+        finally:
+            os.unlink(path)
+
     def test_taint_crosses_method_parameters_and_returns(self):
         """Issue #387: interprocedural taint crosses method calls too.
 
