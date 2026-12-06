@@ -6,6 +6,20 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **LOG002: log injection via unsanitised user input (fixes #572)** —
+  user input concatenated or interpolated into a log message now
+  fires LOG002 (medium, CWE-117) with a taint note: `logging.info(
+  "Login attempt for user: " + username)`, f-strings, template
+  literals, `#{...}` interpolation, %-format, `.format()` and
+  `Sprintf()` builds, plus messages built before the call (`msg =
+  "x" + username; log(msg)`), across js/py/go/php/rb. A %-args call
+  (`logging.info("...%s", username)`), a structured `extra={...}`
+  field and a bare tainted variable stay silent, as does a value
+  sanitised on a nearby line (`.replace("\n", ...)`, `re.sub`,
+  allowlist validation) or inline. Fixtures extended and covered by
+  selftest; `scan --rules` lists LOG002 with `js,py,go,php,rb`;
+  `CACHE_VERSION` 45.
+
 - **AUTH001 ported to Ruby (fixes #355)** — a Rails admin controller
   (`Admin::UsersController`, or a controller nested in `module Admin`)
   with no authentication now fires AUTH001 (medium, CWE-306) once per
