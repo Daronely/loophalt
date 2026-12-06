@@ -337,7 +337,7 @@ EXPECTED = {
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
-                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001"},
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
                         "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
     "vue_vuln.vue": {"EVAL001"},
@@ -459,6 +459,7 @@ PINNED_MATRIX = {
     ("XSS007", "rb"), ("XSS008", "cs"), ("XXE001", "php"), ("XXE001", "py"), ("XXE002", "js"),
     ("ZIP001", "go"), ("ZIP001", "js"), ("ZIP001", "php"), ("ZIP001", "py"),
     ("ZIP001", "rb"),
+    ("JWT002", "rs"),
 }
 
 EXEMPT_MATRIX = {
@@ -12887,6 +12888,44 @@ class TestUpl001Cs(unittest.TestCase):
         )
         self.assertEqual(self._scan_cs(with_ext), [])
         self.assertEqual(self._scan_cs(with_ct), [])
+
+
+class TestJwt002Rust(unittest.TestCase):
+    """Issue #597: JWT002 Rust jsonwebtoken validation-disabled shapes."""
+
+    def _scan_rs(self, src):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        with tempfile.NamedTemporaryFile(
+                suffix=".rs", mode="w", delete=False) as tmp:
+            tmp.write(src)
+            path = tmp.name
+        try:
+            return [f for f in loophalt.scan_file(path)
+                    if f.rule_id == "JWT002"]
+        finally:
+            os.unlink(path)
+
+    def test_validation_disabled_shapes_flag_high(self):
+        cases = [
+            "let mut v = Validation::new(Algorithm::HS256);\nv.validate_exp = false;\n",
+            "let mut v = Validation::new(Algorithm::HS256);\nv.validate_nbf = false;\n",
+            "let mut v = Validation::new(Algorithm::HS256);\nv.validate_aud = false;\n",
+            "let mut v = Validation::new(Algorithm::HS256);\nv.required_spec_claims.clear();\n",
+            "let mut v = Validation::new(Algorithm::HS256);\nv.insecure_disable_signature_validation();\n",
+            "let _d = dangerous_insecure_decode::<Claims>(&tok);\n",
+        ]
+        for src in cases:
+            hits = self._scan_rs(src)
+            self.assertEqual(len(hits), 1, f"expected 1 JWT002 for:\n{src}")
+            self.assertEqual(hits[0].severity, "high")
+
+    def test_default_validation_and_comments_stay_silent(self):
+        clean = (
+            "// validation.validate_exp = false;\n"
+            "let _d = decode::<Claims>(&tok, &key, &Validation::default());\n"
+        )
+        self.assertEqual(self._scan_rs(clean), [])
 
 
 if __name__ == "__main__":

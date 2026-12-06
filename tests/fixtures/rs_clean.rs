@@ -84,3 +84,7 @@ async fn serve_app() {
 fn explicit_cors() {
     let _cors = CorsLayer::new().allow_origin("https://app.example.com"); // CORS001-safe
 }
+
+fn verify_jwt(token: &str, key: &DecodingKey) {
+    let _data = decode::<Claims>(token, key, &Validation::default()); // JWT002-safe
+}
