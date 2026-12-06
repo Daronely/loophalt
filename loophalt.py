@@ -145,7 +145,10 @@ VERSION = "1.4.0"
 # v44: AUTH001 now checks Ruby files (issue #355), so previously silent
 # Rails admin controllers without authentication are now reported and
 # caches need rescanning.
-CACHE_VERSION = 45
+# v46: HDR002 is a new rule for security headers set with weak values
+# (issue #478), so previously silent weak HSTS/CSP/X-Frame-Options
+# values are now reported and caches need rescanning.
+CACHE_VERSION = 46
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -11658,6 +11661,158 @@ def rule_HDR001(ctx):
                 "middleware::DefaultHeaders for actix-web."))
     return out
 
+# ---------------------------------------------------------------------------
+# HDR002 — security headers present but with weak values
+# ---------------------------------------------------------------------------
+
+# A header-setting call or assignment: setHeader/.set/.append, a
+# headers dict/attribute, a Go Header().Set call, or a header() call.
+# The header name alone is not enough — a bare mention (a constant,
+# a read, a comment) is not setting the header, and a value held in a
+# variable cannot be judged from the line, so those stay silent.
+_HDR002_SET = re.compile(
+    r"(?i)(setHeader\s*\(|Header\s*\(\s*\)\s*\.\s*Set\s*\(|"
+    r"\.set\s*\(|\.append\s*\(|headers\s*[\[.(=:]|header\s*\()")
+_HDR002_HSTS = re.compile(r"(?i)Strict-Transport-Security")
+_HDR002_CSP = re.compile(r"(?i)Content-Security-Policy")
+_HDR002_XFO = re.compile(r"(?i)X-Frame-Options")
+_HDR002_MAX_AGE = re.compile(r"(?i)max-age\s*=\s*(\d+)")
+_HDR002_UNSAFE = re.compile(r"(?i)unsafe-(?:inline|eval)")
+_HDR002_XFO_STRONG = re.compile(r"(?i)\b(DENY|SAMEORIGIN)\b")
+
+# One year in seconds: the HSTS max-age floor. RFC 6797 recommends at
+# least a year; a short max-age is barely better than no HSTS at all.
+_HDR002_HSTS_MIN = 31536000
+
+
+def _hdr002_value(code, m):
+    """Value text for a header named by match `m` on one code line.
+
+    The header name sits in a quoted string; the value is the rest of
+    that same string after the name (``header("HSTS: max-age=60")``)
+    plus the contents of every quoted string later on the line
+    (``headers["HSTS"] = "max-age=60"``). A value held in a variable
+    yields "": nothing literal to judge.
+    """
+    parts = []
+    q = code[m.start() - 1] if m.start() > 0 else ""
+    if q in ("'", '"'):
+        end = code.find(q, m.end())
+        if end != -1:
+            parts.append(code[m.end():end])
+            rest = code[end + 1:]
+        else:
+            rest = code[m.end():]
+    else:
+        rest = code[m.end():]
+    for dbl, sgl in re.findall("\"([^\"]*)\"|'([^']*)'", rest):
+        parts.append(dbl or sgl)
+    return " ".join(parts)
+
+
+def rule_HDR002(ctx):
+    """Security header set with a weak value (issue #478).
+
+    HDR001 is presence-only, so a header that is set but
+    misconfigured scans clean. This rule checks the values of the
+    three headers it can judge from one line: an HSTS max-age below
+    one year (or missing entirely), a CSP containing 'unsafe-inline'
+    / 'unsafe-eval', and an X-Frame-Options value other than DENY /
+    SAMEORIGIN. Same languages and entrypoint gating as HDR001
+    (js/py/go); a bare mention in a comment stays silent.
+    """
+    text = "\n".join(ctx.lines)
+    if ctx.lang == "js":
+        if not _gated_search(r"express\s*\(|require\s*\(\s*['\"]express", text):
+            return []
+        if not _is_app_entrypoint(ctx, r"\.\s*listen\s*\("):
+            return []
+    elif ctx.lang == "py":
+        if not re.search(r"Flask\s*\(", text):
+            return []
+        if not _is_app_entrypoint(ctx, r"(?<!subprocess)\.\s*run\s*\("):
+            return []
+    elif ctx.lang == "go":
+        if not re.search(r"ListenAndServe(TLS)?\s*\(|ServeTLS\s*\(|http\.Server\s*\{|"
+                         r"http\.HandleFunc\s*\(|(?:http|mux)\.Handle\s*\(|"
+                         r"mux\.NewRouter\s*\(|http\.NewServeMux\s*\(", text):
+            return []
+    else:
+        return []
+    out = []
+    for i, line in enumerate(ctx.lines, 1):
+        # Comments stripped, literals kept: the header values live in
+        # string literals, but a weak value named only in a comment
+        # must stay silent.
+        code = _strip_line_comment(line, ("//", "#"))
+        if not _HDR002_SET.search(code):
+            continue
+        m = _HDR002_HSTS.search(code)
+        if m:
+            value = _hdr002_value(code, m)
+            age = _HDR002_MAX_AGE.search(value)
+            if age is not None:
+                if int(age.group(1)) < _HDR002_HSTS_MIN:
+                    out.append(ctx.hit(
+                        "HDR002", "medium",
+                        "Weak Strict-Transport-Security max-age", i,
+                        "Strict-Transport-Security is set with "
+                        f"max-age={age.group(1)}, below one year — "
+                        "browsers drop the HSTS policy soon after the "
+                        "user's last visit, so a later downgrade attack "
+                        "is not blocked.",
+                        "Set max-age=31536000 (one year) or more, with "
+                        "includeSubDomains — e.g. \"max-age=31536000; "
+                        "includeSubDomains\"."))
+            elif re.search(r"(?i)max-age", value):
+                # max-age is present but dynamic (a variable or an
+                # expression): its value cannot be judged from the line.
+                pass
+            elif value:
+                # A literal value with no max-age at all: HSTS without
+                # max-age is not honoured by browsers.
+                out.append(ctx.hit(
+                    "HDR002", "medium",
+                    "Strict-Transport-Security without max-age", i,
+                    "Strict-Transport-Security is set with no max-age "
+                    "directive, so browsers do not honour the policy "
+                    "at all — the header is present but protects "
+                    "nothing.",
+                    "Add max-age=31536000 (one year) or more, with "
+                    "includeSubDomains — e.g. \"max-age=31536000; "
+                    "includeSubDomains\"."))
+            continue
+        m = _HDR002_CSP.search(code)
+        if m:
+            unsafe = _HDR002_UNSAFE.search(_hdr002_value(code, m))
+            if unsafe:
+                out.append(ctx.hit(
+                    "HDR002", "medium",
+                    "Content-Security-Policy allows unsafe-inline / "
+                    "unsafe-eval", i,
+                    "The Content-Security-Policy value contains "
+                    f"'{unsafe.group(0)}', which re-allows the inline "
+                    "scripts and eval() the policy exists to block — "
+                    "an XSS hole survives the header.",
+                    "Remove 'unsafe-inline' and 'unsafe-eval' from the "
+                    "policy; use nonces or hashes for the inline "
+                    "scripts the app needs instead."))
+            continue
+        m = _HDR002_XFO.search(code)
+        if m:
+            value = _hdr002_value(code, m)
+            if value and not _HDR002_XFO_STRONG.search(value):
+                out.append(ctx.hit(
+                    "HDR002", "medium",
+                    "Weak X-Frame-Options value", i,
+                    "X-Frame-Options is set to a value other than "
+                    "DENY or SAMEORIGIN, so browsers do not block "
+                    "framing — the app stays open to clickjacking.",
+                    "Set X-Frame-Options to DENY (or SAMEORIGIN when "
+                    "the app must frame itself)."))
+            continue
+    return out
+
 
 # ---------------------------------------------------------------------------
 # TMO — Go HTTP server started with no timeouts (Slowloris)
@@ -14567,7 +14722,7 @@ def rule_EXTRACT001(ctx):
 
 
 # ---------------------------------------------------------------------------
-# Rule registry — 119 rules
+# Rule registry — 120 rules
 
 # ---------------------------------------------------------------------------
 
@@ -14648,6 +14803,7 @@ RULES = [
     ("LOG002", ("js", "py", "go", "php", "rb"), rule_LOG002),
     ("LDAP001", ("js", "py", "php", "rb", "cs"), rule_LDAP001),
     ("HDR001", ("js", "py", "go", "php", "cs", "rs"), rule_HDR001),
+    ("HDR002", ("js", "py", "go"), rule_HDR002),
     ("SSTI001", ("js", "py", "go", "php", "rb"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php", "rs"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
@@ -14805,6 +14961,7 @@ RULE_CWE = {
     "LDAP001": "CWE-90",
     "XPATH001": "CWE-643",
     "HDR001": "CWE-693",
+    "HDR002": "CWE-693",
     "COOKIE001": "CWE-614",
     "CRLF001": "CWE-113",
     "CRLF002": "CWE-113",
@@ -15190,7 +15347,7 @@ def _load_all_rule_meta():
     order. The rule functions stay the single source of truth — the
     literals are re-read from this file's AST — but the file is parsed
     a single time and the result cached, so emitting SARIF (which needs
-    all 119 rules, fired or not) stays fast. Returns {} when the file
+    all 120 rules, fired or not) stays fast. Returns {} when the file
     cannot be read.
     """
     global _ALL_RULE_META
