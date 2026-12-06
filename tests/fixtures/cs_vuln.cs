@@ -169,3 +169,8 @@ public void WeakAes()
     aes.Mode = CipherMode.ECB;
     aes.IV = new byte[16];
 }
+// SQLI006 (issue #481): EF Core's raw-SQL escape hatch with interpolation
+public List<User> WeakEfCore(AppDbContext db, string name)
+{
+    return db.Users.FromSqlRaw($"SELECT * FROM Users WHERE Name = '{name}'").ToList();
+}
