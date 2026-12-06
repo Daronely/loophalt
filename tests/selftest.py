@@ -9802,9 +9802,10 @@ class TestCache(unittest.TestCase):
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 37,
-                         "CACHE_VERSION must be 37 after the MASS001 Python port "
-                         "(issue #364) landed on top of the SEC001-SEC006 IaC "
+        self.assertEqual(loophalt.CACHE_VERSION, 38,
+                         "CACHE_VERSION must be 38 after the SQLI006 EF Core "
+                         "sinks (issue #481) landed on top of the MASS001 "
+                         "Python port (issue #364), the SEC001-SEC006 IaC "
                          "coverage (issue #485) landed on top of the HDR001 Rust "
                          "port (issue #598) landed on top of the CORS002 Ruby "
                          "port (issue #283) landed on top of the LDAP001 C# port "

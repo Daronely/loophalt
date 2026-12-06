@@ -127,7 +127,9 @@ VERSION = "1.4.0"
 # v37: MASS001 now checks Python files (issue #364), so previously
 # silent model construction/update from raw request data is now
 # reported and caches need rescanning.
-CACHE_VERSION = 37
+# v38: SQLI006 now treats EF Core's FromSqlRaw/ExecuteSqlRaw as sinks
+# (issue #481), so previously silent interpolated raw SQL is reported.
+CACHE_VERSION = 38
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -4035,6 +4037,16 @@ def _cs_interp_present(text):
     return re.search(r'\$@?"[^"]*\{(?!\{)', text) is not None
 
 
+def _cs_efcore_placeholder_free(query: str) -> bool:
+    """True when a raw-SQL argument carries no EF Core parameter placeholder.
+
+    `FromSqlRaw("... = {0}", name)` and `ExecuteSqlRaw("... = @p0", name)` pass
+    their values as parameters; a query with neither `{n}` nor `@name` has to
+    interpolate them into the text instead.
+    """
+    return not re.search(r"\{\d+\}|@[A-Za-z_]", query)
+
+
 def _sqli_cs(ctx):
     """C# SqlCommand / SqlDataAdapter / CommandText built from user input."""
     out = []
@@ -4064,6 +4076,42 @@ def _sqli_cs(ctx):
                     "SQLI006", "high", "Tainted input into SQL query (C#)", i,
                     SQLI_WHY, SQLI_FIX,
                     taint=_taint_note(taint_var, taint_src, name)))
+        # EF Core's raw-SQL escape hatches (issue #481). FromSqlRaw and
+        # ExecuteSqlRaw are the modern path to raw SQL, and plain SqlCommand is
+        # the legacy one, so leaving these out missed how most current C#
+        # reaches the database. The parameterised forms must stay silent:
+        # `FromSqlRaw("... WHERE Name = {0}", name)` passes `name` through a
+        # placeholder, and `FromSqlInterpolated($"...{name}")` is parameterised
+        # by EF Core itself.
+        for ef in (r"\.FromSqlRaw", r"\.FromSqlInterpolated",
+                   r"\.FromSql", r"\.ExecuteSqlRaw",
+                   r"\.ExecuteSqlInterpolated"):
+            args = call_args(code, ef)
+            if args is None:
+                continue
+            first = _first_arg(args).strip()
+            taint_var, taint_src = ctx.flow(args, i)
+            dynamic = (_cs_interp_present(first)
+                       or re.search(r'"\s*\+\s*|\+\s*"', first) is not None
+                       or "String.Format(" in first
+                       or "string.Format(" in first
+                       or first in ctx.formatted_at(i))
+            if ef == r"\.FromSqlInterpolated" or ef == r"\.ExecuteSqlInterpolated":
+                # The interpolated form is parameterised unless the argument is
+                # a string built some other way.
+                if _cs_interp_present(first):
+                    continue
+            if dynamic:
+                out.append(ctx.hit(
+                    "SQLI006", "high",
+                    "SQL injection via string building (C#)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, "EF Core raw SQL")))
+            elif taint_var and _cs_efcore_placeholder_free(first):
+                out.append(ctx.hit(
+                    "SQLI006", "high", "Tainted input into SQL query (C#)", i,
+                    SQLI_WHY, SQLI_FIX,
+                    taint=_taint_note(taint_var, taint_src, "EF Core raw SQL")))
         # cmd.CommandText = <query> — the query can be set after the
         # parameterless constructor, so the assignment is a sink too.
         m = re.search(r"\.CommandText\s*=\s*(.+?);?\s*$", code)

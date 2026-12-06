@@ -145,3 +145,10 @@ public void StrongAes()
     aes.Mode = CipherMode.CBC;
     aes.IV = RandomNumberGenerator.GetBytes(16);
 }
+// SQLI006: the parameterised forms EF Core provides for raw SQL
+public List<User> SafeEfCore(AppDbContext db, string name)
+{
+    var first = db.Users.FromSqlRaw("SELECT * FROM Users WHERE Name = {0}", name).ToList();
+    var second = db.Users.FromSqlRaw("SELECT * FROM Users WHERE Name = @p0", name).ToList();
+    return db.Users.FromSqlInterpolated($"SELECT * FROM Users WHERE Name = {name}").ToList();
+}
