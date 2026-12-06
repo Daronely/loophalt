@@ -11652,6 +11652,49 @@ def rule_COOKIE001(ctx):
     """Cookies set without HttpOnly / Secure / SameSite (explicit off,
     or not mentioned)."""
     out = []
+    if ctx.lang == "rs":
+        rs_code = [_code_line(l, "rs") for l in ctx.lines]
+        for i, code in enumerate(rs_code, 1):
+            if re.search(r"\.\s*http_only\s*\(\s*false\s*\)", code):
+                out.append(ctx.hit(
+                    "COOKIE001", "medium", "Cookie HttpOnly explicitly off",
+                    i, _COOKIE_WHY, _COOKIE_FIX, cwe="CWE-1004"))
+                continue
+            if re.search(r"\.\s*secure\s*\(\s*false\s*\)", code):
+                out.append(ctx.hit(
+                    "COOKIE001", "medium", "Cookie Secure explicitly off",
+                    i, _COOKIE_WHY, _COOKIE_FIX, cwe="CWE-614"))
+                continue
+            is_cookie_build = bool(
+                re.search(r"\bCookie\s*::\s*(?:build|new)\s*\(", code))
+            is_set_cookie_hdr = bool(re.search(
+                r"\.\s*header\s*\(\s*(?:(?i:['\"]set-cookie['\"])|"
+                r"(?:\w+::)*SET_COOKIE\b)", code))
+            if not (is_cookie_build or is_set_cookie_hdr):
+                continue
+            stmt_parts = []
+            for j in range(i - 1, min(len(rs_code), i + 7)):
+                stmt_parts.append(rs_code[j])
+                if (";" in rs_code[j] or ".finish(" in rs_code[j]
+                        or ".build(" in rs_code[j]):
+                    break
+            stmt = "\n".join(stmt_parts)
+            if re.search(
+                    r"\.\s*(?:http_only|secure)\s*\(\s*false\s*\)", stmt):
+                continue  # explicit-off line in chain reports on its own line
+            if is_cookie_build:
+                has_http_only = bool(
+                    re.search(r"\.\s*http_only\s*\(\s*true\s*\)", stmt))
+            else:
+                has_http_only = "httponly" in stmt.lower()
+            if not has_http_only:
+                out.append(ctx.hit(
+                    "COOKIE001", "medium",
+                    "Cookie set without HttpOnly flag", i,
+                    _COOKIE_WHY + " (Heuristic: flags configured elsewhere "
+                    "are not seen by this check.)", _COOKIE_FIX,
+                    cwe="CWE-1004"))
+        return out
     for i, line in enumerate(ctx.lines, 1):
         low = line.lower()
         if ctx.lang == "py":
@@ -14220,7 +14263,7 @@ RULES = [
     ("LDAP001", ("js", "py", "php", "rb", "cs"), rule_LDAP001),
     ("HDR001", ("js", "py", "go", "php", "cs", "rs"), rule_HDR001),
     ("SSTI001", ("js", "py", "go", "php", "rb"), rule_SSTI001),
-    ("COOKIE001", ("js", "py", "php"), rule_COOKIE001),
+    ("COOKIE001", ("js", "py", "php", "rs"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
     ("RAND005", ("rb",), rule_RAND005),
     ("TLS003", ("js", "py", "php", "rb"), rule_TLS003),

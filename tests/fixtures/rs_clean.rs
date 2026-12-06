@@ -88,3 +88,7 @@ fn explicit_cors() {
 fn verify_jwt(token: &str, key: &DecodingKey) {
     let _data = decode::<Claims>(token, key, &Validation::default()); // JWT002-safe
 }
+
+fn safe_cookie(token: &str) {
+    let _c = Cookie::build("session", token).http_only(true).secure(true).finish(); // COOKIE001-safe
+}
