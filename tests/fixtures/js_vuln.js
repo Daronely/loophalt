@@ -288,3 +288,17 @@ fetch(keyUrl); // SEC007 (variable: sensitive param in query string)
 const token = req.query.token; // tainted
 fetch("https://api.example.com/data?token=" + token); // SEC007 (taint shape)
 fetch("https://api.example.com/data?password=hunter2"); // SEC007 (literal shape)
+// --- Issue #222: taint flows through derived expressions ---
+app.get('/derived', (req, res) => {
+  const u = req.query.f; // tainted
+  const p = "/data/" + u;
+  fs.readFile(p); // PATH001 (concatenated)
+  const url = "https://api.example.com/" + u;
+  fetch(url); // SSRF001 (concatenated)
+  const tpl = `/data/${u}`;
+  fs.readFile(tpl); // PATH001 (template literal)
+  const {query} = req;
+  const q = query.q;
+  fs.readFile(q); // PATH001 (destructured request object)
+  res.send('ok');
+});

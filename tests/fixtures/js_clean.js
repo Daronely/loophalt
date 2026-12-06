@@ -174,3 +174,10 @@ const authHeaders = { Authorization: "Bearer " + authToken };
 fetch("https://api.example.com/v1/items", { headers: authHeaders }); // SEC007-safe: credential in header, not URL
 fetch("https://api.example.com/v1/items?page=2"); // SEC007-safe: non-sensitive query param
 fetch("https://api.example.com/v1/items", { method: "POST", body: JSON.stringify({ password: pw }) }); // SEC007-safe: credential in POST body
+// --- Issue #222: sanitized values stay clean ---
+app.get('/safe-derived', (req, res) => {
+  const u = req.query.f;
+  const p = sanitize(u);
+  fs.readFile(p); // clean: sanitize() may validate
+  res.send('ok');
+});
