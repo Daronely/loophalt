@@ -276,3 +276,11 @@ class Api::V1::UsersController < ApplicationController
     render json: User.all
   end
 end
+
+# A fresh random IV per encryption stays clean (CRY004).
+cipher = OpenSSL::Cipher.new('aes-256-cbc')
+cipher.iv = SecureRandom.random_bytes(16)
+cipher.iv = OpenSSL::Random.random_bytes(16)
+cipher.iv = iv_from_key_derivation
+cipher.iv = "#{iv_prefix}0123456789"
+cipher.iv = "short"
