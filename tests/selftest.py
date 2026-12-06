@@ -330,7 +330,7 @@ EXPECTED = {
     "v2_vuln.go": {"SSTI001", "CORS002", "CMP001", "XSS005"},
     "ruby_vuln.rb": {"SEC006", "CMD005", "EVAL004", "SQLI005", "DESER003", "RAND005", "CRY001", "CRY002", "MASS001",
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
-                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY004", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002", "CSRF002", "DBG001"},
+                     "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY004", "CRY006", "REDOS001", "ZIP001", "LOG001", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002", "CSRF002", "DBG001", "AUTH001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
@@ -360,7 +360,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-06 against current main (338 of 351 supported pairs).
+# 2026-12-06 against current main (339 of 352 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -382,7 +382,7 @@ PINNED_MATRIX = {
     ("SEC003", "docker"), ("SEC004", "tf"), ("SEC004", "yaml"), ("SEC004", "docker"),
     ("SEC005", "tf"), ("SEC005", "yaml"), ("SEC005", "docker"), ("SEC006", "tf"),
     ("SEC006", "yaml"), ("SEC006", "docker"),
-    ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "cs"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"),
+    ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "cs"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"), ("AUTH001", "rb"),
     ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
     ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
@@ -2936,6 +2936,107 @@ class TestFixtures(unittest.TestCase):
         ]
         for source, want in cases:
             findings = self._scan_source(source, ".php")
+            hits = [f for f in findings if f["rule_id"] == "AUTH001"]
+            got = [f["line"] for f in hits]
+            self.assertEqual(
+                got, want,
+                f"AUTH001 hit lines {got}, want {want}:\n{source}")
+            for hit in hits:
+                self.assertEqual(hit["severity"], "medium")
+
+    def test_auth001_rb(self):
+        """Issue #355: AUTH001 Ruby port — a Rails admin controller
+        with no authentication fires (medium) once per public action,
+        while an authenticated controller, a non-sensitive controller,
+        private helpers, `initialize`, and a comment-only auth line
+        stay silent. A `skip_before_action` naming an auth callback
+        is not authentication."""
+        # (source, AUTH001 hit lines; [] = silent)
+        cases = [
+            # the issue's reproduction: the unprotected action fires
+            ("class Admin::UsersController < ApplicationController\n"
+             "  def index\n"
+             "    @users = User.all\n"
+             "    render json: @users\n"
+             "  end\n"
+             "end\n",
+             [2]),
+            # the issue's clean example: before_action covers it
+            ("class Admin::UsersController < ApplicationController\n"
+             "  before_action :authenticate_user!\n"
+             "  before_action :require_admin!\n"
+             "  def index\n"
+             "    @users = User.all\n"
+             "  end\n"
+             "end\n",
+             []),
+            # module-nested controller: the namespace is sensitive
+            ("module Admin\n"
+             "  class UsersController < ApplicationController\n"
+             "    def index\n"
+             "      @users = User.all\n"
+             "    end\n"
+             "  end\n"
+             "end\n",
+             [3]),
+            # skip_before_action is an opt-out, not authentication
+            ("class Admin::UsersController < ApplicationController\n"
+             "  skip_before_action :authenticate_user!\n"
+             "  def index\n"
+             "    @users = User.all\n"
+             "  end\n"
+             "end\n",
+             [3]),
+            # http_basic_authenticate_with covers the controller
+            ("class Admin::SettingsController < ApplicationController\n"
+             "  http_basic_authenticate_with name: 'a', password: 'b'\n"
+             "  def show\n"
+             "    render json: {}\n"
+             "  end\n"
+             "end\n",
+             []),
+            # authenticate_or_request_with_http_token covers it
+            ("class Admin::UsersController < ApplicationController\n"
+             "  before_action :authenticate_or_request_with_http_token\n"
+             "  def index\n"
+             "    @users = User.all\n"
+             "  end\n"
+             "end\n",
+             []),
+            # a non-sensitive controller is never swept in
+            ("class UsersController < ApplicationController\n"
+             "  def index\n"
+             "    @users = User.all\n"
+             "  end\n"
+             "end\n",
+             []),
+            # auth named only in a comment does not count; private
+            # helpers and initialize are not actions
+            ("class Admin::DashboardController < ApplicationController\n"
+             "  # before_action :authenticate_user!\n"
+             "  def index\n"
+             "    render json: {}\n"
+             "  end\n"
+             "  def initialize\n"
+             "    @x = 1\n"
+             "  end\n"
+             "  private\n"
+             "  def helper\n"
+             "    1\n"
+             "  end\n"
+             "end\n",
+             [3]),
+            # parenthesised before_action and :require_login count
+            ("class Admin::UsersController < ApplicationController\n"
+             "  before_action(:require_login)\n"
+             "  def index\n"
+             "    @users = User.all\n"
+             "  end\n"
+             "end\n",
+             []),
+        ]
+        for source, want in cases:
+            findings = self._scan_source(source, ".rb")
             hits = [f for f in findings if f["rule_id"] == "AUTH001"]
             got = [f["line"] for f in hits]
             self.assertEqual(
@@ -9912,12 +10013,14 @@ class TestCache(unittest.TestCase):
         for Rails CSRF opt-outs (issue #309), and to 41 when CRY004 was
         ported to Ruby (issue #289), and to 42 when taint started
         flowing through derived expressions (issue #222), and to 43
-        when DBG001 was ported to Ruby (issue #295); the version-3
+        when DBG001 was ported to Ruby (issue #295), and to 44 when
+        AUTH001 was ported to Ruby (issue #355); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 43,
-                         "CACHE_VERSION must be 43 after the DBG001 Ruby "
+        self.assertEqual(loophalt.CACHE_VERSION, 44,
+                         "CACHE_VERSION must be 44 after the AUTH001 Ruby "
+                         "port (issue #355) landed on top of the DBG001 Ruby "
                          "port (issue #295) landed on top of taint flowing "
                          "through derived expressions (issue #222) on top "
                          "of the CRY004 Ruby port (issue #289) on top of "
