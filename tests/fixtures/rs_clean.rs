@@ -96,3 +96,8 @@ fn safe_cookie(token: &str) {
 fn verified_jwt_hs256(token: &str, key: &DecodingKey) {
     let _data = decode::<Claims>(&token, key, &Validation::new(Algorithm::HS256)); // JWT001-safe
 }
+
+async fn find_static_user(collection: &mongodb::Collection<Document>) {
+    let filter = doc! { "role": "viewer" };
+    let _cur = collection.find(filter).await.unwrap(); // NOSQL001-safe
+}
