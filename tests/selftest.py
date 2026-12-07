@@ -371,7 +371,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005", "LOG001",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001", "XXE001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001", "XXE001", "TLS002"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001", "CRY007"},
@@ -397,7 +397,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-07 against current main (364 of 377 supported pairs).
+# 2026-12-07 against current main (365 of 378 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -488,7 +488,7 @@ PINNED_MATRIX = {
     ("SSRF001", "rb"), ("SSRF001", "cs"), ("SSRF001", "rs"), ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"),
     ("SSTI001", "py"), ("SSTI001", "rb"), ("TF001", "tf"), ("TF002", "tf"), ("TF003", "tf"), ("TF004", "tf"),
     ("TIMEOUT001", "py"), ("TIMEOUT001", "rb"), ("TIMEOUT001", "rs"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
-    ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "go"), ("TLS002", "js"),
+    ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "cs"), ("TLS002", "go"), ("TLS002", "js"),
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
     ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
     ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "cs"), ("UPL001", "go"), ("UPL001", "js"),
@@ -1922,6 +1922,8 @@ class TestFixtures(unittest.TestCase):
             "a.go": ("package main\n"
                      "var cfg = &tls.Config{MinVersion: tls.VersionTLS10}\n",
                      "MinVersion: tls.VersionTLS12"),
+            "a.cs": ("ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls11;\n",
+                     "SecurityProtocolType.Tls12"),
             "a.py": ("import os\nos.chmod('f', 0o777)\n",
                      "os.chmod('f', 0o755)"),
         }
@@ -10767,12 +10769,14 @@ class TestCache(unittest.TestCase):
         when TIMEOUT001 was ported to Rust (issue #692), and to 50 when
         BIND001 was ported to C# (issue #695), and to 51 when
         CRY007 was ported to Rust (issue #699), and to 52 when
-        LOG001 was ported to C# (issue #590); the version-3
+        LOG001 was ported to C# (issue #590), and to 53 when
+        TLS002 was ported to C# (issue #701); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 52,
-                         "CACHE_VERSION must be 52 after the LOG001 C# port "
+        self.assertEqual(loophalt.CACHE_VERSION, 53,
+                         "CACHE_VERSION must be 53 after the TLS002 C# "
+                         "port (issue #701) landed on top of the LOG001 C# port "
                          "(issue #590) landed on top of the CRY007 Rust "
                          "port (issue #699) landed on top of the BIND001 C# "
                          "port (issue #695) landed on top of the TIMEOUT001 Rust "
@@ -12285,6 +12289,40 @@ class TestSSRFHttpClients(unittest.TestCase):
                          f"a Client::new() chain with a tainted URL must "
                          f"fire on lines 5, 6, 8 and 9 only, got lines "
                          f"{rs_lines}")
+
+    def test_tls002_csharp_version_pins(self):
+        """Issue #701: TLS002 ported to C# — SslProtocols.Tls /
+        Tls10 / Tls11 and SecurityProtocolType.Tls / Tls11 fire;
+        Tls12 / Tls13 stay silent."""
+        sample = (
+            "using System.Net;\n"
+            "using System.Net.Security;\n"
+            "\n"
+            "public class Tls\n"
+            "{\n"
+            "    public void Old()\n"
+            "    {\n"
+            "        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls11;\n"
+            "        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls;\n"
+            "        var opts = new SslClientAuthenticationOptions { EnabledSslProtocols = SslProtocols.Tls };\n"
+            "        var handler = new HttpClientHandler();\n"
+            "        handler.SslProtocols = SslProtocols.Tls10;\n"
+            "        var modern = new SslClientAuthenticationOptions { EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 };\n"
+            "        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;\n"
+            "        handler.SslProtocols = SslProtocols.Tls13;\n"
+            "    }\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            target = os.path.join(tmpdir, "sample.cs")
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(sample)
+            _, findings = scan(target)
+        lines = sorted(f["line"] for f in findings
+                       if f["rule_id"] == "TLS002")
+        self.assertEqual(lines, [8, 9, 10, 12],
+                         f"TLS002 must fire on the Tls/Tls10/Tls11 pins "
+                         f"only, got lines {lines}")
 
 
 

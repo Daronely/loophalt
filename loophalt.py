@@ -165,7 +165,9 @@ VERSION = "1.4.0"
 # bcrypt::hash() calls with a low cost are now reported.
 # v52: LOG001 now checks C# files (issue #590), so ILogger / Serilog
 # calls writing a password/token/secret to the log are now reported.
-CACHE_VERSION = 52
+# v53: TLS002 now checks C# files (issue #701), so previously silent
+# SslProtocols / SecurityProtocolType pins of TLS 1.0/1.1 are now reported.
+CACHE_VERSION = 53
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -11015,6 +11017,11 @@ def rule_TLS002(ctx):
                 r"STREAM_CRYPTO_METHOD_(SSLv|TLSv1_0)"],
         "rb": [r"ssl_version\s*[:=]\s*:?(?:TLSv1_1|TLSv1|SSLv3|SSLv23)\b",
                r"ssl_version\s*[:=]\s*['\"](?:TLSv1_1|TLSv1|SSLv3|SSLv23)['\"]"],
+        # C# (issue #701): SslProtocols.Tls is TLS 1.0; Tls10/Tls11 are
+        # the explicit old versions. The trailing \b keeps Tls12/Tls13
+        # silent (a digit is a word char, so no boundary follows Tls).
+        "cs": [r"SslProtocols\.Tls(?:10|11)?\b",
+               r"SecurityProtocolType\.Tls(?:11)?\b"],
     }
     return regex_rule(
         ctx, "TLS002", "medium", "Weak/outdated TLS version allowed", pats,
@@ -15513,7 +15520,7 @@ RULES = [
     ("REDOS001", ("js", "py", "go", "php", "rb", "rs"), rule_REDOS001),
     ("REDOS002", ("js", "py", "go", "php", "rb"), rule_REDOS002),
     ("JWT002", ("js", "py", "php", "go", "rb", "rs", "cs"), rule_JWT002),
-    ("TLS002", ("js", "py", "go", "php", "rb"), rule_TLS002),
+    ("TLS002", ("js", "py", "go", "php", "rb", "cs"), rule_TLS002),
     ("CRY005", ("js", "py", "php", "go", "cs"), rule_CRY005),
     ("LOG001", ("js", "py", "go", "php", "rb", "cs"), rule_LOG001),
     ("LOG002", ("js", "py", "go", "php", "rb"), rule_LOG002),
@@ -18233,6 +18240,21 @@ def suggest_fix(finding, lines, lang=None):
                          ("'SSLv3'", "'TLSv1_2'"), ("'SSLv23'", "'TLSv1_2'")):
                 if a in raw:
                     return raw, raw.replace(a, b), None
+            return None
+        if lang == "cs":
+            # C# version pins (issue #701): SslProtocols.Tls is TLS 1.0.
+            # The \b keeps a Tls12/Tls13 on the same line intact — a
+            # digit is a word char, so "Tls" never matches inside them.
+            new = raw
+            new = re.sub(r"SslProtocols\.Tls11\b", "SslProtocols.Tls12", new)
+            new = re.sub(r"SslProtocols\.Tls10\b", "SslProtocols.Tls12", new)
+            new = re.sub(r"SslProtocols\.Tls\b", "SslProtocols.Tls12", new)
+            new = re.sub(r"SecurityProtocolType\.Tls11\b",
+                         "SecurityProtocolType.Tls12", new)
+            new = re.sub(r"SecurityProtocolType\.Tls\b",
+                         "SecurityProtocolType.Tls12", new)
+            if new != raw:
+                return raw, new, None
             return None
         for a, b in (("tls.VersionTLS10", "tls.VersionTLS12"),
                      ("tls.VersionTLS11", "tls.VersionTLS12"),

@@ -39,6 +39,11 @@ public class Clean
         var handler = new HttpClientHandler();
         handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, errors) => errors == SslPolicyErrors.None;
 
+        // TLS002-safe (issue #701): TLS 1.2/1.3 only
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls13; // TLS002-safe
+        var tlsOptions = new SslClientAuthenticationOptions { EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13 }; // TLS002-safe
+        handler.SslProtocols = SslProtocols.Tls12; // TLS002-safe
+
         var token = Request.Headers["Authorization"];
         var validationParameters = new TokenValidationParameters
         {

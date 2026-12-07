@@ -67,6 +67,12 @@ public class Vulnerable
         handler.ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator; // TLS005
         handler.ServerCertificateCustomValidationCallback = (sender, cert, chain, errors) => errors == SslPolicyErrors.None; // safe: validates
 
+        // TLS002 (issue #701): pinning TLS 1.0/1.1 in .NET
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls11; // TLS002
+        ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls | SecurityProtocolType.Tls11; // TLS002
+        var tlsOptions = new SslClientAuthenticationOptions { EnabledSslProtocols = SslProtocols.Tls }; // TLS002
+        handler.SslProtocols = SslProtocols.Tls10; // TLS002
+
         var token = Request.Headers["Authorization"]; // tainted
         var jwtHandler = new JwtSecurityTokenHandler();
         var jwt = new JwtSecurityToken(token); // JWT001 (parse-only, no verification)
