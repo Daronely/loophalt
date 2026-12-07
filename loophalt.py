@@ -4903,18 +4903,40 @@ def rule_CMD001(ctx):
     return out
 
 
-def _strip_py_shell_sanitizers(expr):
-    """Remove shlex.quote(...) calls from an expression.
+def _py_call_end(expr, open_paren):
+    """Index of the `)` closing the `(` at open_paren, or None when the
+    parenthesis is never closed. Quoted strings are skipped, so a `)`
+    inside a string literal does not end the call."""
+    depth = 0
+    in_str = None
+    k = open_paren
+    n = len(expr)
+    while k < n:
+        ch = expr[k]
+        if in_str:
+            if ch == "\\":
+                k += 1
+            elif ch == in_str:
+                in_str = None
+        elif ch in "\"'":
+            in_str = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return k
+        k += 1
+    return None
 
-    shlex.quote() quotes a value so it cannot break out of its shell
-    argument, so whatever it wraps is safe for the CMD rule family
-    (issue #385) — mirroring _strip_php_shell_sanitizers() for
-    escapeshellarg()/escapeshellcmd() (issue #263). Matches only
-    outside string literals; parentheses are balanced and quoted
-    strings are skipped, so a `)` inside a string literal does not
-    end the call.
+
+def _strip_py_calls(expr, pat):
+    """Remove every `pat(...)` call, argument list included.
+
+    The match is only taken outside string literals and the call's
+    parentheses are balanced, so a `)` inside a string literal or a
+    nested call does not cut the removal short.
     """
-    pat = re.compile(r"\bshlex\.quote\s*\(")
     out = []
     i = 0
     n = len(expr)
@@ -4941,27 +4963,26 @@ def _strip_py_shell_sanitizers(expr):
             out.append(expr[i:])
             break
         out.append(expr[i:m.start()])
-        depth = 0
-        in_str = None
-        k = m.end() - 1
-        while k < n:
-            ch = expr[k]
-            if in_str:
-                if ch == "\\":
-                    k += 1
-                elif ch == in_str:
-                    in_str = None
-            elif ch in "\"'":
-                in_str = ch
-            elif ch == "(":
-                depth += 1
-            elif ch == ")":
-                depth -= 1
-                if depth == 0:
-                    break
-            k += 1
-        i = k + 1
+        close = _py_call_end(expr, m.end() - 1)
+        if close is None:
+            out.append(expr[m.start():])
+            break
+        i = close + 1
     return "".join(out)
+
+
+def _strip_py_shell_sanitizers(expr):
+    """Remove shlex.quote(...) calls from an expression.
+
+    shlex.quote() quotes a value so it cannot break out of its shell
+    argument, so whatever it wraps is safe for the CMD rule family
+    (issue #385) — mirroring _strip_php_shell_sanitizers() for
+    escapeshellarg()/escapeshellcmd() (issue #263). Matches only
+    outside string literals; parentheses are balanced and quoted
+    strings are skipped, so a `)` inside a string literal does not
+    end the call.
+    """
+    return _strip_py_calls(expr, re.compile(r"\bshlex\.quote\s*\("))
 
 
 def _py_args_literal_only(expr):
@@ -4976,6 +4997,18 @@ def _py_args_literal_only(expr):
     return code == ""
 
 
+def _py_last_assignment(ctx, var, upto):
+    """Right-hand side of var's last assignment before line `upto`, or
+    None when the variable is never assigned in the file."""
+    rhs = None
+    pat = re.compile(r"\s*" + re.escape(var) + r"\s*=\s*(.+?)\s*$")
+    for line in ctx.lines[:upto - 1]:
+        m = pat.match(line)
+        if m:
+            rhs = m.group(1)
+    return rhs
+
+
 def _py_var_shell_safe(ctx, var, upto):
     """True when a Python variable's last assignment before line `upto`
     builds its value only from string literals, numbers and
@@ -4983,14 +5016,100 @@ def _py_var_shell_safe(ctx, var, upto):
     cmd = "ls " + shlex.quote(user)
     Mirrors _php_var_shell_safe() for escapeshellarg() (issue #263).
     """
-    rhs = None
-    for line in ctx.lines[:upto - 1]:
-        m = re.match(r"\s*" + re.escape(var) + r"\s*=\s*(.+?)\s*$", line)
-        if m:
-            rhs = m.group(1)
+    rhs = _py_last_assignment(ctx, var, upto)
     if rhs is None:
         return False
     cleaned = _strip_py_shell_sanitizers(rhs)
+    return _py_args_literal_only(cleaned)
+
+
+# Numeric casts (issue #726). int() and float() can only produce a
+# number, so a value built from them — plus str() around that number —
+# cannot carry a shell metacharacter, no matter what was passed in.
+# CMD002 used to flag `os.system("ls " + str(int(user)))` and
+# `n = int(user); os.system(n)`, because the sink-side taint check still
+# saw the source mention and _cmd_dynamic() treats any identifier as
+# dynamic. These helpers answer the narrower question the rule needs:
+# is there anything left in the argument that *could* be a command?
+_PY_NUMERIC_CAST_RE = re.compile(r"\b(?:int|float)\s*\(")
+_PY_STR_CALL_RE = re.compile(r"\bstr\s*\(")
+_PY_IDENTIFIER_RE = re.compile(r"\b([A-Za-z_]\w*)\b")
+_PY_NOT_VARS = frozenset(("str", "int", "float", "shell",
+                          "True", "False", "None"))
+
+
+def _strip_py_numeric_str(expr):
+    """Remove str(...) wrappers whose argument is only literals/numbers.
+
+    str(int(x)) / str(float(x)) stringify a number, which adds no shell
+    metacharacters (issue #726). A str(...) around anything else, e.g.
+    str(user), is left alone: the caller decides whether what it wraps
+    is numeric-only.
+    """
+    out = []
+    i = 0
+    n = len(expr)
+    while i < n:
+        j = i
+        in_str = None
+        m = None
+        while j < n:
+            ch = expr[j]
+            if in_str:
+                if ch == "\\":
+                    j += 1
+                elif ch == in_str:
+                    in_str = None
+            elif ch in "\"'":
+                in_str = ch
+            else:
+                m = _PY_STR_CALL_RE.match(expr, j)
+                if m:
+                    break
+            j += 1
+        if not m:
+            out.append(expr[i:])
+            break
+        close = _py_call_end(expr, m.end() - 1)
+        if close is not None and _py_args_literal_only(
+                expr[m.end():close]):
+            out.append(expr[i:m.start()])
+            i = close + 1
+        else:
+            out.append(expr[i:m.end()])
+            i = m.end()
+    return "".join(out)
+
+
+def _py_numeric_only_expr(expr, ctx, upto, seen=None):
+    """True when `expr` cannot carry a shell metacharacter.
+
+    Removes int()/float() casts, str() wrappers around the resulting
+    numbers, and substitutes every variable whose own value is
+    numeric-only; whatever is left must be string literals, numbers and
+    keywords. Variables are resolved through their last assignment
+    before line `upto`, recursively, with `seen` guarding cycles
+    (issue #726).
+    """
+    if seen is None:
+        seen = set()
+    cleaned = _strip_py_calls(expr, _PY_NUMERIC_CAST_RE)
+
+    def repl(match):
+        name = match.group(1)
+        if name in _PY_NOT_VARS or name in seen:
+            return name
+        seen.add(name)
+        rhs = _py_last_assignment(ctx, name, upto)
+        if rhs is not None and _py_numeric_only_expr(rhs, ctx, upto, seen):
+            return "0"
+        return name
+
+    cleaned = _PY_IDENTIFIER_RE.sub(repl, cleaned)
+    # After substitution, str() wraps a number again: str(int(user))
+    # became str(0) once the cast was stripped, and n = float(user)
+    # became 0 inside str(n).
+    cleaned = _strip_py_numeric_str(cleaned)
     return _py_args_literal_only(cleaned)
 
 
@@ -5014,6 +5133,12 @@ def rule_CMD002(ctx):
                 clean_args = _strip_py_shell_sanitizers(args)
                 if clean_args != args and _py_args_literal_only(clean_args):
                     continue  # fully sanitised: nothing dynamic left
+                # int()/float() can only produce digits, so a command
+                # assembled from them — and from variables holding them —
+                # cannot carry a shell metacharacter, even though the
+                # taint engine still sees the source mention (issue #726).
+                if _py_numeric_only_expr(clean_args, ctx, i):
+                    continue
                 first = _first_arg(clean_args).strip()
                 bare = re.fullmatch(r"([A-Za-z_]\w*)", first)
                 if bare and _py_var_shell_safe(ctx, bare.group(1), i):
