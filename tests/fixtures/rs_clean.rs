@@ -118,3 +118,24 @@ fn hash_password_safe(password: &str) -> String {
 fn hash_password_default_cost(password: &str) -> String {
     bcrypt::hash(password, bcrypt::DEFAULT_COST).unwrap() // CRY007-safe: library default
 }
+
+// SSTI001-safe (issue #706): fixed templates stay silent — only the
+// template argument matters, so tainted data passed as context is fine.
+fn render_fixed_template() {
+    use tera::Tera;
+    use handlebars::Handlebars;
+    let context = Context::new();
+    let data = serde_json::json!({});
+    let mut tera = Tera::default();
+    let hb = Handlebars::new();
+    let _a = Tera::one_off("Hello {{ name }}", &context, true).unwrap(); // literal template
+    let _b = tera.render_str("Hello {{ name }}", &context).unwrap(); // literal template
+    let _c = hb.render_template("Hello {{ name }}", &data).unwrap(); // literal template
+    let _d = tera.render("index.html", &context).unwrap(); // fixed template name, not a sink
+    let _e = Tera::one_off(&format!("Hello"), &context, true).unwrap(); // format! with no {} is fixed
+    let _f = hb.render_template("Hello {{ name }}", &name).unwrap(); // tainted data, fixed template
+    // A sink named only in a comment or a string must stay silent.
+    // Tera::one_off(user_template, &context, true) is dangerous — see the docs.
+    let _doc = "call handlebars.render_template(tpl, &data) to render";
+    let _ = _doc;
+}

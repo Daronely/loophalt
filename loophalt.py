@@ -167,7 +167,7 @@ VERSION = "1.4.0"
 # calls writing a password/token/secret to the log are now reported.
 # v53: TLS002 now checks C# files (issue #701), so previously silent
 # SslProtocols / SecurityProtocolType pins of TLS 1.0/1.1 are now reported.
-CACHE_VERSION = 53
+CACHE_VERSION = 54
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -12667,6 +12667,60 @@ def rule_SSTI001(ctx):
                     "Server-side template injection (input used as "
                     "template)", i, _SSTI_WHY, _SSTI_FIX))
         return out
+    elif ctx.lang == "rs":
+        text = "\n".join(ctx.lines)
+        low = text.lower()
+        if "tera" not in low and "handlebars" not in low:
+            return out
+        # Tera::one_off(tpl, ...) / tera.render_str(tpl, ...) /
+        # handlebars.render_template(tpl, ...) — the template itself
+        # is the first argument. render("name", ...) names a fixed
+        # template on disk and is not a sink. The judgement mirrors
+        # _sqli_rs: a literal template stays silent; a tainted
+        # variable, a format!-built template, a +-concatenated one,
+        # or a variable built that way before the sink fires.
+        sink = (r"(?:\bTera\s*::\s*one_off|\.\s*render_str"
+                r"|\brender_template)")
+        for i, line in enumerate(ctx.lines, 1):
+            code = _code_line(line, "rs")
+            if not any(not _in_string(code, m.start(), "rs")
+                       for m in re.finditer(sink, code)):
+                continue
+            for args in _iter_call_args(ctx.lines, i, sink):
+                first = _first_arg(args).strip()
+                if is_string_literal(first):
+                    continue
+                taint_var, taint_src = ctx.flow(first, i)
+                first_bare = first.lstrip("&").strip()
+                # content-preserving views of a formatted variable:
+                # q.as_str()
+                m_view = re.match(
+                    r"^([A-Za-z_]\w*)\s*\.\s*(?:as_str|as_ref)\s*\(\s*\)$",
+                    first_bare)
+                if m_view:
+                    first_bare = m_view.group(1)
+                # A direct format! counts only when it interpolates:
+                # format!("...") with no {} is a fixed template.
+                fmt_direct = False
+                if "format!" in first:
+                    m_fmt = re.search(
+                        r'format!\s*\(\s*"([^"\\]*(?:\\.[^"\\]*)*)"', first)
+                    fmt_direct = (bool(m_fmt and "{" in m_fmt.group(1))
+                                  or taint_var is not None
+                                  or taint_src is not None)
+                dynamic = (fmt_direct
+                           or re.search(
+                               r'"\s*\+\s*|\+\s*"|'
+                               r'\.(?:to_string|to_owned)\s*\(\s*\)\s*\+',
+                               first) is not None
+                           or first_bare in ctx.formatted_asof(i))
+                if dynamic or taint_var or taint_src:
+                    out.append(ctx.hit(
+                        "SSTI001", "high",
+                        "Server-side template injection (input used as "
+                        "template)", i, _SSTI_WHY, _SSTI_FIX))
+                    break
+        return out
     else:
         sinks = _SSTI_SINKS[ctx.lang]
     for i, line in enumerate(ctx.lines, 1):
@@ -15527,7 +15581,7 @@ RULES = [
     ("LDAP001", ("js", "py", "php", "rb", "cs"), rule_LDAP001),
     ("HDR001", ("js", "py", "go", "php", "cs", "rs"), rule_HDR001),
     ("HDR002", ("js", "py", "go"), rule_HDR002),
-    ("SSTI001", ("js", "py", "go", "php", "rb"), rule_SSTI001),
+    ("SSTI001", ("js", "py", "go", "php", "rb", "rs"), rule_SSTI001),
     ("COOKIE001", ("js", "py", "php", "rs"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
     ("RAND005", ("rb",), rule_RAND005),
