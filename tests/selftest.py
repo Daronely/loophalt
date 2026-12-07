@@ -291,7 +291,7 @@ EXPECTED = {
     "ts_vuln.ts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.mts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
     "ts_vuln.cts": {"SQLI001", "SSRF001", "PATH001", "PATH002", "HDR001"},
-    "py_vuln.py": {"SEC006", "SEC001", "SEC002", "SQLI002", "CMD002", "SSRF001", "TLS001",
+    "py_vuln.py": {"SEC006", "SEC001", "SEC002", "SQLI002", "CMD002", "SSRF001", "TLS001", "TIMEOUT001",
                    "PATH001", "EVAL001", "EVAL006", "RAND002", "CRY001", "CRY002",
                    "AUTH001", "DBG001", "ERR001",
                    "DESER001", "NOSQL001", "XXE001", "REDIR001", "ZIP001",
