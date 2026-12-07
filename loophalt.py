@@ -12940,9 +12940,59 @@ def rule_RAND005(ctx):
 # TLS003 — certificate validation off via CERT_NONE & friends
 # ---------------------------------------------------------------------------
 
+def _is_lone_ok_expr(body):
+    """True when `body` is a single `Ok(...)` expression (issue #702).
+
+    String literals are blanked first so a `;` inside one cannot hide a
+    second statement. The paren opened by `Ok(` must close on the last
+    character: `Ok(a) + Ok(b)` and `Ok(x); Err(y)` are not a lone `Ok`.
+    """
+    body = _STR_LIT.sub('""', body).strip()
+    if body.endswith(";"):
+        body = body[:-1].strip()
+    if not body.startswith("Ok(") or ";" in body:
+        return False
+    depth = 0
+    for idx, ch in enumerate(body):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return idx == len(body) - 1
+    return False
+
+
+def _rs_accept_all_verifier_lines(lines):
+    """1-based lines of `verify_server_cert` fns whose body is a lone
+    `Ok(...)` — a rustls accept-anything verifier (issue #702).
+
+    `_function_spans` is comment-stripped, so a commented-out fn never
+    matches, and a verifier that does real work (a check, an `Err`, a
+    second statement) stays silent.
+    """
+    out = []
+    for name, start, end, _params in _function_spans(lines, "rs"):
+        if name != "verify_server_cert":
+            continue
+        joined = "\n".join(lines[start:end + 1])
+        brace = joined.find("{")
+        if brace < 0:
+            continue
+        body = joined[brace + 1:joined.rfind("}")]
+        body = "\n".join(
+            _strip_line_comment(ln, ("//",), "rs")
+            for ln in body.split("\n"))
+        if _is_lone_ok_expr(body):
+            out.append(start + 1)
+    return out
+
+
 def rule_TLS003(ctx):
     """Cert validation disabled via CERT_NONE / unverified context /
-    VERIFYHOST=0 / NODE_TLS_REJECT_UNAUTHORIZED=0 (TLS001's siblings)."""
+    VERIFYHOST=0 / NODE_TLS_REJECT_UNAUTHORIZED=0 (TLS001's siblings),
+    plus Rust: openssl `set_verify(SslVerifyMode::NONE)` and a rustls
+    custom verifier whose `verify_server_cert` body is a lone `Ok(...)`."""
     pats = {
         "js": [r"process\.env\.NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*"
                r"['\"]?0['\"]?",
@@ -12958,6 +13008,12 @@ def rule_TLS003(ctx):
         "rb": [r"verify\s*:\s*false",
                r"verify_mode\s*:\s*OpenSSL::SSL::VERIFY_NONE\b",
                r"ssl_verify_mode\s*:\s*OpenSSL::SSL::VERIFY_NONE\b"],
+        # Rust (issue #702): the openssl crate's explicit "accept
+        # anything" switch. The rustls half is a body check below, not a
+        # pattern: a `dangerous()` + custom-verifier install stays silent
+        # on its own, because a verifier that actually validates is
+        # legitimate — only the accept-all body is flagged.
+        "rs": [r"set_verify\s*\(\s*SslVerifyMode::NONE\b"],
     }
     why = ("CERT_NONE, unverified SSL contexts, VERIFYHOST=0 and friends "
            "switch off the check that proves you are talking to the real "
@@ -12986,6 +13042,17 @@ def rule_TLS003(ctx):
                         "TLS certificate validation disabled (CERT_NONE / unverified)",
                         line, why, fix))
                     seen_lines.add(line)
+        return findings
+    if ctx.lang == "rs":
+        findings = regex_rule(
+            ctx, "TLS003", "high",
+            "TLS certificate validation disabled (CERT_NONE / unverified)",
+            {"rs": pats["rs"]}, why, fix)
+        for lineno in _rs_accept_all_verifier_lines(ctx.lines):
+            findings.append(ctx.hit(
+                "TLS003", "high",
+                "TLS certificate validation disabled (CERT_NONE / unverified)",
+                lineno, why, fix))
         return findings
     return regex_rule(
         ctx, "TLS003", "high",
@@ -15597,7 +15664,7 @@ RULES = [
     ("COOKIE001", ("js", "py", "php", "rs"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
     ("RAND005", ("rb",), rule_RAND005),
-    ("TLS003", ("js", "py", "php", "rb"), rule_TLS003),
+    ("TLS003", ("js", "py", "php", "rb", "rs"), rule_TLS003),
     ("TLS004", ("go",), rule_TLS004),
     ("TLS005", ("cs",), rule_TLS005),
     ("CORS002", ("js", "py", "go", "php", "rb"), rule_CORS002),

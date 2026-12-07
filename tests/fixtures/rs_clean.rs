@@ -118,3 +118,20 @@ fn hash_password_safe(password: &str) -> String {
 fn hash_password_default_cost(password: &str) -> String {
     bcrypt::hash(password, bcrypt::DEFAULT_COST).unwrap() // CRY007-safe: library default
 }
+
+// TLS003 clean (issue #702): verification stays on for openssl / rustls.
+fn verified_tls() {
+    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+    builder.set_verify(SslVerifyMode::PEER);
+    let _ctx = builder.build();
+    let _connector = TlsConnector::new().unwrap(); // default verification
+}
+
+struct PinningVerifier;
+
+impl ServerCertVerifier for PinningVerifier {
+    fn verify_server_cert(&self, _end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+        // Real validation happens here; a failure is an error, never Ok.
+        Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))
+    }
+}
