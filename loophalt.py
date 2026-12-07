@@ -5766,6 +5766,30 @@ def rule_CMD007(ctx):
     return out
 
 
+def rule_CMD008(ctx):
+    """Ruby Kernel#open / bare open() with leading '|' pipe executes a shell command."""
+    out = []
+    pat = r"(?<![.\w])(?:Kernel\.)?open"
+    for i, _line in enumerate(ctx.lines, 1):
+        for m, args in _rb_call_args(ctx, i, pat):
+            first = _first_arg(args).strip()
+            if not re.match(r"^['\"]\|", first):
+                continue
+            if _rb_interp_present(first):
+                taint_var, taint_src = _rb_interp_flow(ctx, first, i)
+            else:
+                taint_var, taint_src = ctx.flow(first, i)
+            out.append(ctx.hit(
+                "CMD008", "critical",
+                "Command execution via Ruby open() pipe (CWE-78)", i,
+                CMD_WHY,
+                "Use File.open() for files, URI.open() for URLs, or "
+                "IO.popen([cmd, *args]) with an argument array instead of "
+                "Kernel#open with a leading '|'.",
+                taint=_taint_note(taint_var, taint_src, m.group(0) + "()")))
+    return out
+
+
 # ---------------------------------------------------------------------------
 # PATH — path traversal / local file inclusion
 # ---------------------------------------------------------------------------
@@ -14897,6 +14921,7 @@ RULES = [
     ("CMD005", ("rb",), rule_CMD005),
     ("CMD006", ("cs",), rule_CMD006),
     ("CMD007", ("rs",), rule_CMD007),
+    ("CMD008", ("rb",), rule_CMD008),
     ("PATH001", ("js", "py", "go", "php", "rb", "rs"), rule_PATH001),
     ("PATH002", ("js", "py", "go", "php", "rs", "cs"), rule_PATH002),
     ("PATH003", ("py",), rule_PATH003),
@@ -15053,6 +15078,7 @@ RULE_CWE = {
     # OS command injection (CWE-78).
     "CMD001": "CWE-78", "CMD002": "CWE-78", "CMD003": "CWE-78",
     "CMD004": "CWE-78", "CMD005": "CWE-78", "CMD006": "CWE-78", "CMD007": "CWE-78",
+    "CMD008": "CWE-78",
     # Path traversal / Zip Slip (CWE-22).
     "PATH001": "CWE-22", "PATH002": "CWE-22", "ZIP001": "CWE-22",
     # Predictable temporary file (CWE-377; merged into main after the
