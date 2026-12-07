@@ -177,6 +177,14 @@ public void StrongAes()
     aes.Mode = CipherMode.CBC;
     aes.IV = RandomNumberGenerator.GetBytes(16);
 }
+// CRY004 clean: a generated IV, and IV bytes built from variables
+public void VariableIv(string ivText, string ivBase64)
+{
+    using var aes = Aes.Create();
+    aes.GenerateIV();
+    aes.IV = Encoding.UTF8.GetBytes(ivText);
+    aes.IV = Convert.FromBase64String(ivBase64);
+}
 // SQLI006: the parameterised forms EF Core provides for raw SQL
 public List<User> SafeEfCore(AppDbContext db, string name)
 {
