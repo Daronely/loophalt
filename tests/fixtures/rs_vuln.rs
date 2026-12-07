@@ -177,3 +177,11 @@ async fn find_user_untrusted(collection: &mongodb::Collection<Document>) {
     let filter = doc! { "user": username };
     let _cur = collection.find(filter).await.unwrap(); // NOSQL001
 }
+
+fn hash_password_weak(password: &str) -> String {
+    bcrypt::hash(password, 4).unwrap() // CRY007
+}
+
+fn hash_password_low_cost(password: &str) -> String {
+    bcrypt::hash(password, 8).unwrap() // CRY007
+}
