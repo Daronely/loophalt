@@ -1525,6 +1525,102 @@ def _code_line(line, lang):
 _IN_STR_RE = re.compile(r"""//|/\*|\*/|["'`\\]""")
 
 
+# Cache of computed string/comment spans per line (issue #691).
+# _in_string is asked once per regex match and once per call site, so
+# a one-line minified file asks the same question thousands of times;
+# rescanning the line from position 0 for each one is quadratic in
+# line length. Spans are computed once per distinct line and reused;
+# the cache is bounded by total retained line text (files are capped
+# at 1 MB, so one file's lines always fit) and evicts oldest first.
+_STRING_SPANS_CACHE = {}
+_STRING_SPANS_BYTES = 0
+_STRING_SPANS_BUDGET = 8 * 1024 * 1024
+
+
+def _compute_string_spans(line, lang):
+    """[(start, end)] spans of string literals and comments on a line.
+
+    One linear pass with the same token state machine as _in_string,
+    so the spans answer exactly the questions _in_string answers.
+    A span (s, e) covers positions s < pos <= e: the opening quote
+    itself is code, the closing quote is still string, and a comment
+    runs to end of line. Unterminated strings and block comments run
+    to end of line.
+    """
+    spans = []
+    in_str = None
+    in_block_comment = False
+    str_start = None
+    comment_start = None
+    i = 0
+    n = len(line)
+    c_like = lang in ("js", "go", "php", "cs", "rs")
+    while i < n:
+        m = _IN_STR_RE.search(line, i)
+        if m is None:
+            break
+        j = m.start()
+        tok = m.group(0)
+        if in_block_comment:
+            if tok == "*/":
+                spans.append((comment_start, j))
+                in_block_comment = False
+            i = m.end()
+            continue
+        if in_str:
+            if tok == "\\":
+                i = j + 2
+                continue
+            if tok == in_str:
+                spans.append((str_start, j))
+                in_str = None
+            i = m.end()
+            continue
+        if c_like and tok == "//":
+            spans.append((j, n))
+            break  # rest of the line is a comment
+        if c_like and tok == "/*":
+            in_block_comment = True
+            comment_start = j
+            i = m.end()
+            continue
+        if tok in "\"'`":
+            if tok == "'" and lang == "rs" \
+                    and not _rs_char_literal(line, j):
+                pass  # Rust lifetime (e.g. &'static): not a string
+            else:
+                in_str = tok
+                str_start = j
+        i = m.end()
+    if in_str is not None:
+        spans.append((str_start, n))
+    if in_block_comment:
+        spans.append((comment_start, n))
+    return spans
+
+
+def _string_spans(line, lang):
+    """(starts, ends) of the string/comment spans on a line, cached.
+
+    The cached value is a pair of tuples so _in_string can binary
+    search it without rebuilding a list per query.
+    """
+    global _STRING_SPANS_BYTES
+    key = (line, lang)
+    hit = _STRING_SPANS_CACHE.get(key)
+    if hit is not None:
+        return hit
+    spans = _compute_string_spans(line, lang)
+    value = (tuple(s for s, _e in spans), tuple(e for _s, e in spans))
+    _STRING_SPANS_CACHE[key] = value
+    _STRING_SPANS_BYTES += len(line)
+    while (_STRING_SPANS_BYTES > _STRING_SPANS_BUDGET
+           and _STRING_SPANS_CACHE):
+        old_key, _old = _STRING_SPANS_CACHE.popitem(last=False)
+        _STRING_SPANS_BYTES -= len(old_key[0])
+    return value
+
+
 def _in_string(line, pos, lang=None):
     """True if pos lies inside a quoted string on this line.
 
@@ -1534,44 +1630,14 @@ def _in_string(line, pos, lang=None):
     it must not taint a variable. For js/go/php, a `//` or `/* */`
     comment before pos also counts: an apostrophe inside a comment
     must not flip the quote state and hide a later assignment.
+
+    The quote state is answered from the line's string/comment spans
+    (computed once per line, issue #691) instead of rescanning the
+    line from position 0 on every call.
     """
-    in_str = None
-    in_block_comment = False
-    i = 0
-    c_like = lang in ("js", "go", "php", "cs", "rs")
-    while i < pos:
-        m = _IN_STR_RE.search(line, i)
-        if m is None or m.start() >= pos:
-            break
-        j = m.start()
-        tok = m.group(0)
-        if in_block_comment:
-            if tok == "*/":
-                in_block_comment = False
-            i = m.end()
-            continue
-        if in_str:
-            if tok == "\\":
-                i = j + 2
-                continue
-            if tok == in_str:
-                in_str = None
-            i = m.end()
-            continue
-        if c_like and tok == "//":
-            return True  # rest of the line is a comment
-        if c_like and tok == "/*":
-            in_block_comment = True
-            i = m.end()
-            continue
-        if tok in "\"'`":
-            if tok == "'" and lang == "rs" \
-                    and not _rs_char_literal(line, j):
-                pass  # Rust lifetime (e.g. &'static): not a string
-            else:
-                in_str = tok
-        i = m.end()
-    return in_str is not None or in_block_comment
+    starts, ends = _string_spans(line, lang)
+    idx = bisect.bisect_left(starts, pos) - 1
+    return idx >= 0 and pos <= ends[idx]
 
 
 def _assign_match(code, pat, lang=None):
@@ -12928,9 +12994,59 @@ def rule_RAND005(ctx):
 # TLS003 — certificate validation off via CERT_NONE & friends
 # ---------------------------------------------------------------------------
 
+def _is_lone_ok_expr(body):
+    """True when `body` is a single `Ok(...)` expression (issue #702).
+
+    String literals are blanked first so a `;` inside one cannot hide a
+    second statement. The paren opened by `Ok(` must close on the last
+    character: `Ok(a) + Ok(b)` and `Ok(x); Err(y)` are not a lone `Ok`.
+    """
+    body = _STR_LIT.sub('""', body).strip()
+    if body.endswith(";"):
+        body = body[:-1].strip()
+    if not body.startswith("Ok(") or ";" in body:
+        return False
+    depth = 0
+    for idx, ch in enumerate(body):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return idx == len(body) - 1
+    return False
+
+
+def _rs_accept_all_verifier_lines(lines):
+    """1-based lines of `verify_server_cert` fns whose body is a lone
+    `Ok(...)` — a rustls accept-anything verifier (issue #702).
+
+    `_function_spans` is comment-stripped, so a commented-out fn never
+    matches, and a verifier that does real work (a check, an `Err`, a
+    second statement) stays silent.
+    """
+    out = []
+    for name, start, end, _params in _function_spans(lines, "rs"):
+        if name != "verify_server_cert":
+            continue
+        joined = "\n".join(lines[start:end + 1])
+        brace = joined.find("{")
+        if brace < 0:
+            continue
+        body = joined[brace + 1:joined.rfind("}")]
+        body = "\n".join(
+            _strip_line_comment(ln, ("//",), "rs")
+            for ln in body.split("\n"))
+        if _is_lone_ok_expr(body):
+            out.append(start + 1)
+    return out
+
+
 def rule_TLS003(ctx):
     """Cert validation disabled via CERT_NONE / unverified context /
-    VERIFYHOST=0 / NODE_TLS_REJECT_UNAUTHORIZED=0 (TLS001's siblings)."""
+    VERIFYHOST=0 / NODE_TLS_REJECT_UNAUTHORIZED=0 (TLS001's siblings),
+    plus Rust: openssl `set_verify(SslVerifyMode::NONE)` and a rustls
+    custom verifier whose `verify_server_cert` body is a lone `Ok(...)`."""
     pats = {
         "js": [r"process\.env\.NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*"
                r"['\"]?0['\"]?",
@@ -12946,6 +13062,12 @@ def rule_TLS003(ctx):
         "rb": [r"verify\s*:\s*false",
                r"verify_mode\s*:\s*OpenSSL::SSL::VERIFY_NONE\b",
                r"ssl_verify_mode\s*:\s*OpenSSL::SSL::VERIFY_NONE\b"],
+        # Rust (issue #702): the openssl crate's explicit "accept
+        # anything" switch. The rustls half is a body check below, not a
+        # pattern: a `dangerous()` + custom-verifier install stays silent
+        # on its own, because a verifier that actually validates is
+        # legitimate — only the accept-all body is flagged.
+        "rs": [r"set_verify\s*\(\s*SslVerifyMode::NONE\b"],
     }
     why = ("CERT_NONE, unverified SSL contexts, VERIFYHOST=0 and friends "
            "switch off the check that proves you are talking to the real "
@@ -12974,6 +13096,17 @@ def rule_TLS003(ctx):
                         "TLS certificate validation disabled (CERT_NONE / unverified)",
                         line, why, fix))
                     seen_lines.add(line)
+        return findings
+    if ctx.lang == "rs":
+        findings = regex_rule(
+            ctx, "TLS003", "high",
+            "TLS certificate validation disabled (CERT_NONE / unverified)",
+            {"rs": pats["rs"]}, why, fix)
+        for lineno in _rs_accept_all_verifier_lines(ctx.lines):
+            findings.append(ctx.hit(
+                "TLS003", "high",
+                "TLS certificate validation disabled (CERT_NONE / unverified)",
+                lineno, why, fix))
         return findings
     return regex_rule(
         ctx, "TLS003", "high",
@@ -15585,7 +15718,7 @@ RULES = [
     ("COOKIE001", ("js", "py", "php", "rs"), rule_COOKIE001),
     ("RAND004", ("php",), rule_RAND004),
     ("RAND005", ("rb",), rule_RAND005),
-    ("TLS003", ("js", "py", "php", "rb"), rule_TLS003),
+    ("TLS003", ("js", "py", "php", "rb", "rs"), rule_TLS003),
     ("TLS004", ("go",), rule_TLS004),
     ("TLS005", ("cs",), rule_TLS005),
     ("CORS002", ("js", "py", "go", "php", "rb"), rule_CORS002),
@@ -16315,18 +16448,60 @@ _SKIP_RE = re.compile(r"loophalt\s*:\s*(?:skip|ignore)\b(.*)",
 _RULE_ID_TOKEN = re.compile(r"[A-Z]{2,}(?:_[A-Z0-9]+)+|[A-Z]{2,}[0-9]+")
 
 
+# Cache of parsed loophalt skip markers per line (issue #691):
+# _suppressed() runs once per finding, and a minified line carries
+# thousands of findings, so re-running the skip regex over the whole
+# line for each one is quadratic in line length. The marker parse
+# depends only on the line, so it is computed once and reused;
+# bounded by total retained line text like the string-spans cache.
+_SKIP_INFO_CACHE = {}
+_SKIP_INFO_BYTES = 0
+_SKIP_INFO_BUDGET = 8 * 1024 * 1024
+_SKIP_INFO_MISS = object()
+
+
+def _skip_info(line):
+    """(bare, ids, start) for the loophalt skip marker on a line.
+
+    None when the line carries no marker. `bare` is True when the
+    marker names no rule list ("loophalt: skip" silences every rule
+    on the line); `ids` is the set of rule ids the marker names, or
+    None when it names none (a free-text reason only, which also
+    silences the line); `start` is the marker's offset, for the
+    above-line comment-only check.
+    """
+    global _SKIP_INFO_BYTES
+    info = _SKIP_INFO_CACHE.get(line, _SKIP_INFO_MISS)
+    if info is not _SKIP_INFO_MISS:
+        return info
+    m = _SKIP_RE.search(line)
+    if not m:
+        info = None
+    else:
+        rest = m.group(1).strip().lstrip("=").strip()
+        if not rest:
+            info = (True, None, m.start())
+        else:
+            ids = {t.upper() for t in _RULE_ID_TOKEN.findall(rest)}
+            info = (False, ids or None, m.start())
+    _SKIP_INFO_CACHE[line] = info
+    _SKIP_INFO_BYTES += len(line)
+    while (_SKIP_INFO_BYTES > _SKIP_INFO_BUDGET
+           and _SKIP_INFO_CACHE):
+        old_line, _old = _SKIP_INFO_CACHE.popitem(last=False)
+        _SKIP_INFO_BYTES -= len(old_line)
+    return info
+
+
 def _suppressed(line, rule_id):
     """True when the line carries a loophalt skip/ignore comment that
     covers this rule."""
-    m = _SKIP_RE.search(line)
-    if not m:
+    info = _skip_info(line)
+    if info is None:
         return False
-    rest = m.group(1).strip().lstrip("=").strip()
-    if not rest:
-        return True  # bare skip/ignore silences every rule on the line
-    ids = {t.upper() for t in _RULE_ID_TOKEN.findall(rest)}
-    if not ids:
-        return True  # free-text reason only ("ignore, because ...")
+    bare, ids, _start = info
+    if bare or ids is None:
+        return True  # bare skip/ignore, or a free-text reason only
     return rule_id.upper() in ids
 
 
@@ -16340,10 +16515,11 @@ def _above_line_suppressed(line, rule_id):
     trailing suppression on a code line silences that line only --
     without this check it leaked onto the next line's findings,
     silently hiding real findings on consecutive lines."""
-    m = _SKIP_RE.search(line)
-    if not m:
+    info = _skip_info(line)
+    if info is None:
         return False
-    prefix = line[:m.start()].strip()
+    _bare, _ids, start = info
+    prefix = line[:start].strip()
     if prefix.strip("#/* \t-<>!"):
         return False
     return _suppressed(line, rule_id)

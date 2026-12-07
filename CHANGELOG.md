@@ -597,6 +597,22 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Performance
 
+- **Minified lines packed with sinks scan ~20x faster (fixes #691)**
+  — an 860 KB one-line JS file of sink calls on tainted values took
+  ~40 s and now takes ~2 s on the same machine, with findings
+  byte-identical on the full fixture corpus. Two rescans-per-question
+  are now computed once per line: `_in_string` rescanned the line
+  from position 0 for every regex match and call site (quadratic in
+  line length), so it now answers from the line's string/comment
+  spans, computed once and cached (a differential check over ~50K
+  positions confirms the spans answer exactly like the old scan);
+  and `_suppressed` re-ran the skip-marker regex over the whole line
+  for every finding, so the marker is now parsed once per line and
+  reused. A benchmark fixture
+  `tests/fixtures/js_minified_sinks.js` (regenerate with
+  `scripts/gen_minified_fixture.py`) holds the sink-packed line and
+  its findings are pinned by `TestIssue691LongLines` in selftest.
+
 - **Interprocedural taint no longer super-linear in function count
   (fixes #393)** — `_interproc_facts` re-collected every function's
   call sites by rescanning the whole file on every fixpoint round,

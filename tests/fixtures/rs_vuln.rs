@@ -210,3 +210,18 @@ fn render_user_template() {
         &context,
     ).unwrap();
 }
+
+// TLS003 (issue #702): certificate verification disabled (openssl / rustls).
+fn insecure_tls() {
+    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
+    builder.set_verify(SslVerifyMode::NONE); // TLS003
+    let _ctx = builder.build();
+}
+
+struct AcceptAllVerifier;
+
+impl ServerCertVerifier for AcceptAllVerifier {
+    fn verify_server_cert(&self, _end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> { // TLS003 (accept-all body)
+        Ok(ServerCertVerified::assertion())
+    }
+}

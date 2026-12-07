@@ -100,7 +100,7 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | COOKIE001 | CWE-614 | js,py,php,rs |
 | RAND004 | CWE-338 | php |
 | RAND005 | CWE-338 | rb |
-| TLS003 | CWE-295 | js,py,php,rb |
+| TLS003 | CWE-295 | js,py,php,rb,rs |
 | TLS004 | CWE-295 | go |
 | TLS005 | CWE-295 | cs |
 | CORS002 | CWE-942 | js,py,go,php,rb |

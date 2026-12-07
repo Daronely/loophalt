@@ -373,7 +373,7 @@ EXPECTED = {
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001", "XXE001", "TLS002"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
-                   "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
+                   "SQLI007", "CMD007", "TLS001", "TLS003", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001", "CRY007",
                    "SSTI001"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
@@ -491,7 +491,8 @@ PINNED_MATRIX = {
     ("TIMEOUT001", "py"), ("TIMEOUT001", "rb"), ("TIMEOUT001", "rs"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
     ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "cs"), ("TLS002", "go"), ("TLS002", "js"),
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
-    ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
+    ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS003", "rs"),
+    ("TLS004", "go"),
     ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "cs"), ("UPL001", "go"), ("UPL001", "js"),
     ("UPL001", "php"), ("UPL001", "py"), ("UPL001", "rb"), ("XPATH001", "js"), ("XPATH001", "php"),
     ("XPATH001", "py"), ("XPATH001", "rb"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
@@ -912,6 +913,71 @@ class TestFixtures(unittest.TestCase):
                         f"TIMEOUT001 missing from fixture lines {sorted(expected_lines - hits)}")
         self.assertEqual({f["severity"] for f in findings
                           if f["rule_id"] == "TIMEOUT001"}, {"medium"})
+
+    def test_tls003_rust(self):
+        """TLS003 (issue #702): Rust certificate verification disabled
+        fires on openssl `set_verify(SslVerifyMode::NONE)` and on a
+        rustls custom verifier whose `verify_server_cert` body is a lone
+        `Ok(...)`, while `set_verify(SslVerifyMode::PEER)`, a default
+        `TlsConnector`, a `dangerous()` + custom-verifier install on its
+        own, a verifier whose body returns `Err`, and a verifier that
+        checks the chain before returning `Ok` stay silent. The finding
+        for the accept-all verifier lands on the `fn` line."""
+        code = (
+            "use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};\n"  # 1
+            "fn main() {\n"                                                 # 2
+            "    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();\n"  # 3
+            "    builder.set_verify(SslVerifyMode::NONE);\n"                # 4 TLS003
+            "    builder.set_verify(SslVerifyMode::PEER);\n"                # 5 silent
+            "    let _ctx = builder.build();\n"                             # 6
+            "    let _connector = TlsConnector::new().unwrap();\n"          # 7 silent
+            "    let _danger = ClientConfig::builder().dangerous().with_custom_certificate_verifier(Arc::new(AcceptAllVerifier));\n"  # 8 silent (install alone)
+            "}\n"                                                           # 9
+            "struct AcceptAllVerifier;\n"                                   # 10
+            "impl ServerCertVerifier for AcceptAllVerifier {\n"            # 11
+            "    fn verify_server_cert(&self, _end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {\n"  # 12 TLS003
+            "        Ok(ServerCertVerified::assertion())\n"                 # 13
+            "    }\n"                                                       # 14
+            "}\n"                                                           # 15
+            "struct PinningVerifier;\n"                                     # 16
+            "impl ServerCertVerifier for PinningVerifier {\n"              # 17
+            "    fn verify_server_cert(&self, _end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {\n"  # 18 silent (Err body)
+            "        Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))\n"  # 19
+            "    }\n"                                                       # 20
+            "}\n"                                                           # 21
+            "struct CheckingVerifier;\n"                                   # 22
+            "impl ServerCertVerifier for CheckingVerifier {\n"             # 23
+            "    fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {\n"  # 24 silent (check + Ok)
+            "        verify_chain(end_entity)?;\n"                         # 25
+            "        Ok(ServerCertVerified::assertion())\n"                 # 26
+            "    }\n"                                                       # 27
+            "}\n"                                                           # 28
+        )
+        findings = self._scan_source(code, ".rs")
+        by_rule = {}
+        for f in findings:
+            by_rule.setdefault(f["rule_id"], []).append(f["line"])
+        self.assertEqual(sorted(by_rule.get("TLS003", [])), [4, 12])
+        flagged = {line for lines in by_rule.values() for line in lines}
+        self.assertFalse(flagged & {1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 13,
+                                    14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                    23, 24, 25, 26, 27, 28},
+                         f"clean lines flagged: {by_rule}")
+        # Fixture lines for the openssl switch and the accept-all
+        # verifier must fire on their own lines.
+        _code, findings = scan(os.path.join(FIX, "rs_vuln.rs"))
+        hits = {f["line"] for f in findings if f["rule_id"] == "TLS003"}
+        with open(os.path.join(FIX, "rs_vuln.rs"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        vuln_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "set_verify(SslVerifyMode::NONE)" in line
+            or "fn verify_server_cert" in line
+        }
+        self.assertTrue(vuln_lines.issubset(hits),
+                        f"TLS003 missing from fixture lines {sorted(vuln_lines - hits)}")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "TLS003"}, {"high"})
 
     def test_ruby_path001(self):
         """PATH001 (issue #206): Ruby file sinks fire on a tainted path
@@ -13839,6 +13905,104 @@ class TestIssue489FormattedSitesLongLine(unittest.TestCase):
                 self.assertEqual(
                     loophalt._formatted_sites([line], lang),
                     [(expected, 0)])
+
+
+class TestIssue691LongLines(unittest.TestCase):
+    """Issue #691: a minified line packed with sink call sites must
+    scan fast. _in_string rescanned the line from position 0 for
+    every match and _suppressed re-ran the skip regex over the whole
+    line for every finding, so an 860 KB one-line file of sink calls
+    took ~40 s; with the string spans and the skip marker computed
+    once per line it scans in ~2 s, with identical findings."""
+
+    # Findings on the issue #691 fixture, pinned per rule (all on the
+    # single long line, line 7). This is the raw scan_file count: the
+    # CLI later dedupes same-line findings that share snippet/taint
+    # (SQLI001's 906 call sites collapse to 1 there), but the raw scan
+    # pins one finding per sink call.
+    EXPECTED_SINKS_COUNTS = {
+        "CMD001": 1811, "CRY007": 1, "EVAL001": 1, "EVAL002": 1,
+        "JWT002": 1, "REDIR001": 1, "REDIR002": 1, "SQLI001": 906,
+        "SSRF001": 1, "XSS001": 1, "XSS002": 1,
+    }
+
+    def test_minified_sinks_fixture_fast(self):
+        sys.path.insert(0, ROOT)
+        import loophalt
+        path = os.path.join(FIX, "js_minified_sinks.js")
+        self.assertLess(os.path.getsize(path), 1024 * 1024,
+                        "fixture must stay under the 1 MB default cap")
+        start = time.monotonic()
+        findings = loophalt.scan_file(path)
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 10.0,
+                        "an 860 KB one-line file of sink calls must "
+                        "scan in under 10 s (was ~40 s before the fix)")
+        counts = {}
+        for f in findings:
+            counts[f.rule_id] = counts.get(f.rule_id, 0) + 1
+        self.assertEqual(counts, self.EXPECTED_SINKS_COUNTS,
+                         "the perf work must not add or drop findings")
+        self.assertTrue(all(f.line == 7 for f in findings),
+                        "every fixture finding is on the long line")
+
+    def test_in_string_positions(self):
+        """_in_string must match the old from-position-0 scan exactly:
+        the opening quote is code, the closing quote is still string,
+        escapes skip the next character, // and /* */ comments count
+        for C-like languages, and unterminated strings run to EOL."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        # (line, lang, pos, expected)
+        cases = [
+            ('x = "abc"; y = 1', "js", 5, True),   # inside string
+            ('x = "abc"; y = 1', "js", 3, False),  # opening quote
+            ('x = "abc"; y = 1', "js", 8, True),   # closing quote
+            ('x = "abc"; y = 1', "js", 9, False),  # past the string
+            ("x = 'it\\'s'; y", "js", 7, True),   # escaped quote
+            ("x = 'it\\'s'; y", "js", 11, False),  # after the string
+            ('x = 1; // "quoted"', "js", 12, True),  # in // comment
+            ('x = 1; // "quoted"', "js", 7, False),  # the // itself
+            ('x = /* "q" */ 1;', "js", 9, True),   # in /* */ comment
+            ('x = /* "q" */ 1;', "js", 15, False),  # past the comment
+            ('x = "unterminated', "js", 10, True),  # runs to EOL
+            ('x = "unterminated', "js", 4, False),  # opening quote
+            ('x = "a"; # "q"', "py", 11, False),  # # is not a comment
+            ("x = 'a'; y = \"b\"", "py", 5, True),   # single quotes
+            ("x = 'a'; y = \"b\"", "py", 14, True),  # double quotes
+            ("let s = &'static x;", "rs", 10, False),  # lifetime
+            ("let c = 'x';", "rs", 10, True),  # char literal
+        ]
+        for line, lang, pos, expected in cases:
+            with self.subTest(line=line, lang=lang, pos=pos):
+                self.assertEqual(loophalt._in_string(line, pos, lang),
+                                 expected)
+
+    def test_suppressed_fast_on_long_line(self):
+        """_suppressed must stay fast on a long line with no marker,
+        and must still honour a marker at the end of a long line."""
+        sys.path.insert(0, ROOT)
+        import loophalt
+        plain = 'x = "' + "a" * 500000 + '"; eval(y)\n'
+        start = time.monotonic()
+        for _ in range(200):
+            self.assertFalse(loophalt._suppressed(plain, "EVAL001"))
+        self.assertLess(time.monotonic() - start, 2.0,
+                        "200 skip checks on a 500 KB line with no "
+                        "marker must be fast")
+        marked = ('x = "' + "a" * 500000 + '"; eval(y)  '
+                  '# loophalt: skip EVAL001\n')
+        self.assertTrue(loophalt._suppressed(marked, "EVAL001"))
+        self.assertFalse(loophalt._suppressed(marked, "CMD001"))
+        bare = ('x = "' + "a" * 500000 + '"; eval(y)  '
+                '# loophalt: ignore\n')
+        self.assertTrue(loophalt._suppressed(bare, "EVAL001"))
+        self.assertTrue(loophalt._suppressed(bare, "CMD001"))
+        self.assertTrue(
+            loophalt._above_line_suppressed(
+                "# loophalt: skip EVAL001\n", "EVAL001"))
+        self.assertFalse(
+            loophalt._above_line_suppressed(marked, "EVAL001"))
 
 
 class TestIssue580Bind001RubyHost(unittest.TestCase):
