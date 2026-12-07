@@ -373,7 +373,7 @@ EXPECTED = {
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001", "XXE001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
-                   "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
+                   "SQLI007", "CMD007", "TLS001", "TLS003", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001", "CRY007"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
                         "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
@@ -397,7 +397,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-07 against current main (364 of 377 supported pairs).
+# 2026-12-07 against current main (365 of 378 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -490,7 +490,8 @@ PINNED_MATRIX = {
     ("TIMEOUT001", "py"), ("TIMEOUT001", "rb"), ("TIMEOUT001", "rs"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
     ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "go"), ("TLS002", "js"),
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
-    ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
+    ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS003", "rs"),
+    ("TLS004", "go"),
     ("TLS005", "cs"), ("TMO001", "go"), ("UPL001", "cs"), ("UPL001", "go"), ("UPL001", "js"),
     ("UPL001", "php"), ("UPL001", "py"), ("UPL001", "rb"), ("XPATH001", "js"), ("XPATH001", "php"),
     ("XPATH001", "py"), ("XPATH001", "rb"), ("XSS001", "js"), ("XSS002", "js"), ("XSS003", "js"),
@@ -911,6 +912,71 @@ class TestFixtures(unittest.TestCase):
                         f"TIMEOUT001 missing from fixture lines {sorted(expected_lines - hits)}")
         self.assertEqual({f["severity"] for f in findings
                           if f["rule_id"] == "TIMEOUT001"}, {"medium"})
+
+    def test_tls003_rust(self):
+        """TLS003 (issue #702): Rust certificate verification disabled
+        fires on openssl `set_verify(SslVerifyMode::NONE)` and on a
+        rustls custom verifier whose `verify_server_cert` body is a lone
+        `Ok(...)`, while `set_verify(SslVerifyMode::PEER)`, a default
+        `TlsConnector`, a `dangerous()` + custom-verifier install on its
+        own, a verifier whose body returns `Err`, and a verifier that
+        checks the chain before returning `Ok` stay silent. The finding
+        for the accept-all verifier lands on the `fn` line."""
+        code = (
+            "use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};\n"  # 1
+            "fn main() {\n"                                                 # 2
+            "    let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();\n"  # 3
+            "    builder.set_verify(SslVerifyMode::NONE);\n"                # 4 TLS003
+            "    builder.set_verify(SslVerifyMode::PEER);\n"                # 5 silent
+            "    let _ctx = builder.build();\n"                             # 6
+            "    let _connector = TlsConnector::new().unwrap();\n"          # 7 silent
+            "    let _danger = ClientConfig::builder().dangerous().with_custom_certificate_verifier(Arc::new(AcceptAllVerifier));\n"  # 8 silent (install alone)
+            "}\n"                                                           # 9
+            "struct AcceptAllVerifier;\n"                                   # 10
+            "impl ServerCertVerifier for AcceptAllVerifier {\n"            # 11
+            "    fn verify_server_cert(&self, _end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {\n"  # 12 TLS003
+            "        Ok(ServerCertVerified::assertion())\n"                 # 13
+            "    }\n"                                                       # 14
+            "}\n"                                                           # 15
+            "struct PinningVerifier;\n"                                     # 16
+            "impl ServerCertVerifier for PinningVerifier {\n"              # 17
+            "    fn verify_server_cert(&self, _end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {\n"  # 18 silent (Err body)
+            "        Err(rustls::Error::InvalidCertificate(rustls::CertificateError::UnknownIssuer))\n"  # 19
+            "    }\n"                                                       # 20
+            "}\n"                                                           # 21
+            "struct CheckingVerifier;\n"                                   # 22
+            "impl ServerCertVerifier for CheckingVerifier {\n"             # 23
+            "    fn verify_server_cert(&self, end_entity: &CertificateDer<'_>, _intermediates: &[CertificateDer<'_>], _server_name: &ServerName<'_>, _ocsp_response: &[u8], _now: UnixTime) -> Result<ServerCertVerified, rustls::Error> {\n"  # 24 silent (check + Ok)
+            "        verify_chain(end_entity)?;\n"                         # 25
+            "        Ok(ServerCertVerified::assertion())\n"                 # 26
+            "    }\n"                                                       # 27
+            "}\n"                                                           # 28
+        )
+        findings = self._scan_source(code, ".rs")
+        by_rule = {}
+        for f in findings:
+            by_rule.setdefault(f["rule_id"], []).append(f["line"])
+        self.assertEqual(sorted(by_rule.get("TLS003", [])), [4, 12])
+        flagged = {line for lines in by_rule.values() for line in lines}
+        self.assertFalse(flagged & {1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 13,
+                                    14, 15, 16, 17, 18, 19, 20, 21, 22,
+                                    23, 24, 25, 26, 27, 28},
+                         f"clean lines flagged: {by_rule}")
+        # Fixture lines for the openssl switch and the accept-all
+        # verifier must fire on their own lines.
+        _code, findings = scan(os.path.join(FIX, "rs_vuln.rs"))
+        hits = {f["line"] for f in findings if f["rule_id"] == "TLS003"}
+        with open(os.path.join(FIX, "rs_vuln.rs"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        vuln_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "set_verify(SslVerifyMode::NONE)" in line
+            or "fn verify_server_cert" in line
+        }
+        self.assertTrue(vuln_lines.issubset(hits),
+                        f"TLS003 missing from fixture lines {sorted(vuln_lines - hits)}")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "TLS003"}, {"high"})
 
     def test_ruby_path001(self):
         """PATH001 (issue #206): Ruby file sinks fire on a tainted path
