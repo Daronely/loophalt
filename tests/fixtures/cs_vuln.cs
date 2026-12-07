@@ -244,3 +244,11 @@ public async Task<string> FetchNoTimeout(string url)
     var http = new HttpClient(); // TIMEOUT001
     return await http.GetStringAsync(url);
 }
+
+public XmlNode LookupUserXpath(HttpRequest req)
+{
+    var name = req.Query["name"];
+    var doc = new XmlDocument();
+    doc.Load("users.xml");
+    return doc.SelectSingleNode("//user[name='" + name + "']"); // XPATH001
+}
