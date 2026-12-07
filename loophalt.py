@@ -156,7 +156,10 @@ VERSION = "1.4.0"
 # (issue #476), so previously silent user-controlled URLs in
 # GetAsync / reqwest::get and friends are now reported and caches need
 # rescanning.
-CACHE_VERSION = 48
+# v49: TIMEOUT001 now checks Rust reqwest calls (issue #692), so
+# previously silent reqwest calls with no timeout are now reported and
+# caches need rescanning.
+CACHE_VERSION = 49
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -13932,9 +13935,188 @@ def rule_SSH001(ctx):
     )
 
 
+def _rs_statement_text(code_lines, start):
+    """Text of the Rust statement starting on 1-based line `start`:
+    that line plus continuation lines until the first ';' outside a
+    string literal (cap 12 lines, so a pathological file cannot blow
+    up the scan). Used to see a `.timeout(...)` chained on a later
+    line than the call that opens the statement."""
+    parts = []
+    for j in range(start - 1, min(len(code_lines), start + 11)):
+        parts.append(code_lines[j])
+        # A ';' inside a string literal does not end the statement.
+        stripped = re.sub(r'"(?:[^"\\]|\\.)*"', '""', code_lines[j])
+        if ";" in stripped:
+            break
+    return "\n".join(parts)
+
+
 def rule_TIMEOUT001(ctx):
-    """HTTP client call with no timeout (Python requests / Ruby HTTParty)."""
+    """HTTP client call with no timeout (Python requests / Ruby HTTParty / Rust reqwest)."""
     out = []
+    if ctx.lang == "rs":
+        # Rust (issue #692): reqwest sets no default timeout either, so
+        # a stalled server hangs the calling task forever, piling up
+        # tasks/threads until the service stops responding. Sinks are
+        # the reqwest::get/post/... free functions (no timeout can be
+        # attached to the global client at all), .get/post/... calls on
+        # a variable bound from Client::new() or from a
+        # Client::builder() chain, and inline
+        # Client::new().<verb>(...) chains. A builder chain with
+        # .timeout(...) anywhere on it is the safe idiom and silences
+        # both the builder and requests on that client, as does a
+        # per-request .timeout(...) on the request chain. A builder
+        # chain with no .timeout(...) is flagged at the builder line
+        # itself, so a timeout-less client is reported even when it
+        # never makes a request. The whole branch is gated on the file
+        # mentioning reqwest, so another crate's Client::new() with a
+        # .get() method cannot false-positive.
+        if not any("reqwest" in line for line in ctx.lines):
+            return out
+        code_lines = [_code_line(line, "rs") for line in ctx.lines]
+        verbs = r"(get|post|put|delete|head|patch)"
+        # Client variables: bound from Client::new() (never has a
+        # timeout) or from a Client::builder() chain (safe iff the
+        # chain calls .timeout(...)). Mirrors the SSRF001 receiver
+        # collection, including the `let c: Client = ...` annotation
+        # form; the (?<![\w:]) guard keeps another crate's
+        # `foo::Client::new()` out.
+        safe_clients, unsafe_clients = set(), set()
+        for i, line in enumerate(code_lines, 1):
+            m = re.search(
+                r"(?<![A-Za-z0-9_:])([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*"
+                r"(?<![\w:])(?:reqwest::)?Client::new\s*\(", line)
+            if m:
+                # An inline chain (Client::new().get(...)) binds a
+                # response, not a client — the chain itself is the
+                # sink, handled below.
+                if not re.search(
+                        r"Client::new\s*\(\s*\)\s*\.\s*" + verbs,
+                        _rs_statement_text(code_lines, i)):
+                    unsafe_clients.add(m.group(1))
+                continue
+            m = re.search(
+                r"(?<![A-Za-z0-9_:])([A-Za-z_]\w*)\s*(?::[^=]+)?=\s*"
+                r"(?<![\w:])(?:reqwest::)?Client::builder\s*\(", line)
+            if m:
+                stmt = _rs_statement_text(code_lines, i)
+                if re.search(r"\.timeout\s*\(", stmt):
+                    safe_clients.add(m.group(1))
+                else:
+                    unsafe_clients.add(m.group(1))
+        for i, line in enumerate(code_lines, 1):
+            # A builder chain with no .timeout(...) anywhere on it.
+            m = re.search(
+                r"(?<![\w:])(?:reqwest::)?Client::builder\s*\(", line)
+            if m and not _in_string(line, m.start(), "rs"):
+                if not re.search(
+                        r"\.timeout\s*\(",
+                        _rs_statement_text(code_lines, i)):
+                    out.append(ctx.hit(
+                        "TIMEOUT001", "medium",
+                        "reqwest Client builder without a timeout", i,
+                        "A reqwest client built with no timeout hangs "
+                        "forever on a stalled connection, piling up "
+                        "tasks/threads until the service stops "
+                        "responding. reqwest sets no default timeout.",
+                        "Configure a timeout on the builder, e.g. "
+                        ".timeout(Duration::from_secs(10)), sized to "
+                        "the slowest legitimate response."))
+            # A reqwest::get/post/... free function: no timeout can be
+            # attached to the global client, so every call is a sink.
+            for m in re.finditer(r"reqwest::" + verbs + r"\s*\(", line):
+                if _in_string(line, m.start(), "rs"):
+                    continue
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "reqwest call without a timeout", i,
+                    "A reqwest call with no timeout can hang forever "
+                    "on a stalled connection, piling up "
+                    "tasks/threads until the service stops responding. "
+                    "The reqwest free functions use a client with no "
+                    "default timeout.",
+                    "Build a client with a timeout instead, e.g. "
+                    "Client::builder().timeout(Duration::from_secs(10))"
+                    ".build(), and call .get(...) on it."))
+            # An inline Client::new().<verb>(...) chain, and a verb
+            # call on a client variable — both silent when the request
+            # chain itself carries a .timeout(...).
+            for m in re.finditer(
+                    r"(?<![\w:])(?:reqwest::)?Client::new\s*\(\s*\)"
+                    r"\s*\.\s*" + verbs + r"\s*\(", line):
+                if _in_string(line, m.start(), "rs"):
+                    continue
+                if re.search(r"\.timeout\s*\(",
+                             _rs_statement_text(code_lines, i)):
+                    continue
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "reqwest client call without a timeout", i,
+                    "A reqwest client call with no timeout can hang "
+                    "forever on a stalled connection, piling up "
+                    "tasks/threads until the service stops responding. "
+                    "reqwest sets no default timeout.",
+                    "Pass a per-request timeout, e.g. "
+                    ".timeout(Duration::from_secs(5)), or build the "
+                    "client with one."))
+            for m in re.finditer(
+                    r"\b([A-Za-z_]\w*)\." + verbs + r"\s*\(", line):
+                recv = m.group(1)
+                if recv not in unsafe_clients:
+                    continue
+                if _in_string(line, m.start(), "rs"):
+                    continue
+                if re.search(r"\.timeout\s*\(",
+                             _rs_statement_text(code_lines, i)):
+                    continue
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "reqwest client call without a timeout", i,
+                    "A reqwest client call with no timeout can hang "
+                    "forever on a stalled connection, piling up "
+                    "tasks/threads until the service stops responding. "
+                    "reqwest sets no default timeout.",
+                    "Pass a per-request timeout, e.g. "
+                    ".timeout(Duration::from_secs(5)), or build the "
+                    "client with one."))
+            # A verb on its own continuation line (rustfmt style):
+            # `.get(url)` with the receiver on the previous line.
+            m = re.search(r"\.\s*" + verbs + r"\s*\(", line)
+            if m and line[:m.start()].strip() == "":
+                if _in_string(line, m.start(), "rs"):
+                    continue
+                recv, inline_new = None, False
+                for j in range(i - 2, max(i - 7, -1), -1):
+                    prev = code_lines[j]
+                    if not prev.strip():
+                        continue
+                    if re.search(r"[;{}]\s*$", prev):
+                        break
+                    if re.search(
+                            r"(?<![\w:])(?:reqwest::)?Client::new"
+                            r"\s*\(\s*\)\s*$", prev):
+                        inline_new = True
+                        break
+                    m2 = re.search(r"([A-Za-z_]\w*)\s*$", prev)
+                    if m2:
+                        recv = m2.group(1)
+                    break
+                if recv not in unsafe_clients and not inline_new:
+                    continue
+                if re.search(r"\.timeout\s*\(",
+                             _rs_statement_text(code_lines, i)):
+                    continue
+                out.append(ctx.hit(
+                    "TIMEOUT001", "medium",
+                    "reqwest client call without a timeout", i,
+                    "A reqwest client call with no timeout can hang "
+                    "forever on a stalled connection, piling up "
+                    "tasks/threads until the service stops responding. "
+                    "reqwest sets no default timeout.",
+                    "Pass a per-request timeout, e.g. "
+                    ".timeout(Duration::from_secs(5)), or build the "
+                    "client with one."))
+        return out
     if ctx.lang == "rb":
         # Ruby (issue #362): HTTParty sets no default timeout either, so
         # a stalled server hangs the calling thread/worker indefinitely.
@@ -14969,7 +15151,7 @@ RULES = [
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
     ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
-    ("TIMEOUT001", ("py", "rb"), rule_TIMEOUT001),
+    ("TIMEOUT001", ("py", "rb", "rs"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),
     ("EXC001", ("py", "js", "php", "go", "cs"), rule_EXC001),
     ("ASSERT001", ("py", "php"), rule_ASSERT001),

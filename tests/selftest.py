@@ -374,7 +374,7 @@ EXPECTED = {
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
-                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001"},
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
                         "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
     "vue_vuln.vue": {"EVAL001"},
@@ -397,7 +397,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-06 against current main (349 of 362 supported pairs).
+# 2026-12-06 against current main (356 of 369 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -487,7 +487,7 @@ PINNED_MATRIX = {
     ("SSRF001", "go"), ("SSRF001", "js"), ("SSRF001", "php"), ("SSRF001", "py"),
     ("SSRF001", "rb"), ("SSRF001", "cs"), ("SSRF001", "rs"), ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"),
     ("SSTI001", "py"), ("SSTI001", "rb"), ("TF001", "tf"), ("TF002", "tf"), ("TF003", "tf"), ("TF004", "tf"),
-    ("TIMEOUT001", "py"), ("TIMEOUT001", "rb"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
+    ("TIMEOUT001", "py"), ("TIMEOUT001", "rb"), ("TIMEOUT001", "rs"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
     ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "go"), ("TLS002", "js"),
     ("TLS002", "php"), ("TLS002", "py"), ("TLS002", "rb"), ("TLS003", "js"),
     ("TLS003", "php"), ("TLS003", "py"), ("TLS003", "rb"), ("TLS004", "go"),
@@ -840,6 +840,68 @@ class TestFixtures(unittest.TestCase):
         expected_lines = {
             i for i, line in enumerate(lines, 1)
             if "# TIMEOUT001" in line
+        }
+        self.assertTrue(expected_lines.issubset(hits),
+                        f"TIMEOUT001 missing from fixture lines {sorted(expected_lines - hits)}")
+        self.assertEqual({f["severity"] for f in findings
+                          if f["rule_id"] == "TIMEOUT001"}, {"medium"})
+
+    def test_timeout001_rust_reqwest(self):
+        """TIMEOUT001 (issue #692): Rust reqwest calls without timeout
+        fire for every sink shape — a Client::new() variable, a
+        reqwest::get free function, an inline Client::new() chain, a
+        builder with no .timeout(...), and a rustfmt-style multi-line
+        chain — while a builder with .timeout(...), a client built
+        from it, a per-request .timeout(...) (single- and multi-line),
+        a commented-out call and a call named inside a string stay
+        silent. The url here is a fixed literal, so SSRF001 stays
+        silent on every line too."""
+        code = (
+            "use std::time::Duration;\n"                                  # 1
+            "let url = \"https://example.com/\";\n"                       # 2
+            "let client = reqwest::Client::new();\n"                      # 3
+            "let _r1 = client.get(&url).send().await.unwrap();\n"        # 4 TIMEOUT001
+            "let _r2 = reqwest::get(&url).await.unwrap();\n"             # 5 TIMEOUT001
+            "let _r3 = reqwest::Client::new().post(&url).send().await.unwrap();\n"  # 6 TIMEOUT001
+            "let _b = reqwest::Client::builder().build().unwrap();\n"    # 7 TIMEOUT001 (builder)
+            "let _timed = reqwest::Client::builder()\n"                  # 8 silent
+            "    .timeout(Duration::from_secs(10))\n"                    # 9
+            "    .build()\n"                                             # 10
+            "    .unwrap();\n"                                           # 11
+            "let _r4 = _timed.get(&url).send().await.unwrap();\n"        # 12 silent (timed client)
+            "let _r5 = client.get(&url).timeout(Duration::from_secs(5)).send().await.unwrap();\n"  # 13 silent (per-request)
+            "let _r6 = client\n"                                         # 14 TIMEOUT001 (multiline chain)
+            "    .post(&url)\n"                                          # 15
+            "    .send()\n"                                              # 16
+            "    .await\n"                                               # 17
+            "    .unwrap();\n"                                           # 18
+            "let _r7 = client.get(&url)\n"                               # 19 silent (multiline + timeout)
+            "    .timeout(Duration::from_secs(5))\n"                     # 20
+            "    .send()\n"                                              # 21
+            "    .await\n"                                               # 22
+            "    .unwrap();\n"                                           # 23
+            "// let _c = reqwest::get(&url);\n"                          # 24 silent (comment)
+            "let _s = \"reqwest::get(&url)\";\n"                          # 25 silent (string)
+            "let _r8 = reqwest::post(&url).await.unwrap();\n"            # 26 TIMEOUT001
+        )
+        findings = self._scan_source(code, ".rs")
+        by_rule = {}
+        for f in findings:
+            by_rule.setdefault(f["rule_id"], []).append(f["line"])
+        self.assertEqual(sorted(by_rule.get("TIMEOUT001", [])),
+                         [4, 5, 6, 7, 15, 26])
+        flagged = {line for lines in by_rule.values() for line in lines}
+        self.assertFalse(flagged & {8, 9, 10, 11, 12, 13, 19, 20, 21,
+                                    22, 23, 24, 25},
+                         f"clean lines flagged: {by_rule}")
+        # Fixture lines marked TIMEOUT001 must fire on their own line.
+        _code, findings = scan(os.path.join(FIX, "rs_vuln.rs"))
+        hits = {f["line"] for f in findings if f["rule_id"] == "TIMEOUT001"}
+        with open(os.path.join(FIX, "rs_vuln.rs"), encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if line.rstrip().endswith("// TIMEOUT001")
         }
         self.assertTrue(expected_lines.issubset(hits),
                         f"TIMEOUT001 missing from fixture lines {sorted(expected_lines - hits)}")
@@ -10639,12 +10701,14 @@ class TestCache(unittest.TestCase):
         LOG002 was added for log injection (issue #572), and to 46 when
         HDR002 was added for weak security-header values (issue #478), and to
         47 when JWT001 was ported to C# (issue #470), and to 48
-        when SSRF001 was ported to C# and Rust (issue #476); the version-3
+        when SSRF001 was ported to C# and Rust (issue #476), and to 49
+        when TIMEOUT001 was ported to Rust (issue #692); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 48,
-                         "CACHE_VERSION must be 48 after the SSRF001 C# and "
+        self.assertEqual(loophalt.CACHE_VERSION, 49,
+                         "CACHE_VERSION must be 49 after the TIMEOUT001 Rust "
+                         "port (issue #692) landed on top of the SSRF001 C# and "
                          "Rust port (issue #476) landed on top of the JWT001 C# port "
                          "(issue #470) landed on top of HDR002 "
                          "(issue #478) landed on top of LOG002 (issue #572) landed on top of the AUTH001 Ruby "
