@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from urllib.parse import unquote
 import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -168,6 +169,8 @@ def validate_sarif(sarif, testcase):
     zero-dependency rule. Raises AssertionError on the first defect.
     Returns the set of rule IDs that produced a result.
     """
+    sys.path.insert(0, ROOT)
+    import loophalt  # for snippet_of (snippet truncation, issue #50)
     # the document round-trips through JSON and carries $schema/version
     testcase.assertEqual(json.loads(json.dumps(sarif)), sarif,
                          "SARIF document does not round-trip through JSON")
@@ -196,7 +199,8 @@ def validate_sarif(sarif, testcase):
     rule_by_id = {r["id"]: r for r in rules}
     results = run.get("results")
     testcase.assertIsInstance(results, list, "SARIF results is not a list")
-    testcase.assertTrue(results, "SARIF scan produced no results")
+    # a clean scan legitimately produces zero results — the rules array
+    # above is the metadata that must still be present (issue #50).
     fired = {r["ruleId"] for r in results}
     testcase.assertTrue(
         fired <= set(rule_ids),
@@ -237,14 +241,21 @@ def validate_sarif(sarif, testcase):
             phys = loc["physicalLocation"]
             uri = phys["artifactLocation"]["uri"]
             testcase.assertTrue(uri, "SARIF location has an empty uri")
+            testcase.assertNotIn(
+                " ", uri, "SARIF location uri contains a literal space")
             if uri not in file_lines:
-                with open(uri, encoding="utf-8", errors="replace") as fh:
+                # URIs are percent-encoded (write_sarif), so unquote
+                # before opening the file they name.
+                with open(unquote(uri), encoding="utf-8",
+                          errors="replace") as fh:
                     file_lines[uri] = fh.read().splitlines()
             lines = file_lines[uri]
             region = phys["region"]
             start_line = region.get("startLine")
-            testcase.assertIsInstance(start_line, int,
-                                      f"{uri}: startLine is not an integer")
+            # type() is int, not isinstance: bool is an int subclass,
+            # so True would otherwise pass as line 1.
+            testcase.assertIs(type(start_line), int,
+                              f"{uri}: startLine is not an integer")
             testcase.assertGreaterEqual(start_line, 1,
                                         f"{uri}: startLine {start_line} < 1")
             testcase.assertLessEqual(
@@ -253,8 +264,8 @@ def validate_sarif(sarif, testcase):
                 f"({len(lines)} lines)")
             if "startColumn" in region:
                 column = region["startColumn"]
-                testcase.assertIsInstance(column, int,
-                                          f"{uri}: startColumn is not an integer")
+                testcase.assertIs(type(column), int,
+                                  f"{uri}: startColumn is not an integer")
                 testcase.assertGreaterEqual(column, 1,
                                             f"{uri}: startColumn {column} < 1")
                 testcase.assertLessEqual(
@@ -262,16 +273,41 @@ def validate_sarif(sarif, testcase):
                     f"{uri}:{start_line}: startColumn {column} is past "
                     f"end of line")
             if "endLine" in region:
-                testcase.assertGreaterEqual(region["endLine"], start_line,
+                end_line = region["endLine"]
+                testcase.assertIs(type(end_line), int,
+                                  f"{uri}: endLine is not an integer")
+                testcase.assertGreaterEqual(end_line, start_line,
                                             f"{uri}: endLine < startLine")
-                testcase.assertLessEqual(region["endLine"], len(lines),
+                testcase.assertLessEqual(end_line, len(lines),
                                          f"{uri}: endLine is past end of file")
+            else:
+                end_line = start_line
+            if "endColumn" in region:
+                end_column = region["endColumn"]
+                testcase.assertIs(type(end_column), int,
+                                  f"{uri}: endColumn is not an integer")
+                testcase.assertGreaterEqual(end_column, 1,
+                                            f"{uri}: endColumn "
+                                            f"{end_column} < 1")
+                testcase.assertLessEqual(
+                    end_column, len(lines[end_line - 1]) + 1,
+                    f"{uri}:{end_line}: endColumn {end_column} is past "
+                    f"end of line")
+                if end_line == start_line and "startColumn" in region:
+                    testcase.assertGreaterEqual(
+                        end_column, column,
+                        f"{uri}:{start_line}: endColumn {end_column} is "
+                        f"before startColumn {column}")
             snippet = region.get("snippet", {}).get("text")
             if snippet is not None:
                 testcase.assertTrue(snippet.strip(),
                                     f"{uri}:{start_line}: empty snippet")
+                # snippets are truncated at 100 chars by snippet_of,
+                # so compare against the truncated form, not the raw
+                # source line.
                 testcase.assertEqual(
-                    snippet.strip(), lines[start_line - 1].strip(),
+                    snippet.strip(),
+                    loophalt.snippet_of(lines, start_line).strip(),
                     f"{uri}:{start_line}: snippet does not match the "
                     f"source line")
     return fired
@@ -1499,17 +1535,72 @@ class TestFixtures(unittest.TestCase):
             copy.deepcopy(doc["runs"][0]["tool"]["driver"]["rules"][0]))
         bad_docs.append(("duplicate rule id in driver rules", doc))
 
+        # Sourcery follow-up to PRs #65/#67: bool is an int subclass,
+        # so True/1.5 coordinates must be rejected by a strict type
+        # check, and endColumn must be bounded like startColumn.
+        doc = copy.deepcopy(sarif)
+        doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["region"]["startLine"] = True
+        bad_docs.append(("startLine is a bool", doc))
+
+        doc = copy.deepcopy(sarif)
+        doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["region"]["startColumn"] = 1.5
+        bad_docs.append(("startColumn is a float", doc))
+
+        doc = copy.deepcopy(sarif)
+        doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["region"]["endLine"] = True
+        bad_docs.append(("endLine is a bool", doc))
+
+        doc = copy.deepcopy(sarif)
+        doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["region"]["endColumn"] = True
+        bad_docs.append(("endColumn is a bool", doc))
+
+        doc = copy.deepcopy(sarif)
+        region = doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["region"]
+        region["startColumn"] = 5
+        region["endLine"] = region["startLine"]
+        region["endColumn"] = 2
+        bad_docs.append(("endColumn before startColumn", doc))
+
+        doc = copy.deepcopy(sarif)
+        region = doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["region"]
+        region["endLine"] = region["startLine"]
+        region["endColumn"] = 99999
+        bad_docs.append(("endColumn past end of line", doc))
+
         for label, doc in bad_docs:
             with self.subTest(case=label):
                 with self.assertRaises(AssertionError):
                     validate_sarif(doc, self)
 
+        # a well-formed region carrying all four coordinates validates
+        doc = copy.deepcopy(sarif)
+        region = doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["region"]
+        uri = doc["runs"][0]["results"][0]["locations"][0][
+            "physicalLocation"]["artifactLocation"]["uri"]
+        with open(uri, encoding="utf-8") as fh:
+            lines = fh.read().splitlines()
+        start_line = region["startLine"]
+        region["startColumn"] = 1
+        region["endLine"] = start_line
+        region["endColumn"] = len(lines[start_line - 1]) + 1
+        validate_sarif(doc, self)
+
     def test_sarif_zero_findings_full_rules(self):
-        """A clean scan (0 results) still lists all 120 rules with full        descriptions and help links (issue #7)."""
+        """A clean scan (0 results) still lists all 120 rules with full        descriptions and help links (issue #7), and the empty document
+        validates — zero results is a valid SARIF document, not a
+        defect (Sourcery follow-up to PRs #65/#67)."""
         code, sarif = scan_sarif(os.path.join(FIX, "py_clean.py"))
         self.assertEqual(code, 0)
         rules = sarif["runs"][0]["tool"]["driver"]["rules"]
         self.assertEqual(sarif["runs"][0]["results"], [])
+        validate_sarif(sarif, self)
         self.assertEqual(len(rules), 120)
         self.assertTrue(all(
             r.get("fullDescription", {}).get("text", "").strip()
@@ -1518,6 +1609,49 @@ class TestFixtures(unittest.TestCase):
                 "https://github.com/loophalt/loophalt#rule-")
             for r in rules),
             "0-finding SARIF must still carry full rule metadata")
+
+    def test_sarif_uri_percent_encodes_spaces(self):
+        """Sourcery follow-up to PRs #65/#67: a finding in a path with
+        spaces gets a percent-encoded SARIF uri (%20, no literal
+        space), and the validator still opens the file it names."""
+        with tempfile.TemporaryDirectory() as d:
+            spaced = os.path.join(d, "dir with spaces")
+            os.mkdir(spaced)
+            with open(os.path.join(spaced, "app.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"\n')
+            code, sarif = scan_sarif(spaced)
+            self.assertEqual(code, 1)
+            uris = [loc["physicalLocation"]["artifactLocation"]["uri"]
+                    for r in sarif["runs"][0]["results"]
+                    for loc in r["locations"]]
+            self.assertTrue(uris, "SARIF has no result locations")
+            for uri in uris:
+                self.assertIn("%20", uri,
+                              f"uri is not percent-encoded: {uri}")
+                self.assertNotIn(" ", uri,
+                                 f"uri has a literal space: {uri}")
+            validate_sarif(sarif, self)
+
+    def test_sarif_validates_long_line_snippet(self):
+        """Sourcery follow-up to PRs #65/#67: a finding on a line over
+        100 chars still validates — the emitted snippet is truncated
+        by snippet_of, so the validator must compare against the
+        truncated form, not the raw source line."""
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                # a realistic secret value, padded with a comment so
+                # the finding's line runs past 100 chars
+                fh.write('API_KEY = "xK7mN2pQ9rT4vW8yZ1aB3cD5eF6gH0j"'
+                         "  # padding to push this line well past one "
+                         "hundred characters in total length\n")
+            code, sarif = scan_sarif(os.path.join(d, "app.py"))
+            self.assertEqual(code, 1)
+            self.assertTrue(sarif["runs"][0]["results"])
+            snippet = sarif["runs"][0]["results"][0]["locations"][0][
+                "physicalLocation"]["region"]["snippet"]["text"]
+            self.assertTrue(snippet.endswith("..."),
+                            "long-line snippet was not truncated")
+            validate_sarif(sarif, self)
 
     def test_sarif_help_uris_match_readme(self):
         """Every SARIF helpUri fragment has a matching named anchor in
@@ -2252,6 +2386,32 @@ class TestFixtures(unittest.TestCase):
         self.assertEqual(proc.returncode, 2)
         self.assertIn("unknown rule", proc.stderr)
         self.assertNotIn("Traceback", proc.stderr)
+
+    def test_rule_id_warnings_escape_control_characters(self):
+        """Sourcery follow-up to PRs #65/#67: a user-supplied rule id
+        containing ANSI escapes or newlines is printed escaped on
+        stderr — it must not inject terminal control sequences, in
+        --explain or in a config severity override."""
+        proc = subprocess.run(
+            [sys.executable, SCANNER, "scan", "--explain", "NOPE\x1b[2J999"],
+            capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("unknown rule", proc.stderr)
+        self.assertNotIn("\x1b[2J", proc.stderr,
+                         "--explain printed a raw ANSI escape")
+        self.assertIn(r"NOPE\x1b[2J999", proc.stderr,
+                      "--explain did not escape the rule id")
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"\n')
+            cfg = os.path.join(d, ".loophalt.json")
+            with open(cfg, "w") as fh:
+                json.dump({"severity": {"NOPE\n999": "medium"}}, fh)
+            proc, data = run_scan_full(os.path.join(d, "app.py"))
+            self.assertIsNotNone(data)
+            self.assertIn("unknown rule NOPE\\n999", proc.stderr,
+                          "severity warning did not escape the rule id")
+            self.assertNotIn("Traceback", proc.stderr)
 
     def test_explain_close_match_and_case(self):
         """Rule IDs match case-insensitively, and a near-miss suggests
@@ -7862,6 +8022,44 @@ class TestFixtures(unittest.TestCase):
                         f"loophalt: warning: config {cfg}: ignoring "
                         f"unknown rule {rid} in disable" for rid in warnings])
 
+    def test_config_non_string_entries_warn_and_skip(self):
+        """Sourcery follow-up to PRs #65/#67: non-string entries in a
+        config's exclude/disable lists warn and are skipped — they
+        must not be str()-converted into a live exclude/disable, so a
+        directory literally named "123" stays scanned under
+        "exclude": [123]."""
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "123"))
+            with open(os.path.join(d, "123", "app.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"\n'
+                         "app.run(debug=True)\n")
+            with open(os.path.join(d, "skipme.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"\n')
+            with open(os.path.join(d, "app.py"), "w") as fh:
+                fh.write('API_KEY = "abcdefghijklm"\n'
+                         "app.run(debug=True)\n")
+            with open(os.path.join(d, ".loophalt.json"), "w") as fh:
+                json.dump({"exclude": [123, "skipme.py"],
+                           "disable": [456, "SEC001"]}, fh)
+            proc, data = run_scan_full(d)
+            self.assertIsNotNone(data)
+            paths = {f["path"] for f in data["findings"]}
+            self.assertTrue(
+                any(p.endswith(os.path.join("123", "app.py"))
+                    for p in paths),
+                "non-string exclude 123 must not exclude the 123/ "
+                "directory")
+            self.assertFalse(
+                any("skipme.py" in p for p in paths),
+                "string exclude skipme.py must still apply")
+            self.assertNotIn("SEC001", rule_ids(data["findings"]),
+                             "string disable SEC001 must still apply")
+            self.assertIn("DBG001", rule_ids(data["findings"]),
+                          "other findings must survive the config")
+            self.assertIn("non-string entry 123 in exclude", proc.stderr)
+            self.assertIn("non-string entry 456 in disable", proc.stderr)
+            self.assertNotIn("Traceback", proc.stderr)
+
     def test_config_warns_on_unknown_top_level_keys(self):
         """Issue #492: a typo'd top-level key in .loophalt.json warns on
         stderr instead of being dropped silently; known keys stay quiet."""
@@ -8664,6 +8862,40 @@ class TestFixtures(unittest.TestCase):
                         suffix=".json", delete=False, mode="w") as tmp:
                     json.dump({"tool": "loophalt", "version": "1.2.0",
                                "entries": entries}, tmp)
+                    base = tmp.name
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, SCANNER, "scan", target,
+                         "--baseline", base, "--no-color"],
+                        capture_output=True, text=True, cwd=ROOT)
+                    self.assertEqual(proc.returncode, 2,
+                                     f"{label}: bad baseline did not "
+                                     f"exit 2")
+                    self.assertIn("cannot read baseline", proc.stderr,
+                                  f"{label}: no clear baseline error")
+                    self.assertNotIn("Traceback", proc.stderr,
+                                     f"{label}: bad baseline crashed "
+                                     f"with a traceback")
+                finally:
+                    os.unlink(base)
+
+        # Sourcery follow-up to PRs #65/#67: malformed baseline shapes
+        # (a top-level array, a non-list "entries", a non-object entry)
+        # must exit 2 with a clear message, not a traceback.
+        malformed_shape_cases = [
+            ("top-level JSON array", '["SEC001"]'),
+            ("entries as a string",
+             json.dumps({"tool": "loophalt", "version": "1.2.0",
+                         "format": 2, "entries": "x"})),
+            ("entries holding a number",
+             json.dumps({"tool": "loophalt", "version": "1.2.0",
+                         "format": 2, "entries": [123]})),
+        ]
+        for label, content in malformed_shape_cases:
+            with self.subTest(case=label):
+                with tempfile.NamedTemporaryFile(
+                        suffix=".json", delete=False, mode="w") as tmp:
+                    tmp.write(content)
                     base = tmp.name
                 try:
                     proc = subprocess.run(

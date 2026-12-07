@@ -74,6 +74,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 VERSION = "1.4.0"
@@ -15590,7 +15591,8 @@ def explain_rule(rule_id, custom_rules=None):
         valid += [str(r.get("id", "")) for r in custom_rules or ()]
         close = difflib.get_close_matches(rule_id.strip().upper(), valid,
                                           n=3, cutoff=0.6)
-        print(f"loophalt: unknown rule '{rule_id}'", file=sys.stderr)
+        escaped = rule_id.encode("unicode_escape").decode("ascii")
+        print(f"loophalt: unknown rule '{escaped}'", file=sys.stderr)
         if close:
             print(f"did you mean: {', '.join(close)}?", file=sys.stderr)
         print("run `loophalt scan --rules` to list all rule IDs.",
@@ -15850,7 +15852,13 @@ def load_config(explicit_path, root):
               f"exclude {data['exclude']!r} (expected a list)",
               file=sys.stderr)
     elif isinstance(data.get("exclude"), list):
-        cfg["exclude"] = [str(x) for x in data["exclude"]]
+        for x in data["exclude"]:
+            if isinstance(x, str):
+                cfg["exclude"].append(x)
+            else:
+                print(f"loophalt: warning: config {path}: ignoring "
+                      f"non-string entry {x!r} in exclude",
+                      file=sys.stderr)
     # Both disable and severity can name custom rules (issue #25).
     cfg["custom_rules"] = _load_custom_rules(data, path)
     known = {r for r, _, _ in RULES} | \
@@ -15861,7 +15869,12 @@ def load_config(explicit_path, root):
               file=sys.stderr)
     elif isinstance(data.get("disable"), list):
         for rid in data["disable"]:
-            rule = str(rid).upper()
+            if not isinstance(rid, str):
+                print(f"loophalt: warning: config {path}: ignoring "
+                      f"non-string entry {rid!r} in disable",
+                      file=sys.stderr)
+                continue
+            rule = rid.upper()
             if rule in known:
                 cfg["disable"].add(rule)
             else:
@@ -15875,16 +15888,17 @@ def load_config(explicit_path, root):
     elif isinstance(data.get("severity"), dict):
         for rid, level in data["severity"].items():
             rule = str(rid).upper()
+            escaped = rule.encode("unicode_escape").decode("ascii")
             norm = str(level).strip().lower()
             if rule not in known:
                 print(f"loophalt: warning: config {path}: ignoring "
-                      f"unknown rule {rule}", file=sys.stderr)
+                      f"unknown rule {escaped}", file=sys.stderr)
             elif norm in SEV_ORDER:
                 cfg["severity"][rule] = norm
             else:
                 print(f"loophalt: warning: config {path}: ignoring "
                       f"invalid severity {level!r} for rule "
-                      f"{rule} (choose from critical, high, "
+                      f"{escaped} (choose from critical, high, "
                       f"medium)", file=sys.stderr)
     # A typo'd top-level key (issue #492) would otherwise be dropped
     # silently, so the user thinks the setting is active.
@@ -16904,9 +16918,11 @@ def _sarif_uri(path):
 
     `<stdin>` is not a valid URI reference (SARIF 2.1.0 §3.14.3), so
     stdin findings are reported under the plain relative reference
-    "stdin" (PR #417 review fix); real paths pass through unchanged.
+    "stdin" (PR #417 review fix); real paths are percent-encoded
+    (spaces become %20) so the URI stays valid when a path contains
+    spaces — the validator unquotes it before opening the file.
     """
-    return "stdin" if path == "<stdin>" else path
+    return "stdin" if path == "<stdin>" else quote(path, safe="/")
 
 
 def _sarif_fingerprints(findings):
@@ -17487,6 +17503,8 @@ def load_baseline(path):
     qualification keep working exactly as before."""
     with open(path, encoding="utf-8") as fh:
         data = json.load(fh)
+    if not isinstance(data, dict):
+        raise ValueError("baseline is not a JSON object")
     baseline_format = data.get("format", 1)
     if baseline_format == 1:
         raise ValueError("baseline format 1 uses legacy paths; regenerate "
@@ -17495,8 +17513,13 @@ def load_baseline(path):
         raise ValueError("unsupported baseline format %r (this version "
                          "supports format %d)" %
                          (baseline_format, _BASELINE_FORMAT))
+    entries = data.get("entries", [])
+    if not isinstance(entries, list):
+        raise ValueError("baseline 'entries' is not a list")
     keys = set()
-    for e in data.get("entries", []):
+    for e in entries:
+        if not isinstance(e, dict):
+            raise ValueError("baseline entry is not a JSON object")
         key = (e["rule_id"], e.get("normalized_path", e["path"]),
                e["snippet"])
         if e.get("cwe"):
