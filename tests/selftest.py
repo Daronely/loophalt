@@ -316,7 +316,7 @@ def validate_sarif(sarif, testcase):
 # rule -> fixtures that must trigger it (subset assertion: each listed rule
 # must appear at least once in the fixture's findings)
 EXPECTED = {
-    "js_vuln.js": {"SEC006", "EXC001", "SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
+    "js_vuln.js": {"SEC006", "EXC001", "SEC001", "SEC002", "SEC005", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
                    "CMD001", "EVAL001", "EVAL002", "JWT001", "CORS001", "TLS001",
                    "ERR001", "RAND001", "SSRF001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
@@ -339,7 +339,7 @@ EXPECTED = {
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", "TF001", "TF002", "TF003", "TF004", },
     "k8s_vuln.yaml": {"KUB001", "KUB002", "KUB003", "KUB004", "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", },
-    "go_vuln.go": {"SEC006", "SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
+    "go_vuln.go": {"SEC006", "SEC001", "SEC002", "SEC005", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "LOG002", "XSS005", "AUTH001",
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
@@ -347,7 +347,7 @@ EXPECTED = {
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
                    "ZIP001", "NOSQL001", "CLEAR001", "EXC001", "CRY007"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
-    "php_vuln.php": {"CRY007", "SEC006", "SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
+    "php_vuln.php": {"CRY007", "SEC006", "SEC001", "SEC002", "SEC005", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LOG002", "LDAP001",
@@ -371,7 +371,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001", "CRY007"},
@@ -420,7 +420,7 @@ PINNED_MATRIX = {
     ("SEC005", "tf"), ("SEC005", "yaml"), ("SEC005", "docker"), ("SEC006", "tf"),
     ("SEC006", "yaml"), ("SEC006", "docker"),
     ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "cs"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"), ("AUTH001", "rb"),
-    ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
+    ("BIND001", "cs"), ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
     ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
     ("CMD007", "rs"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
@@ -10716,13 +10716,15 @@ class TestCache(unittest.TestCase):
         47 when JWT001 was ported to C# (issue #470), and to 48
         when SSRF001 was ported to C# and Rust (issue #476), and to 49
         when TIMEOUT001 was ported to Rust (issue #692), and to 50 when
+        BIND001 was ported to C# (issue #695), and to 51 when
         CRY007 was ported to Rust (issue #699); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 50,
-                         "CACHE_VERSION must be 50 after the CRY007 Rust "
-                         "port (issue #699) landed on top of the TIMEOUT001 Rust "
+        self.assertEqual(loophalt.CACHE_VERSION, 51,
+                         "CACHE_VERSION must be 51 after the CRY007 Rust "
+                         "port (issue #699) landed on top of the BIND001 C# "
+                         "port (issue #695) landed on top of the TIMEOUT001 Rust "
                          "port (issue #692) landed on top of the SSRF001 C# and "
                          "Rust port (issue #476) landed on top of the JWT001 C# port "
                          "(issue #470) landed on top of HDR002 "
@@ -13793,6 +13795,49 @@ class TestIssue580Bind001RubyHost(unittest.TestCase):
                 self.assertEqual(self._bind_lines(src), [])
 
 
+class TestIssue695Bind001CSharp(unittest.TestCase):
+    """BIND001 must catch C# Kestrel / TcpListener binds to 0.0.0.0
+    (or any interface) without false-positiving on loopback binds."""
+
+    def _bind_lines(self, code):
+        with tempfile.NamedTemporaryFile(suffix=".cs", mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return [f["line"] for f in findings if f["rule_id"] == "BIND001"]
+
+    def test_csharp_all_interfaces_positive_cases(self):
+        cases = [
+            'builder.WebHost.UseUrls("http://0.0.0.0:5000");\n',
+            'builder.WebHost.UseUrls("http://*:5000");\n',
+            'app.Urls.Add("http://0.0.0.0:5000");\n',
+            'builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(5000));\n',
+            'builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Any, 5000));\n',
+            'var listener = new TcpListener(IPAddress.Any, 8080);\n',
+            'var endpoint = new IPEndPoint(IPAddress.Any, 8080);\n',
+        ]
+        for src in cases:
+            with self.subTest(src=src.strip()):
+                self.assertEqual(self._bind_lines(src), [1])
+
+    def test_csharp_loopback_negative_cases(self):
+        cases = [
+            'builder.WebHost.UseUrls("http://127.0.0.1:5000");\n',
+            'app.Urls.Add("http://127.0.0.1:5000");\n',
+            'builder.WebHost.ConfigureKestrel(o => o.ListenLocalhost(5000));\n',
+            'builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 5000));\n',
+            'var listener = new TcpListener(IPAddress.Loopback, 8080);\n',
+            'var endpoint = new IPEndPoint(IPAddress.Loopback, 8080);\n',
+        ]
+        for src in cases:
+            with self.subTest(src=src.strip()):
+                self.assertEqual(self._bind_lines(src), [])
+
+
 class TestUpl001Cs(unittest.TestCase):
     """Issue #594: UPL001 C# IFormFile / Request.Form.Files upload without validation."""
 
@@ -14241,6 +14286,61 @@ class TestNosqlRust(unittest.TestCase):
             "}\n"
         )
         self.assertEqual(self._scan_rs(non_mongo), [])
+
+
+class TestIssue726Cmd002NumericCast(unittest.TestCase):
+    """int()/float() can only produce a number, so a command assembled
+    from them — and from variables holding them — cannot carry a shell
+    metacharacter. CMD002 used to flag those because the sink-side taint
+    check still saw the source mention (issue #726)."""
+
+    @staticmethod
+    def _scan_py(code):
+        with tempfile.NamedTemporaryFile(suffix=".py", mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return findings
+
+    def _cmd002(self, code):
+        return [f for f in self._scan_py(code) if f["rule_id"] == "CMD002"]
+
+    def test_issue_repros_stay_silent(self):
+        """The three repros from the issue: the inline cast, and the
+        assigned int/float reached through a variable."""
+        for body in (
+            'os.system("ls " + str(int(user)))',
+            "n = int(user)\nos.system(n)",
+            'n = float(user)\nos.system("sleep " + str(n))',
+        ):
+            code = "import os, sys\nuser = sys.argv[1]\n" + body + "\n"
+            self.assertEqual(self._cmd002(code), [],
+                             "numeric cast must stay silent:\n" + code)
+
+    def test_assigned_int_concatenated_stays_silent(self):
+        code = ("import os, sys\nuser = sys.argv[1]\n"
+                'n = int(user)\nos.system("ls " + n)\n')
+        self.assertEqual(self._cmd002(code), [])
+
+    def test_tainted_commands_still_fire(self):
+        """The controls from the issue: a raw source, a bare str()
+        wrapper, a variable that is not numeric-only, and a numeric
+        fragment concatenated to a tainted one."""
+        for body in (
+            'os.system("ls " + user)',
+            'os.system("ls " + str(user))',
+            "n = user\nos.system(n)",
+            'os.system("ls " + str(user) + str(int(pid)))',
+        ):
+            code = "import os, sys\nuser = sys.argv[1]\n" + body + "\n"
+            hits = self._cmd002(code)
+            self.assertEqual(len(hits), 1,
+                             "expected one CMD002 for:\n" + code)
+            self.assertEqual(hits[0]["severity"], "critical")
 
 
 if __name__ == "__main__":

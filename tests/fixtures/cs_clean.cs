@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.DirectoryServices;
 using System.IdentityModel.Tokens.Jwt;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
@@ -197,4 +198,17 @@ public IActionResult SafeRedirect(string next)
         return LocalRedirect(next); // REDIR001-safe
     }
     return Redirect("/home"); // REDIR001-safe
+}
+
+// BIND001-safe (issue #695): loopback-only binds stay silent.
+public class BindLoopbackOnly
+{
+    public void Configure(WebApplicationBuilder builder)
+    {
+        builder.WebHost.UseUrls("http://127.0.0.1:5000"); // BIND001-safe: loopback only
+        builder.WebHost.ConfigureKestrel(o => o.ListenLocalhost(5000)); // BIND001-safe: localhost only
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 5000)); // BIND001-safe: loopback only
+        var listener = new TcpListener(IPAddress.Loopback, 8080); // BIND001-safe: loopback only
+        var endpoint = new IPEndPoint(IPAddress.Loopback, 8080); // BIND001-safe: loopback only
+    }
 }
