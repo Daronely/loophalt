@@ -335,10 +335,10 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
-                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001"},
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
                         "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
     "vue_vuln.vue": {"EVAL001"},
@@ -361,7 +361,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-06 against current main (347 of 360 supported pairs).
+# 2026-12-06 against current main (349 of 362 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -449,7 +449,7 @@ PINNED_MATRIX = {
     ("SQLI001", "js"), ("SQLI002", "py"), ("SQLI003", "go"), ("SQLI004", "php"),
     ("SQLI005", "rb"), ("SQLI006", "cs"), ("SQLI007", "rs"), ("SSH001", "py"),
     ("SSRF001", "go"), ("SSRF001", "js"), ("SSRF001", "php"), ("SSRF001", "py"),
-    ("SSRF001", "rb"), ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"),
+    ("SSRF001", "rb"), ("SSRF001", "cs"), ("SSRF001", "rs"), ("SSTI001", "go"), ("SSTI001", "js"), ("SSTI001", "php"),
     ("SSTI001", "py"), ("SSTI001", "rb"), ("TF001", "tf"), ("TF002", "tf"), ("TF003", "tf"), ("TF004", "tf"),
     ("TIMEOUT001", "py"), ("TIMEOUT001", "rb"), ("TLS001", "js"), ("TLS001", "php"), ("TLS001", "py"),
     ("TLS001", "rb"), ("TLS001", "rs"), ("TLS002", "go"), ("TLS002", "js"),
@@ -10406,12 +10406,14 @@ class TestCache(unittest.TestCase):
         AUTH001 was ported to Ruby (issue #355), and to 45 when
         LOG002 was added for log injection (issue #572), and to 46 when
         HDR002 was added for weak security-header values (issue #478), and to
-        47 when JWT001 was ported to C# (issue #470); the version-3
+        47 when JWT001 was ported to C# (issue #470), and to 48
+        when SSRF001 was ported to C# and Rust (issue #476); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 47,
-                         "CACHE_VERSION must be 47 after the JWT001 C# port "
+        self.assertEqual(loophalt.CACHE_VERSION, 48,
+                         "CACHE_VERSION must be 48 after the SSRF001 C# and "
+                         "Rust port (issue #476) landed on top of the JWT001 C# port "
                          "(issue #470) landed on top of HDR002 "
                          "(issue #478) landed on top of LOG002 (issue #572) landed on top of the AUTH001 Ruby "
                          "port (issue #355) landed on top of the DBG001 Ruby "
@@ -11871,6 +11873,55 @@ class TestSSRFHttpClients(unittest.TestCase):
         self.assertEqual(rb_lines, [5, 6, 7, 8, 9, 10, 11, 12],
                          f"Ruby SSRF sinks must fire on lines 5-12 only, "
                          f"got lines {rb_lines}")
+
+    def test_csharp_and_rust_http_clients_flagged_only_when_dynamic(self):
+        cs_sample = (
+            "using System.Net.Http;\n"
+            "\n"
+            "public class Fetch\n"
+            "{\n"
+            "    public async Task Get(HttpRequest Request)\n"
+            "    {\n"
+            "        var http = new HttpClient();\n"
+            "        var target = Request.Query[\"url\"];\n"
+            "        var resp = await http.GetAsync(target);\n"
+            "        var resp2 = await http.PostAsync(Request.Query[\"endpoint\"], null);\n"
+            "        var resp3 = await http.GetStringAsync(\"https://api.example.com/\" + target);\n"
+            "        var safe = await http.GetAsync(\"https://api.example.com/health\");\n"
+            "        var other = new OtherClient();\n"
+            "        var miss = await other.GetAsync(target);\n"
+            "        // var hidden = await http.GetAsync(target);\n"
+            "    }\n"
+            "}\n"
+        )
+        rs_sample = (
+            "use std::env;\n"
+            "\n"
+            "async fn fetch() {\n"
+            "    let target = std::env::args().nth(1).unwrap();\n"
+            "    let body = reqwest::get(&target).await.unwrap();\n"
+            "    let direct = reqwest::post(&std::env::args().nth(2).unwrap()).await.unwrap();\n"
+            "    let http = reqwest::Client::new();\n"
+            "    let resp = http.get(&target).send().await.unwrap();\n"
+            "    let chained = reqwest::Client::new().get(&target).send().await.unwrap();\n"
+            "    let safe = reqwest::get(\"https://api.example.com/health\").await.unwrap();\n"
+            "    let other = OtherClient::new();\n"
+            "    let miss = other.get(&target).send().await.unwrap();\n"
+            "    // let hidden = reqwest::get(&target).await.unwrap();\n"
+            "}\n"
+        )
+        cs_lines = self._ssrf_lines(cs_sample, ".cs")
+        rs_lines = self._ssrf_lines(rs_sample, ".rs")
+        self.assertEqual(cs_lines, [9, 10, 11],
+                         f"HttpClient GetAsync/PostAsync/GetStringAsync "
+                         f"with a tainted URL must fire on lines 9-11 only, "
+                         f"got lines {cs_lines}")
+        self.assertEqual(rs_lines, [5, 6, 8, 9],
+                         f"reqwest::get/post, a Client::new() variable and "
+                         f"a Client::new() chain with a tainted URL must "
+                         f"fire on lines 5, 6, 8 and 9 only, got lines "
+                         f"{rs_lines}")
+
 
 
 class TestRuleExceptionDiagnostics(unittest.TestCase):
