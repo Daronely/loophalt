@@ -507,7 +507,7 @@ That writes one object per rule with `id`, `languages`, `severity`,
 | <a name="rule-cookie001"></a>COOKIE001 | medium | Cookie set without HttpOnly, or HttpOnly/Secure explicitly disabled |
 | <a name="rule-rand004"></a>RAND004 | medium | `rand()`/`mt_rand()`/`uniqid()` for tokens/secrets (PHP) |
 | <a name="rule-rand005"></a>RAND005 | medium | `rand` for tokens/secrets (Ruby; `SecureRandom` aware) |
-| <a name="rule-tls003"></a>TLS003 | high | TLS validation off via `CERT_NONE`, unverified contexts, `VERIFYHOST=0`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, Ruby `verify: false` / `ssl_verify_mode: VERIFY_NONE` |
+| <a name="rule-tls003"></a>TLS003 | high | TLS validation off via `CERT_NONE`, unverified contexts, `VERIFYHOST=0`, `NODE_TLS_REJECT_UNAUTHORIZED=0`, Ruby `verify: false` / `ssl_verify_mode: VERIFY_NONE`, Rust `set_verify(SslVerifyMode::NONE)` / accept-all `verify_server_cert` |
 | <a name="rule-tls004"></a>TLS004 | high | Go `tls.Config{InsecureSkipVerify: true}` |
 | <a name="rule-tls005"></a>TLS005 | high | C# TLS validation disabled (`ServerCertificateCustomValidationCallback => true`, `DangerousAcceptAnyServerCertificateValidator`) |
 | <a name="rule-cors002"></a>CORS002 | high | CORS reflects any request Origin, or credentials combined with a wildcard origin |
