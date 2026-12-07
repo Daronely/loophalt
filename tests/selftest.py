@@ -14228,6 +14228,61 @@ class TestNosqlRust(unittest.TestCase):
         self.assertEqual(self._scan_rs(non_mongo), [])
 
 
+class TestIssue726Cmd002NumericCast(unittest.TestCase):
+    """int()/float() can only produce a number, so a command assembled
+    from them — and from variables holding them — cannot carry a shell
+    metacharacter. CMD002 used to flag those because the sink-side taint
+    check still saw the source mention (issue #726)."""
+
+    @staticmethod
+    def _scan_py(code):
+        with tempfile.NamedTemporaryFile(suffix=".py", mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return findings
+
+    def _cmd002(self, code):
+        return [f for f in self._scan_py(code) if f["rule_id"] == "CMD002"]
+
+    def test_issue_repros_stay_silent(self):
+        """The three repros from the issue: the inline cast, and the
+        assigned int/float reached through a variable."""
+        for body in (
+            'os.system("ls " + str(int(user)))',
+            "n = int(user)\nos.system(n)",
+            'n = float(user)\nos.system("sleep " + str(n))',
+        ):
+            code = "import os, sys\nuser = sys.argv[1]\n" + body + "\n"
+            self.assertEqual(self._cmd002(code), [],
+                             "numeric cast must stay silent:\n" + code)
+
+    def test_assigned_int_concatenated_stays_silent(self):
+        code = ("import os, sys\nuser = sys.argv[1]\n"
+                'n = int(user)\nos.system("ls " + n)\n')
+        self.assertEqual(self._cmd002(code), [])
+
+    def test_tainted_commands_still_fire(self):
+        """The controls from the issue: a raw source, a bare str()
+        wrapper, a variable that is not numeric-only, and a numeric
+        fragment concatenated to a tainted one."""
+        for body in (
+            'os.system("ls " + user)',
+            'os.system("ls " + str(user))',
+            "n = user\nos.system(n)",
+            'os.system("ls " + str(user) + str(int(pid)))',
+        ):
+            code = "import os, sys\nuser = sys.argv[1]\n" + body + "\n"
+            hits = self._cmd002(code)
+            self.assertEqual(len(hits), 1,
+                             "expected one CMD002 for:\n" + code)
+            self.assertEqual(hits[0]["severity"], "critical")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
 
