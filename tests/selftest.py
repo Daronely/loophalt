@@ -316,7 +316,7 @@ def validate_sarif(sarif, testcase):
 # rule -> fixtures that must trigger it (subset assertion: each listed rule
 # must appear at least once in the fixture's findings)
 EXPECTED = {
-    "js_vuln.js": {"SEC006", "EXC001", "SEC001", "SEC002", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
+    "js_vuln.js": {"SEC006", "EXC001", "SEC001", "SEC002", "SEC005", "SQLI001", "AUTH001", "XSS001", "XSS002", "XSS003", "CRY004",
                    "CMD001", "EVAL001", "EVAL002", "JWT001", "CORS001", "TLS001",
                    "ERR001", "RAND001", "SSRF001",
                    "PROTO001", "NOSQL001", "REDIR001", "JWT002", "UPL001",
@@ -339,7 +339,7 @@ EXPECTED = {
     "mktemp_vuln.py": {"PATH003"},
     "tf_vuln.tf": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", "TF001", "TF002", "TF003", "TF004", },
     "k8s_vuln.yaml": {"KUB001", "KUB002", "KUB003", "KUB004", "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006", },
-    "go_vuln.go": {"SEC006", "SEC001", "SEC002", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
+    "go_vuln.go": {"SEC006", "SEC001", "SEC002", "SEC005", "SQLI003", "CMD003", "CRY003", "CRY004", "RAND003",
                    "TLS004", "TLS002", "REDOS001", "LOG001", "LOG002", "XSS005", "AUTH001",
                    "HDR001", "UPL001", "CRY005", "ERR001", "CORS001", "JWT002",
                    "SSRF001", "PATH001", "PATH002",
@@ -347,7 +347,7 @@ EXPECTED = {
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
                    "ZIP001", "NOSQL001", "CLEAR001", "EXC001", "CRY007"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
-    "php_vuln.php": {"CRY007", "SEC006", "SEC001", "SEC002", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
+    "php_vuln.php": {"CRY007", "SEC006", "SEC001", "SEC002", "SEC005", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
                      "DESER001", "XXE001", "REDIR001", "ZIP001", "UPL001",
                      "REDOS001", "REDOS002", "TLS002", "CRY005", "LOG001", "LOG002", "LDAP001",
