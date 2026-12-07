@@ -88,6 +88,9 @@ public class Vulnerable
         var users = client.GetDatabase("app").GetCollection<User>("users");
         var found = users.Find(BsonDocument.Parse(Request.Query["filter"])).FirstOrDefault(); // NOSQL001 (BsonDocument.Parse of request data)
         var byId = users.Find(Builders<User>.Filter.Eq(u => u.Id, id)).FirstOrDefault(); // NOSQL001 (tainted filter)
+        // LOG001 (issue #590): ILogger / Serilog calls writing secrets to logs
+        _logger.LogInformation("User login with password {Password}", password); // LOG001
+        Log.Warning("Auth token {Token} rejected", token); // LOG001 (Serilog)
         var safeUser = users.Find(Builders<User>.Filter.Eq(u => u.Id, "507f1f77bcf86cd799439011")).FirstOrDefault(); // safe: literal filter
         // LDAP injection (issue #569): DirectorySearcher filter built from user input
         var ldapUid = Request.Query["uid"]; // tainted

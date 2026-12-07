@@ -10,6 +10,17 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 - **CRY007 ported to Rust (fixes #699)** — `bcrypt::hash(pw, <n>)` and `bcrypt::hash_with_result(pw, <n>)` with a numeric cost below 10 now fire CRY007 (high at cost <= 4, medium at 5-9, CWE-916), matching the existing C#/Go branches. `bcrypt::hash(pw, 12)`, `bcrypt::DEFAULT_COST`, a variable cost and the boundary cost of 10 stay silent. Rust fixtures extended and covered by selftest; `scan --rules` lists CRY007 with `js,py,cs,php,go,rs`; `CACHE_VERSION` 51.
 
+- **LOG001 ported to C# (fixes #590)** — `ILogger` extension methods
+  (`LogTrace` / `LogDebug` / `LogInformation` / `LogWarning` /
+  `LogError` / `LogCritical` on any receiver) and the static Serilog
+  `Log.Verbose` / `Debug` / `Information` / `Warning` / `Error` /
+  `Fatal` shape now fire LOG001 (medium, CWE-532) when the logged
+  value names a password/token/secret, reusing the existing
+  sensitive-name set. Logging a user name or an elapsed time stays
+  clean. C# fixtures extended and covered by selftest; the skill
+  REFERENCE.md language list updated to match;
+  `scan --rules` lists LOG001 with `cs`; `CACHE_VERSION` 52.
+
 - **TIMEOUT001 ported to Rust (fixes #692)** — `reqwest::get / post / put / delete / head / patch` free-function calls, `.get / .post / ...` calls on a variable bound from `Client::new()` or from a `Client::builder()` chain, and inline `Client::new().<verb>(...)` chains now fire TIMEOUT001 (medium, CWE-400) when no timeout is configured anywhere: a `Client::builder()` chain with no `.timeout(...)` is flagged at the builder line itself, and a request call is flagged unless the builder that produced the client or the request chain carries a `.timeout(...)`. A builder with `.timeout(Duration::from_secs(10))` (and requests on the client it builds) and a per-request `.timeout(...)` (single- or multi-line chains) stay silent, as do calls named only in a comment or a string and `.get(...)` on a receiver that is not a reqwest client. Rust fixtures extended and covered by selftest; `scan --rules` lists TIMEOUT001 with `py, rb, rs`; `CACHE_VERSION` 49.
 
 - **SSRF001 ported to C# and Rust (fixes #476)** — `HttpClient.GetAsync / PostAsync / PutAsync / DeleteAsync / SendAsync / GetStringAsync / GetStreamAsync` on a variable the file constructs with `new HttpClient(...)` (or a `new HttpClient().<verb>(...)` chain) and `reqwest::get / post / put / delete / head / patch` plus `Client::new().<verb>(...)` chains (inline or via a variable bound from `Client::new()`) now fire SSRF001 (high, CWE-918) when the URL carries user input — a tainted variable, a direct `Request.Query[...]` / `env::args()` use, concatenation, or `$"..."` / `format!` interpolation. A fixed literal URL stays silent, as does a `GetAsync` / `.get(...)` call on a receiver that is not a proven HttpClient / reqwest client, and a sink named only in a comment. C# and Rust fixtures extended and covered by selftest; `scan --rules` lists SSRF001 with `js,py,go,php,rb,cs,rs`; `CACHE_VERSION` 48.

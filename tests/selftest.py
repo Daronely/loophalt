@@ -369,7 +369,7 @@ EXPECTED = {
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
                      "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY004", "CRY006", "REDOS001", "ZIP001", "LOG001", "LOG002", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002", "CSRF002", "DBG001", "AUTH001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
-    "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
+    "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005", "LOG001",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001", "XXE001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
@@ -397,7 +397,7 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 # are subset assertions: they cannot notice when a rule stops firing for
 # one language. PINNED_MATRIX is the full set of (rule_id, language)
 # pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-06 against current main (356 of 369 supported pairs).
+# 2026-12-07 against current main (364 of 377 supported pairs).
 # EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
 # vulnerable fixture — no fixture exercises them yet. When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
@@ -459,7 +459,7 @@ PINNED_MATRIX = {
     ("JWT002", "rb"), ("KUB001", "yaml"), ("KUB002", "yaml"), ("KUB003", "yaml"),
     ("KUB004", "yaml"), ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"),
     ("LDAP001", "rb"), ("LDAP001", "cs"), ("LOG001", "go"), ("LOG001", "js"), ("LOG001", "php"),
-    ("LOG001", "py"), ("LOG001", "rb"), ("LOG002", "go"), ("LOG002", "js"), ("LOG002", "php"),
+    ("LOG001", "py"), ("LOG001", "rb"), ("LOG001", "cs"), ("LOG002", "go"), ("LOG002", "js"), ("LOG002", "php"),
     ("LOG002", "py"), ("LOG002", "rb"), ("LS001", "js"), ("MASS001", "py"), ("MASS001", "rb"), ("MSG001", "js"),
     ("NOSQL001", "cs"), ("NOSQL001", "go"), ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"),
     ("PATH001", "go"), ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"), ("PATH001", "rb"),
@@ -9709,6 +9709,51 @@ class TestNosqlCs(unittest.TestCase):
         self.assertNotIn("NOSQL001", got)
 
 
+class TestLog001Cs(unittest.TestCase):
+    """LOG001 on C# (issue #590): ILogger / Serilog calls writing a
+    password/token/secret to the log."""
+
+    def _log_findings(self, source):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app.cs")
+            with open(path, "w") as fh:
+                fh.write(source)
+            _, findings = scan(path)
+        return [f for f in findings if f["rule_id"] == "LOG001"]
+
+    def test_ilogger_password_flagged_medium(self):
+        got = self._log_findings(
+            '_logger.LogInformation('
+            '"User login with password {Password}", password);\n')
+        self.assertEqual([f["severity"] for f in got], ["medium"],
+                         f"expected one medium LOG001 (got {got})")
+
+    def test_serilog_token_flagged(self):
+        got = self._log_findings(
+            'Log.Warning("Auth token {Token} rejected", token);\n')
+        self.assertEqual(len(got), 1,
+                         f"expected one LOG001 (got {got})")
+
+    def test_interpolated_secret_flagged(self):
+        got = self._log_findings(
+            '_logger.LogError($"login failed for {password}");\n')
+        self.assertEqual(len(got), 1,
+                         f"expected one LOG001 (got {got})")
+
+    def test_non_sensitive_value_not_flagged(self):
+        got = self._log_findings(
+            '_logger.LogInformation('
+            '"User {User} logged in", username);\n')
+        self.assertEqual(got, [])
+
+    def test_sensitive_word_in_message_only_not_flagged(self):
+        # The word "password" in the message template alone, with no
+        # sensitive value logged, is not a leak.
+        got = self._log_findings(
+            '_logger.LogInformation("Password reset requested");\n')
+        self.assertEqual(got, [])
+
+
 class TestXpath001(unittest.TestCase):
     """XPATH001 (issue #161): XPath injection via user input in queries
     (Python lxml, JS document.evaluate, PHP DOMXPath::query, Ruby
@@ -10721,12 +10766,14 @@ class TestCache(unittest.TestCase):
         when SSRF001 was ported to C# and Rust (issue #476), and to 49
         when TIMEOUT001 was ported to Rust (issue #692), and to 50 when
         BIND001 was ported to C# (issue #695), and to 51 when
-        CRY007 was ported to Rust (issue #699); the version-3
+        CRY007 was ported to Rust (issue #699), and to 52 when
+        LOG001 was ported to C# (issue #590); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 51,
-                         "CACHE_VERSION must be 51 after the CRY007 Rust "
+        self.assertEqual(loophalt.CACHE_VERSION, 52,
+                         "CACHE_VERSION must be 52 after the LOG001 C# port "
+                         "(issue #590) landed on top of the CRY007 Rust "
                          "port (issue #699) landed on top of the BIND001 C# "
                          "port (issue #695) landed on top of the TIMEOUT001 Rust "
                          "port (issue #692) landed on top of the SSRF001 C# and "
