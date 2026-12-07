@@ -212,3 +212,13 @@ public class BindLoopbackOnly
         var endpoint = new IPEndPoint(IPAddress.Loopback, 8080); // BIND001-safe: loopback only
     }
 }
+
+public TokenValidationParameters SafeTokenValidation(SecurityKey key)
+{
+    return new TokenValidationParameters
+    {
+        ValidateIssuerSigningKey = true,
+        IssuerSigningKey = key,
+        ValidAlgorithms = new[] { SecurityAlgorithms.HmacSha256 }
+    };
+}
