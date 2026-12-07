@@ -159,7 +159,9 @@ VERSION = "1.4.0"
 # v49: TIMEOUT001 now checks Rust reqwest calls (issue #692), so
 # previously silent reqwest calls with no timeout are now reported and
 # caches need rescanning.
-CACHE_VERSION = 49
+# v50: BIND001 now checks C# files (issue #695), so previously silent
+# Kestrel / TcpListener binds to 0.0.0.0 are now reported.
+CACHE_VERSION = 50
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -14020,6 +14022,12 @@ def rule_BIND001(ctx):
         "rb": [r"""(?i)(?<![\w:]):Host\s*=>\s*['"]0\.0\.0\.0['"]""",
                r"""(?i)\bhost:\s*['"]0\.0\.0\.0['"]"""],
         "rs": [r"""(?i)(?:\.|::)bind\s*\(\s*["']0\.0\.0\.0:"""],
+        "cs": [r"""(?i)["']https?://0\.0\.0\.0""",
+               r"""(?i)\b(?:UseUrls|Urls\.Add)\s*\(\s*["']https?://\*""",
+               r"""\bListenAnyIP\s*\(""",
+               r"""\bListen\s*\(\s*IPAddress\.Any\b""",
+               r"""\bnew\s+TcpListener\s*\(\s*IPAddress\.Any\b""",
+               r"""\bnew\s+IPEndPoint\s*\(\s*IPAddress\.Any\b"""],
     }
     return regex_rule(
         ctx, "BIND001", "medium",
@@ -15274,7 +15282,7 @@ RULES = [
                 "tf", "yaml", "docker"), rule_SEC006),
     ("SEC007", ("py", "js"), rule_SEC007),
     ("PERM001", ("js", "py", "go", "php", "rb", "rs"), rule_PERM001),
-    ("BIND001", ("js", "py", "go", "php", "rb", "rs"), rule_BIND001),
+    ("BIND001", ("js", "py", "go", "php", "rb", "rs", "cs"), rule_BIND001),
     ("SSH001", ("js", "py", "go", "php", "rb"), rule_SSH001),
     ("TIMEOUT001", ("py", "rb", "rs"), rule_TIMEOUT001),
     ("DOS001", ("go",), rule_DOS001),

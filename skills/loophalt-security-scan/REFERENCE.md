@@ -118,7 +118,7 @@ above it, `2` usage/environment errors (missing path, bad git ref).
 | SEC006 | CWE-798 | js,py,go,php,rb,cs,rs,tf,yaml,docker |
 | SEC007 | CWE-598 | py,js |
 | PERM001 | CWE-732 | js,py,go,php,rb,rs |
-| BIND001 | CWE-200 | js,py,go,php,rb,rs |
+| BIND001 | CWE-200 | js,py,go,php,rb,rs,cs |
 | SSH001 | CWE-295 | js,py,go,php,rb |
 | TIMEOUT001 | CWE-400 | py,rb,rs |
 | DOS001 | CWE-400 | go |

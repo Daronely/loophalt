@@ -371,7 +371,7 @@ EXPECTED = {
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
     "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
-                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001"},
+                   "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
                    "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001"},
@@ -420,7 +420,7 @@ PINNED_MATRIX = {
     ("SEC005", "tf"), ("SEC005", "yaml"), ("SEC005", "docker"), ("SEC006", "tf"),
     ("SEC006", "yaml"), ("SEC006", "docker"),
     ("ASSERT001", "php"), ("ASSERT001", "py"), ("AUTH001", "cs"), ("AUTH001", "go"), ("AUTH001", "js"), ("AUTH001", "php"), ("AUTH001", "py"), ("AUTH001", "rb"),
-    ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
+    ("BIND001", "cs"), ("BIND001", "rb"), ("BIND001", "rs"), ("CLEAR001", "go"), ("CLEAR001", "js"), ("CLEAR001", "php"),
     ("CLEAR001", "py"), ("CLEAR001", "rb"), ("CMD001", "js"), ("CMD002", "py"),
     ("CMD003", "go"), ("CMD004", "php"), ("CMD005", "rb"), ("CMD006", "cs"),
     ("CMD007", "rs"), ("CMP001", "go"), ("CMP001", "js"), ("CMP001", "php"),
@@ -10702,12 +10702,14 @@ class TestCache(unittest.TestCase):
         HDR002 was added for weak security-header values (issue #478), and to
         47 when JWT001 was ported to C# (issue #470), and to 48
         when SSRF001 was ported to C# and Rust (issue #476), and to 49
-        when TIMEOUT001 was ported to Rust (issue #692); the version-3
+        when TIMEOUT001 was ported to Rust (issue #692), and to 50 when
+        BIND001 was ported to C# (issue #695); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 49,
-                         "CACHE_VERSION must be 49 after the TIMEOUT001 Rust "
+        self.assertEqual(loophalt.CACHE_VERSION, 50,
+                         "CACHE_VERSION must be 50 after the BIND001 C# "
+                         "port (issue #695) landed on top of the TIMEOUT001 Rust "
                          "port (issue #692) landed on top of the SSRF001 C# and "
                          "Rust port (issue #476) landed on top of the JWT001 C# port "
                          "(issue #470) landed on top of HDR002 "
@@ -13772,6 +13774,49 @@ class TestIssue580Bind001RubyHost(unittest.TestCase):
             "my_host: '0.0.0.0'\n",
             ":HostName => '0.0.0.0'\n",
             ":MyHost => '0.0.0.0'\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src.strip()):
+                self.assertEqual(self._bind_lines(src), [])
+
+
+class TestIssue695Bind001CSharp(unittest.TestCase):
+    """BIND001 must catch C# Kestrel / TcpListener binds to 0.0.0.0
+    (or any interface) without false-positiving on loopback binds."""
+
+    def _bind_lines(self, code):
+        with tempfile.NamedTemporaryFile(suffix=".cs", mode="w",
+                                         delete=False) as tmp:
+            tmp.write(code)
+            path = tmp.name
+        try:
+            _code, findings = scan(path)
+        finally:
+            os.unlink(path)
+        return [f["line"] for f in findings if f["rule_id"] == "BIND001"]
+
+    def test_csharp_all_interfaces_positive_cases(self):
+        cases = [
+            'builder.WebHost.UseUrls("http://0.0.0.0:5000");\n',
+            'builder.WebHost.UseUrls("http://*:5000");\n',
+            'app.Urls.Add("http://0.0.0.0:5000");\n',
+            'builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(5000));\n',
+            'builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Any, 5000));\n',
+            'var listener = new TcpListener(IPAddress.Any, 8080);\n',
+            'var endpoint = new IPEndPoint(IPAddress.Any, 8080);\n',
+        ]
+        for src in cases:
+            with self.subTest(src=src.strip()):
+                self.assertEqual(self._bind_lines(src), [1])
+
+    def test_csharp_loopback_negative_cases(self):
+        cases = [
+            'builder.WebHost.UseUrls("http://127.0.0.1:5000");\n',
+            'app.Urls.Add("http://127.0.0.1:5000");\n',
+            'builder.WebHost.ConfigureKestrel(o => o.ListenLocalhost(5000));\n',
+            'builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 5000));\n',
+            'var listener = new TcpListener(IPAddress.Loopback, 8080);\n',
+            'var endpoint = new IPEndPoint(IPAddress.Loopback, 8080);\n',
         ]
         for src in cases:
             with self.subTest(src=src.strip()):
