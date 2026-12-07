@@ -215,3 +215,17 @@ public IActionResult OpenRedirect(HttpRequest Request)
 {
     return Redirect(Request.Query["next"]); // REDIR001
 }
+
+// BIND001 (issue #695): Kestrel / TcpListener bound to all interfaces.
+public class BindAllInterfaces
+{
+    public void Configure(WebApplicationBuilder builder)
+    {
+        builder.WebHost.UseUrls("http://0.0.0.0:5000"); // BIND001
+        builder.WebHost.UseUrls("http://*:5000"); // BIND001
+        builder.WebHost.ConfigureKestrel(o => o.ListenAnyIP(5000)); // BIND001
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Any, 5000)); // BIND001
+        var listener = new TcpListener(IPAddress.Any, 8080); // BIND001
+        var endpoint = new IPEndPoint(IPAddress.Any, 8080); // BIND001
+    }
+}
