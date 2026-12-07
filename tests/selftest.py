@@ -374,7 +374,7 @@ EXPECTED = {
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
                    "SQLI007", "CMD007", "TLS001", "CRY001", "CRY002", "CRY006",
-                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001"},
+                   "PATH001", "PATH002", "REDOS001", "PERM001", "BIND001", "HDR001", "CORS001", "JWT002", "COOKIE001", "JWT001", "NOSQL001", "SSRF001", "TIMEOUT001", "CRY007"},
     "Dockerfile_vuln": {"DOCK001", "DOCK002", "DOCK003", "DOCK004", "DOCK005",
                         "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006"},
     "vue_vuln.vue": {"EVAL001"},
@@ -441,7 +441,7 @@ PINNED_MATRIX = {
     ("CRY005", "js"), ("CRY005", "php"), ("CRY005", "py"), ("CRY006", "cs"),
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
     ("CRY006", "rb"), ("CRY006", "rs"), ("CRY007", "cs"), ("CRY007", "go"), ("CRY007", "js"),
-    ("CRY007", "php"), ("CRY007", "py"), ("CSRF001", "go"), ("CSRF001", "js"),
+    ("CRY007", "php"), ("CRY007", "py"), ("CRY007", "rs"), ("CSRF001", "go"), ("CSRF001", "js"),
     ("CSRF001", "php"), ("CSRF001", "py"), ("CSRF002", "rb"), ("DBG001", "go"), ("DBG001", "js"),
     ("DBG001", "php"), ("DBG001", "py"), ("DBG001", "rb"), ("DESER001", "js"), ("DESER001", "php"), ("DESER001", "py"),
     ("DESER002", "js"), ("DESER002", "py"), ("DESER003", "rb"), ("DESER004", "cs"),
@@ -6569,6 +6569,13 @@ class TestFixtures(unittest.TestCase):
                     "    _, _ = bcrypt.GenerateFromPassword(pw, 7)\n"
                     "}\n",
                     {("CRY007", 4, "high"), ("CRY007", 5, "medium")}),
+            ".rs": ("fn f(pw: &str) {\n"
+                    "    let _a = bcrypt::hash(pw, 4).unwrap();\n"
+                    "    let _b = bcrypt::hash(pw, 8).unwrap();\n"
+                    "    let _c = bcrypt::hash_with_result(pw, 4).unwrap();\n"
+                    "}\n",
+                    {("CRY007", 2, "high"), ("CRY007", 3, "medium"),
+                     ("CRY007", 4, "high")}),
         }
         for suffix, (src, expected) in cases.items():
             with tempfile.NamedTemporaryFile(
@@ -6625,6 +6632,12 @@ class TestFixtures(unittest.TestCase):
                     "    _, _ = bcrypt.GenerateFromPassword(pw, 12)\n"
                     "    _, _ = bcrypt.GenerateFromPassword(pw, bcrypt.DefaultCost)\n"
                     "    _, _ = bcrypt.GenerateFromPassword(pw, cost)\n"
+                    "}\n"),
+            ".rs": ("fn f(pw: &str, cost: u32) {\n"
+                    "    let _a = bcrypt::hash(pw, 12).unwrap();\n"
+                    "    let _b = bcrypt::hash(pw, bcrypt::DEFAULT_COST).unwrap();\n"
+                    "    let _c = bcrypt::hash(pw, cost).unwrap();\n"
+                    "    let _d = bcrypt::hash(pw, 10).unwrap();\n"
                     "}\n"),
         }
         for suffix, src in clean.items():
@@ -10703,12 +10716,14 @@ class TestCache(unittest.TestCase):
         47 when JWT001 was ported to C# (issue #470), and to 48
         when SSRF001 was ported to C# and Rust (issue #476), and to 49
         when TIMEOUT001 was ported to Rust (issue #692), and to 50 when
-        BIND001 was ported to C# (issue #695); the version-3
+        BIND001 was ported to C# (issue #695), and to 51 when
+        CRY007 was ported to Rust (issue #699); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 50,
-                         "CACHE_VERSION must be 50 after the BIND001 C# "
+        self.assertEqual(loophalt.CACHE_VERSION, 51,
+                         "CACHE_VERSION must be 51 after the CRY007 Rust "
+                         "port (issue #699) landed on top of the BIND001 C# "
                          "port (issue #695) landed on top of the TIMEOUT001 Rust "
                          "port (issue #692) landed on top of the SSRF001 C# and "
                          "Rust port (issue #476) landed on top of the JWT001 C# port "

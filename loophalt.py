@@ -161,7 +161,9 @@ VERSION = "1.4.0"
 # caches need rescanning.
 # v50: BIND001 now checks C# files (issue #695), so previously silent
 # Kestrel / TcpListener binds to 0.0.0.0 are now reported.
-CACHE_VERSION = 50
+# v51: CRY007 now checks Rust files (issue #699), so previously silent
+# bcrypt::hash() calls with a low cost are now reported.
+CACHE_VERSION = 51
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -6560,6 +6562,28 @@ def rule_CRY007(ctx):
                         f"bcrypt cost factor {n} (below the recommended "
                         f"minimum of 10)", i, why,
                         "Raise the cost: bcrypt.GenerateFromPassword(pw, 12) "
+                        "or higher (OWASP recommends at least 10)."))
+        elif ctx.lang == "rs":
+            m = re.search(
+                r"\bbcrypt::(?:hash|hash_with_result)\s*\(\s*[^,]+,\s*(\d+)",
+                line)
+            if m:
+                n = int(m.group(1))
+                if n < 10:
+                    severity = "high" if n <= 4 else "medium"
+                    why = (
+                        "A bcrypt hash with a trivial cost factor is "
+                        "barely better than a fast hash — 2^4 iterations "
+                        "fall to brute force on modern hardware."
+                        if n <= 4
+                        else "A bcrypt hash with a low cost factor is cheaper "
+                        "to brute-force than the recommended minimum."
+                    )
+                    out.append(ctx.hit(
+                        "CRY007", severity,
+                        f"bcrypt cost factor {n} (below the recommended "
+                        f"minimum of 10)", i, why,
+                        "Raise the cost: bcrypt::hash(pw, 12) "
                         "or higher (OWASP recommends at least 10)."))
     return out
 
@@ -15246,7 +15270,7 @@ RULES = [
     ("CRY001", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY001),
     ("CRY002", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY002),
     ("CRY006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY006),
-    ("CRY007", ("js", "py", "cs", "php", "go"), rule_CRY007),
+    ("CRY007", ("js", "py", "cs", "php", "go", "rs"), rule_CRY007),
     ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
     ("CRY004", ("js", "py", "go", "php", "rb"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),

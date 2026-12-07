@@ -110,3 +110,11 @@ async fn find_static_user(collection: &mongodb::Collection<Document>) {
     let filter = doc! { "role": "viewer" };
     let _cur = collection.find(filter).await.unwrap(); // NOSQL001-safe
 }
+
+fn hash_password_safe(password: &str) -> String {
+    bcrypt::hash(password, 12).unwrap() // CRY007-safe: recommended cost
+}
+
+fn hash_password_default_cost(password: &str) -> String {
+    bcrypt::hash(password, bcrypt::DEFAULT_COST).unwrap() // CRY007-safe: library default
+}
