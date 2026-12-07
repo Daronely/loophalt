@@ -2,6 +2,7 @@
 use std::fs;
 use std::fs::File;
 use std::process::Command;
+use std::time::Duration;
 
 fn main() {
     // Secrets come from the environment, never from literals.
@@ -25,7 +26,7 @@ fn main() {
     Command::new("convert").arg("in.png").arg("out.png").output().unwrap();
 
     // Certificate verification stays on (TLS001).
-    let _client = reqwest::Client::builder().danger_accept_invalid_certs(false).build().unwrap();
+    let _client = reqwest::Client::builder().timeout(Duration::from_secs(10)).danger_accept_invalid_certs(false).build().unwrap();
 
     // Hashes of static data, not passwords, stay silent (CRY001/CRY002/CRY006).
     let _sum = md5::compute(b"logo.png");
@@ -94,9 +95,10 @@ fn safe_cookie(token: &str) {
 }
 
 // SSRF001 clean (issue #476): fixed URLs stay silent.
+// TIMEOUT001 clean (issue #692): the client is built with a timeout.
 async fn fetch_health() {
-    let _health = reqwest::get("https://api.example.com/health").await.unwrap();
-    let http = reqwest::Client::new();
+    let http = reqwest::Client::builder().timeout(Duration::from_secs(10)).build().unwrap();
+    let _health = http.get("https://api.example.com/health").send().await.unwrap();
     let _status = http.get("https://status.example.com/").send().await.unwrap();
 }
 
