@@ -238,3 +238,9 @@ public TokenValidationParameters WeakTokenValidation()
         ValidAlgorithms = new[] { SecurityAlgorithms.None } // JWT002
     };
 }
+
+public async Task<string> FetchNoTimeout(string url)
+{
+    var http = new HttpClient(); // TIMEOUT001
+    return await http.GetStringAsync(url);
+}
