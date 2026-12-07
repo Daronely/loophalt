@@ -93,6 +93,13 @@ fn safe_cookie(token: &str) {
     let _c = Cookie::build("session", token).http_only(true).secure(true).finish(); // COOKIE001-safe
 }
 
+// SSRF001 clean (issue #476): fixed URLs stay silent.
+async fn fetch_health() {
+    let _health = reqwest::get("https://api.example.com/health").await.unwrap();
+    let http = reqwest::Client::new();
+    let _status = http.get("https://status.example.com/").send().await.unwrap();
+}
+
 fn verified_jwt_hs256(token: &str, key: &DecodingKey) {
     let _data = decode::<Claims>(&token, key, &Validation::new(Algorithm::HS256)); // JWT001-safe
 }
