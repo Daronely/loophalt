@@ -252,3 +252,10 @@ public XmlNode LookupUserXpath(HttpRequest req)
     doc.Load("users.xml");
     return doc.SelectSingleNode("//user[name='" + name + "']"); // XPATH001
 }
+
+public XmlDocument ParseUnsafeXml(string userXml)
+{
+    var doc = new XmlDocument();
+    doc.LoadXml(userXml); // XXE001
+    return doc;
+}
