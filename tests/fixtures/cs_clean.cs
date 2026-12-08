@@ -227,6 +227,8 @@ public class BindLoopbackOnly
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 5000)); // BIND001-safe: loopback only
         var listener = new TcpListener(IPAddress.Loopback, 8080); // BIND001-safe: loopback only
         var endpoint = new IPEndPoint(IPAddress.Loopback, 8080); // BIND001-safe: loopback only
+        var listenerParse = new TcpListener(IPAddress.Parse("127.0.0.1"), 8080); // BIND001-safe: loopback only (issue #770)
+        var endpointIpv6 = new IPEndPoint(IPAddress.IPv6Loopback, 8080); // BIND001-safe: IPv6 loopback only (issue #770)
     }
 }
 

@@ -14423,9 +14423,9 @@ def rule_BIND001(ctx):
         "cs": [r"""(?i)["']https?://0\.0\.0\.0""",
                r"""(?i)\b(?:UseUrls|Urls\.Add)\s*\(\s*["']https?://\*""",
                r"""\bListenAnyIP\s*\(""",
-               r"""\bListen\s*\(\s*IPAddress\.Any\b""",
-               r"""\bnew\s+TcpListener\s*\(\s*IPAddress\.Any\b""",
-               r"""\bnew\s+IPEndPoint\s*\(\s*IPAddress\.Any\b"""],
+               r"""\bListen\s*\(\s*(?:IPAddress\.(?:Any|IPv6Any)\b|IPAddress\.Parse\s*\(\s*"(?:0\.0\.0\.0|::)"\s*\))""",
+               r"""\bnew\s+TcpListener\s*\(\s*(?:IPAddress\.(?:Any|IPv6Any)\b|IPAddress\.Parse\s*\(\s*"(?:0\.0\.0\.0|::)"\s*\))""",
+               r"""\bnew\s+IPEndPoint\s*\(\s*(?:IPAddress\.(?:Any|IPv6Any)\b|IPAddress\.Parse\s*\(\s*"(?:0\.0\.0\.0|::)"\s*\))"""],
     }
     return regex_rule(
         ctx, "BIND001", "medium",
