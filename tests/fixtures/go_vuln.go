@@ -14,6 +14,7 @@ import (
 	"crypto/sha512"
 	"crypto/tls"
 	"database/sql"
+	"encoding/json"
 	_ "expvar"
 	"fmt"
 	"html/template"
@@ -407,4 +408,49 @@ func derivedPath(w http.ResponseWriter, r *http.Request) {
 	http.Get(url) // SSRF001 (concatenated)
 	s := fmt.Sprintf("/data/%s", q)
 	os.ReadFile(s) // PATH001 (Sprintf)
+}
+
+// --- Issue #714: MASS001 Go port — request body bound into a DB model ---
+var gormDB *gorm.DB
+
+func massGoCreateUser(c *gin.Context) {
+	var user User
+	if err := c.ShouldBindJSON(&user); err != nil { // MASS001: body into model
+		return
+	}
+	gormDB.Create(&user) // GORM save: the bound model is persisted
+}
+
+func massGoBindAccount(c *gin.Context) {
+	var account Account
+	c.Bind(&account) // MASS001
+	gormDB.Save(&account)
+}
+
+func massGoShouldBind(c *gin.Context) {
+	var profile Profile
+	c.ShouldBind(&profile) // MASS001
+	gormDB.Save(&profile)
+}
+
+func massGoDecode(r *http.Request) {
+	var user User
+	if err := json.NewDecoder(r.Body).Decode(&user); err != nil { // MASS001
+		return
+	}
+	gormDB.Create(&user)
+}
+
+func massGoDecoderVar(r *http.Request) {
+	dec := json.NewDecoder(r.Body)
+	var user User
+	dec.Decode(&user) // MASS001
+	gormDB.Save(&user)
+}
+
+func massGoUnmarshal(r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var user User
+	json.Unmarshal(body, &user) // MASS001
+	gormDB.Create(&user)
 }
