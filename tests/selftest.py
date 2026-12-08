@@ -345,7 +345,7 @@ EXPECTED = {
                    "SSRF001", "PATH001", "PATH002",
                    "CRY001", "CRY002", "SEC003", "SEC004", "REDIR001", "EVAL001", "JWT001",
                    "DBG001", "PPROF001", "REDOS002", "CSRF001", "CRY006", "DOS001", "TMO001",
-                   "ZIP001", "NOSQL001", "CLEAR001", "EXC001", "CRY007"},
+                   "ZIP001", "NOSQL001", "CLEAR001", "EXC001", "CRY007", "MASS001"},
     "go_bare_listen.go": {"HDR001", "SEC002", "TMO001"},
     "php_vuln.php": {"CRY007", "SEC006", "SEC001", "SEC002", "SEC005", "SQLI004", "XSS004", "CMD004", "EVAL001", "EVAL003", "EVAL009",
                      "CRY001", "CRY002", "SSRF001", "TLS001", "PATH001",
@@ -462,7 +462,7 @@ PINNED_MATRIX = {
     ("KUB004", "yaml"), ("LDAP001", "js"), ("LDAP001", "php"), ("LDAP001", "py"),
     ("LDAP001", "rb"), ("LDAP001", "cs"), ("LOG001", "go"), ("LOG001", "js"), ("LOG001", "php"),
     ("LOG001", "py"), ("LOG001", "rb"), ("LOG001", "cs"), ("LOG002", "go"), ("LOG002", "js"), ("LOG002", "php"),
-    ("LOG002", "py"), ("LOG002", "rb"), ("LS001", "js"), ("MASS001", "py"), ("MASS001", "rb"), ("MSG001", "js"),
+    ("LOG002", "py"), ("LOG002", "rb"), ("LS001", "js"), ("MASS001", "go"), ("MASS001", "py"), ("MASS001", "rb"), ("MSG001", "js"),
     ("NOSQL001", "cs"), ("NOSQL001", "go"), ("NOSQL001", "js"), ("NOSQL001", "php"), ("NOSQL001", "py"),
     ("PATH001", "go"), ("PATH001", "js"), ("PATH001", "php"), ("PATH001", "py"), ("PATH001", "rb"),
     ("PATH001", "rs"), ("PATH002", "go"), ("PATH002", "js"), ("PATH002", "php"),
@@ -7041,6 +7041,104 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_mass001_go_mass_assignment(self):
+        """MASS001 (issue #714): gin ShouldBindJSON / Bind / ShouldBind
+        and json.NewDecoder(...).Decode / json.Unmarshal of the request
+        body into a DB model fire; binding into a dedicated DTO/request
+        struct (by variable or declared-type name) stays silent, as do
+        a non-pointer target, a decoder fed a non-body source, Unmarshal
+        of bytes that are not request-body bytes, and a sink named only
+        in a comment or a string; a bind split across lines still
+        counts."""
+        code = (
+            "package main\n"
+            "import \"encoding/json\"\n"
+            "import \"io\"\n"
+            "import \"net/http\"\n"
+            "var gormDB *gorm.DB\n"
+            "func h(c *gin.Context, r *http.Request) {\n"
+            "\tvar user User\n"
+            "\tif err := c.ShouldBindJSON(&user); err != nil {\n"  # 8 MASS001
+            "\t\treturn\n"
+            "\t}\n"
+            "\tgormDB.Create(&user)\n"
+            "\tvar account Account\n"
+            "\tc.Bind(&account)\n"                                  # 13 MASS001
+            "\tvar profile Profile\n"
+            "\tc.ShouldBind(&profile)\n"                            # 15 MASS001
+            "\tvar u2 User\n"
+            "\tif err := json.NewDecoder(r.Body).Decode(&u2); "     # 17 MASS001
+            "err != nil {\n"
+            "\t\treturn\n"
+            "\t}\n"
+            "\tdec := json.NewDecoder(r.Body)\n"
+            "\tvar u3 User\n"
+            "\tdec.Decode(&u3)\n"                                   # 22 MASS001
+            "\tbody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))\n"
+            "\tvar u4 User\n"
+            "\tjson.Unmarshal(body, &u4)\n"                         # 25 MASS001
+            "\tdata := r.Body\n"
+            "\tvar u5 User\n"
+            "\tjson.Unmarshal(data, &u5)\n"                         # 28 MASS001
+            "\tvar req CreateUserRequest\n"
+            "\tc.ShouldBindJSON(&req)\n"                            # 30 silent
+            "\tvar input CreateUserInput\n"
+            "\tjson.NewDecoder(r.Body).Decode(&input)\n"            # 32 silent
+            "\tvar d UserDTO\n"
+            "\tc.Bind(&d)\n"                                        # 34 silent
+            "\tc.ShouldBindJSON(user)\n"                            # 35 silent
+            "\tf, _ := os.Open(\"config.json\")\n"
+            "\tvar u6 User\n"
+            "\tjson.NewDecoder(f).Decode(&u6)\n"                    # 38 silent
+            "\tconfigBytes := []byte(\"{}\")\n"
+            "\tvar u7 User\n"
+            "\tjson.Unmarshal(configBytes, &u7)\n"                  # 41 silent
+            "\t// c.ShouldBindJSON(&user)\n"                        # 42 silent
+            "\ts := \"c.ShouldBindJSON(&user)\"\n"                   # 43 silent
+            "\tvar u8 User\n"
+            "\tc.ShouldBindJSON(\n"                                 # 45 MASS001
+            "\t\t&u8,\n"
+            "\t)\n"
+            "}\n"
+        )
+        findings = self._scan_source(code, ".go")
+        by_key = {(f["rule_id"], f["line"]): f for f in findings}
+        for ln in (8, 13, 15, 17, 22, 25, 28, 45):
+            self.assertIn(("MASS001", ln), by_key,
+                          f"MASS001 line {ln} missing")
+            self.assertEqual(by_key[("MASS001", ln)]["severity"], "high")
+        self.assertIn("request body",
+                      by_key[("MASS001", 8)]["taint_flow"])
+        for ln in (30, 32, 34, 35, 38, 41, 42, 43):
+            self.assertNotIn(ln, {f["line"] for f in findings},
+                             f"line {ln}: safe counterpart flagged")
+        self.assertEqual(
+            [f["rule_id"] for f in findings if f["line"] == 30], [])
+        self.assertEqual(
+            [f["rule_id"] for f in findings if f["line"] == 42], [])
+
+    def test_go_mass001_fixture_lines(self):
+        """Issue #714: every MASS001-marked line in go_vuln.go fires
+        MASS001 (high), and no other line in the fixture does."""
+        _code, findings = scan(os.path.join(FIX, "go_vuln.go"))
+        mass_lines = {f["line"] for f in findings
+                      if f["rule_id"] == "MASS001"}
+        with open(os.path.join(FIX, "go_vuln.go"),
+                  encoding="utf-8") as fh:
+            lines = fh.readlines()
+        expected_lines = {
+            i for i, line in enumerate(lines, 1)
+            if "// MASS001" in line
+        }
+        self.assertEqual(
+            mass_lines, expected_lines,
+            "MASS001 fixture lines mismatch: "
+            f"missing {sorted(expected_lines - mass_lines)}, "
+            f"extra {sorted(mass_lines - expected_lines)}")
+        self.assertEqual(
+            {f["severity"] for f in findings
+             if f["rule_id"] == "MASS001"}, {"high"})
+
     def test_disp001_ruby_dynamic_dispatch(self):
         """DISP001 (issue #215): send / public_send / __send__ with a
         tainted method name and .constantize on a tainted class name
@@ -10840,12 +10938,14 @@ class TestCache(unittest.TestCase):
         LOG001 was ported to C# (issue #590), and to 53 when
         TLS002 was ported to C# (issue #701), and to 54 when
         CRY004 was ported to C# (issue #697), and to 55 when
-        SSTI001 was ported to Rust (issue #706); the version-3
+        SSTI001 was ported to Rust (issue #706), and to 56 when
+        MASS001 was ported to Go (issue #714); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 55,
-                         "CACHE_VERSION must be 55 after the SSTI001 Rust "
+        self.assertEqual(loophalt.CACHE_VERSION, 56,
+                         "CACHE_VERSION must be 56 after the MASS001 Go "
+                         "port (issue #714) landed on top of the SSTI001 Rust "
                          "port (issue #706) landed on top of the CRY004 C# "
                          "port (issue #697) landed on top of the TLS002 C# "
                          "port (issue #701) landed on top of the LOG001 C# port "
