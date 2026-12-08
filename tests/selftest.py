@@ -395,11 +395,12 @@ CLEAN = ["js_clean.js", "ts_clean.ts", "ts_clean.mts", "php_clean.phtml", "py_cl
 
 # Rule x language firing matrix (issue #99). The EXPECTED lists above
 # are subset assertions: they cannot notice when a rule stops firing for
-# one language. PINNED_MATRIX is the full set of (rule_id, language)
-# pairs that fire on at least one vulnerable fixture, measured
-# 2026-12-07 against current main (366 of 379 supported pairs).
-# EXEMPT_MATRIX lists the 13 supported pairs that never fire on any
-# vulnerable fixture — no fixture exercises them yet. When a contributor
+# one language. PINNED_MATRIX is the full set of supported
+# (rule_id, language) pairs that fire on at least one vulnerable
+# fixture. EXEMPT_MATRIX lists the supported pairs that never fire on
+# any vulnerable fixture – no fixture exercises them yet (their counts
+# are derived directly from PINNED_MATRIX, EXEMPT_MATRIX, and RULES).
+# When a contributor
 # adds coverage for an exempt pair, they move it to PINNED_MATRIX in the
 # same PR; when a pinned pair stops firing, test_fixture_matrix_pinned
 # fails and names it.
