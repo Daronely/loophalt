@@ -6,6 +6,8 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
+- **SSTI001 ported to Rust (fixes #706)** — `Tera::one_off(tpl, ...)`, `tera.render_str(tpl, ...)` and `handlebars.render_template(tpl, ...)` (including `Handlebars::render_template`) now fire SSTI001 (high, CWE-1336) when the template argument is user input — a tainted variable, a direct `env::args()` use, a `format!` build, a `+` concatenation, or a variable built that way before the sink (including an `.as_str()` view). A literal template, a `format!` with no `{}` placeholder, and `render("name", ...)` (a fixed template name) stay silent, as do sinks named only in a comment or a string. Rust fixtures extended and covered by selftest; `scan --rules` lists SSTI001 with `js,py,go,php,rb,rs`; `CACHE_VERSION` 55.
+
 - **CRY004 ported to C# (fixes #697)** — fixed bytes assigned to a
   symmetric cipher's IV now fire CRY004 (medium, CWE-329):
   `aes.IV = Encoding.UTF8.GetBytes("...")` (including verbatim

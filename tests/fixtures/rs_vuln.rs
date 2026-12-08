@@ -186,6 +186,31 @@ fn hash_password_low_cost(password: &str) -> String {
     bcrypt::hash(password, 8).unwrap() // CRY007
 }
 
+// SSTI001 (issue #706): user input rendered AS a template (Tera / Handlebars).
+fn render_user_template() {
+    use tera::Tera;
+    use handlebars::Handlebars;
+    let tpl = std::env::args().nth(13).unwrap(); // tainted
+    let context = Context::new();
+    let data = serde_json::json!({});
+    let mut tera = Tera::default();
+    let _a = Tera::one_off(&tpl, &context, true).unwrap(); // SSTI001 (tainted var)
+    let _b = tera.render_str(&tpl, &context).unwrap(); // SSTI001 (tainted var)
+    let hb = Handlebars::new();
+    let _c = hb.render_template(&tpl, &data).unwrap(); // SSTI001 (tainted var)
+    let _d = Handlebars::render_template(&tpl, &data).unwrap(); // SSTI001 (tainted var)
+    let _e = Tera::one_off(&format!("Hello {}", tpl), &context, true).unwrap(); // SSTI001 (format!)
+    let built = format!("Hello {}", tpl); // formatted
+    let _f = tera.render_str(&built, &context).unwrap(); // SSTI001 (formatted var)
+    let _g = Tera::one_off(built.as_str(), &context, true).unwrap(); // SSTI001 (as_str view of formatted var)
+    let _h = Tera::one_off(&std::env::args().nth(14).unwrap(), &context, true).unwrap(); // SSTI001 (direct source)
+    let _i = tera.render_str(&(tpl.to_string() + "!"), &context).unwrap(); // SSTI001 (concat)
+    let _j = tera.render_str( // SSTI001 (multiline call)
+        &tpl,
+        &context,
+    ).unwrap();
+}
+
 // TLS003 (issue #702): certificate verification disabled (openssl / rustls).
 fn insecure_tls() {
     let mut builder = SslConnector::builder(SslMethod::tls()).unwrap();
