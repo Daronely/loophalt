@@ -334,7 +334,7 @@ repos:
       - id: loophalt
 ```
 
-The hook scans every staged JavaScript, TypeScript, Python, Go, PHP, Ruby and Rust
+The hook scans every staged JavaScript, TypeScript, Python, Go, PHP, Ruby, Rust and C#
 file and fails the commit when a file has critical or high findings
 (the scanner's default exit behaviour). The hook is a `language: python`
 hook whose entry is the installed `loophalt` console script — the package
