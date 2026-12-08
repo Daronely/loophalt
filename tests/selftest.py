@@ -369,7 +369,7 @@ EXPECTED = {
                      "DISP001", "REDIR001", "CLEAR001", "TLS001", "JWT002", "PATH001", "ERR001", "LDAP001", "TLS002", "TLS003", "CRLF001",
                      "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY004", "CRY006", "REDOS001", "ZIP001", "LOG001", "LOG002", "SSRF001", "XPATH001", "XSS007", "REDOS002", "TIMEOUT001", "UPL001", "BIND001", "SSTI001", "CORS002", "CSRF002", "DBG001", "AUTH001"},
     "ruby_vuln.erb": {"CMD005", "SQLI005", "EVAL004", "DESER003", "RAND005", "XSS007", "SSTI001", "MASS001"},
-    "cs_vuln.cs": {"CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005", "LOG001",
+    "cs_vuln.cs": {"CRY004", "CRY005", "SEC006", "CMD006", "SQLI006", "XSS008", "DESER004", "TLS005", "LOG001",
                    "SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "CRY001", "CRY002", "CRY003",
                    "CRY006", "CRY007", "AUTH001", "NOSQL001", "HDR001", "EXC001", "LDAP001", "UPL001", "PATH002", "REDIR001", "JWT001", "SSRF001", "BIND001", "JWT002", "TIMEOUT001", "XPATH001", "XXE001", "TLS002"},
     "rs_vuln.rs": {"SEC001", "SEC002", "SEC003", "SEC004", "SEC005", "SEC006",
@@ -437,7 +437,7 @@ PINNED_MATRIX = {
     ("CRY002", "go"), ("CRY002", "js"), ("CRY002", "php"), ("CRY002", "py"),
     ("CRY002", "rb"), ("CRY002", "rs"), ("CRY003", "cs"), ("CRY003", "go"),
     ("CRY003", "js"), ("CRY003", "php"), ("CRY003", "py"), ("CRY004", "go"),
-    ("CRY004", "js"), ("CRY004", "php"), ("CRY004", "py"), ("CRY004", "rb"),
+    ("CRY004", "cs"), ("CRY004", "js"), ("CRY004", "php"), ("CRY004", "py"), ("CRY004", "rb"),
     ("CRY005", "cs"), ("CRY005", "go"),
     ("CRY005", "js"), ("CRY005", "php"), ("CRY005", "py"), ("CRY006", "cs"),
     ("CRY006", "go"), ("CRY006", "js"), ("CRY006", "php"), ("CRY006", "py"),
@@ -10838,13 +10838,15 @@ class TestCache(unittest.TestCase):
         CRY007 was ported to Rust (issue #699), and to 52 when
         LOG001 was ported to C# (issue #590), and to 53 when
         TLS002 was ported to C# (issue #701), and to 54 when
+        CRY004 was ported to C# (issue #697), and to 55 when
         SSTI001 was ported to Rust (issue #706); the version-3
         rejection behaviour is unchanged."""
         sys.path.insert(0, ROOT)
         import loophalt
-        self.assertEqual(loophalt.CACHE_VERSION, 54,
-                         "CACHE_VERSION must be 54 after the SSTI001 Rust "
-                         "port (issue #706) landed on top of the TLS002 C# "
+        self.assertEqual(loophalt.CACHE_VERSION, 55,
+                         "CACHE_VERSION must be 55 after the SSTI001 Rust "
+                         "port (issue #706) landed on top of the CRY004 C# "
+                         "port (issue #697) landed on top of the TLS002 C# "
                          "port (issue #701) landed on top of the LOG001 C# port "
                          "(issue #590) landed on top of the CRY007 Rust "
                          "port (issue #699) landed on top of the BIND001 C# "
@@ -12595,6 +12597,61 @@ class TestCry004Ruby(unittest.TestCase):
         cry = [f for f in findings if f["rule_id"] == "CRY004"]
         self.assertEqual(len(cry), 1)
         self.assertEqual(cry[0]["cwe"], "CWE-323")
+
+
+class TestCry004Csharp(unittest.TestCase):
+    """Issue #697: CRY004 ported to C# — fixed bytes assigned to
+    SymmetricAlgorithm.IV reuse one IV for every message."""
+
+    def _cry004_lines(self, src):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "cipher.cs")
+            with open(path, "w") as fh:
+                fh.write(src)
+            _, findings = scan(path)
+        return sorted(f["line"] for f in findings
+                      if f["rule_id"] == "CRY004"), findings
+
+    def test_fixed_iv_assignments_flagged(self):
+        src = (
+            "using var aes = Aes.Create();\n"
+            "aes.IV = Encoding.UTF8.GetBytes(\"0123456789abcdef\");\n"
+            "aes.IV = Encoding.ASCII.GetBytes(@\"0123456789abcdef\");\n"
+            "aes.IV = Convert.FromBase64String(\"AAECAwQFBgcICQoLDA0ODw==\");\n"
+            "aes.IV = Convert.FromHexString(\"000102030405060708090a0b0c0d0e0f\");\n"
+            "aes.IV = new byte[16] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 };\n"
+            "aes.IV = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10];\n"
+            "var other = new AesManaged { IV = Encoding.UTF8.GetBytes(\"0123456789abcdef\") };\n"
+        )
+        lines, _ = self._cry004_lines(src)
+        self.assertEqual(lines, [2, 3, 4, 5, 6, 7, 8])
+
+    def test_random_and_dynamic_ivs_stay_clean(self):
+        src = (
+            "using var aes = Aes.Create();\n"
+            "aes.GenerateIV();\n"
+            "aes.IV = RandomNumberGenerator.GetBytes(16);\n"
+            "aes.IV = Encoding.UTF8.GetBytes(ivText);\n"
+            "aes.IV = Convert.FromBase64String(ivBase64);\n"
+            "aes.IV = Encoding.UTF8.GetBytes($\"prefix-{suffix}\");\n"
+            "aes.IV = Encoding.UTF8.GetBytes(\"short\");\n"
+            "aes.IV = ivFromConfig;\n"
+            "bool same = aes.IV == Encoding.UTF8.GetBytes(\"0123456789abcdef\");\n"
+        )
+        lines, _ = self._cry004_lines(src)
+        self.assertEqual(lines, [])
+
+    def test_zero_iv_is_cry005_not_cry004(self):
+        src = (
+            "using var aes = Aes.Create();\n"
+            "aes.IV = new byte[16];\n"
+            "aes.IV = new byte[] { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };\n"
+        )
+        lines, findings = self._cry004_lines(src)
+        self.assertEqual(lines, [])
+        cry005 = sorted(f["line"] for f in findings
+                        if f["rule_id"] == "CRY005")
+        self.assertEqual(cry005, [2, 3])
 
 
 class TestDbg001Ruby(unittest.TestCase):

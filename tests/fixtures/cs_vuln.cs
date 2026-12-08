@@ -200,6 +200,14 @@ public void WeakAes()
     aes.Mode = CipherMode.ECB;
     aes.IV = new byte[16];
 }
+// CRY004: fixed IV bytes assigned to a symmetric cipher
+public void FixedIv()
+{
+    using var aes = Aes.Create();
+    aes.IV = Encoding.UTF8.GetBytes("0123456789abcdef"); // CRY004
+    aes.IV = Convert.FromBase64String("AAECAwQFBgcICQoLDA0ODw=="); // CRY004
+    aes.IV = new byte[16] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16 }; // CRY004
+}
 // SQLI006 (issue #481): EF Core's raw-SQL escape hatch with interpolation
 public List<User> WeakEfCore(AppDbContext db, string name)
 {

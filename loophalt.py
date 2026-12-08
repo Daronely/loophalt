@@ -167,7 +167,12 @@ VERSION = "1.4.0"
 # calls writing a password/token/secret to the log are now reported.
 # v53: TLS002 now checks C# files (issue #701), so previously silent
 # SslProtocols / SecurityProtocolType pins of TLS 1.0/1.1 are now reported.
-CACHE_VERSION = 54
+# v54: CRY004 now checks C# files (issue #697), so previously silent
+# hardcoded SymmetricAlgorithm.IV assignments are now reported.
+# v55: SSTI001 now checks Rust files (issue #706), so previously silent
+# Tera / Handlebars template renders with user-controlled input are now
+# reported.
+CACHE_VERSION = 55
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -6892,13 +6897,31 @@ def rule_CRY004(ctx):
         "rb": [r"\.iv\s*=\s*'(?:[^'\\]|\\.){8,}'",
                r'\.iv\s*=\s*"(?![^"]*#\{)(?:[^"\\]|\\.){8,}"',
                r"\.iv\s*=\s*%[qQ]\{(?:[^}\\]|\\.){8,}\}"],
+        # C#: SymmetricAlgorithm.IV is a settable byte[] property, so
+        # a fixed IV arrives as bytes built from a string literal
+        # (Encoding.*.GetBytes / Convert.FromBase64String /
+        # FromHexString) or as a byte-array / collection-expression
+        # literal with fixed elements. The assignment may be a plain
+        # `.IV =` or an object-initializer `IV =` after `{` or `,`.
+        # Interpolated $"..." strings are built at runtime and
+        # cannot match (the quote must follow GetBytes(, optionally
+        # verbatim @"), a variable argument cannot match, and `==`
+        # comparisons cannot match. An all-zero array is CRY005's
+        # case, so the array arms require a non-zero element; a
+        # non-zero fixed array is reported by both rules, the same
+        # overlap the Python branches already have.
+        "cs": [r"(?:\.|\{\s*|,\s*)IV\s*=(?!=)\s*[^;]*\.GetBytes\s*\(\s*@?\"(?:[^\"\\]|\\.){8,}\"",
+               r"(?:\.|\{\s*|,\s*)IV\s*=(?!=)\s*(?:System\.)?Convert\.From(?:Base64|Hex)String\s*\(\s*@?\"(?:[^\"\\]|\\.){8,}\"",
+               r"(?:\.|\{\s*|,\s*)IV\s*=(?!=)\s*new\s+byte\s*\[\s*\d*\s*\]\s*\{(?=[^}]*\b(?:0[xX]0*[1-9a-fA-F]|0[bB][01]*1|[1-9]\d*)\b)(?:\s*(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)\s*,){7,}\s*(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)\s*,?\s*\}",
+               r"(?:\.|\{\s*|,\s*)IV\s*=(?!=)\s*\[(?=[^\]]*\b(?:0[xX]0*[1-9a-fA-F]|0[bB][01]*1|[1-9]\d*)\b)(?:\s*(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)\s*,){7,}\s*(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)\s*,?\s*\]"],
     }
     findings = regex_rule(
         ctx, "CRY004", "medium", "Hardcoded IV", pats,
         "Reusing a fixed IV with CBC/GCM leaks plaintext patterns and, for "
         "GCM, can destroy confidentiality entirely.",
         "Generate a fresh random IV per encryption (crypto.randomBytes / "
-        "os.urandom / crypto/rand / SecureRandom.random_bytes) and store "
+        "os.urandom / crypto/rand / SecureRandom.random_bytes / "
+        "RandomNumberGenerator.GetBytes or aes.GenerateIV()) and store "
         "it with the ciphertext.",
         cwe_cb=_cry004_cwe)
     if ctx.lang == "js":
@@ -6908,7 +6931,7 @@ def rule_CRY004(ctx):
             findings.append(ctx.hit(
                 "CRY004", "medium", "Hardcoded IV", line,
                 "Reusing a fixed IV with CBC/GCM leaks plaintext patterns and, for GCM, can destroy confidentiality entirely.",
-                "Generate a fresh random IV per encryption (crypto.randomBytes / os.urandom / crypto/rand / SecureRandom.random_bytes) and store it with the ciphertext.",
+                "Generate a fresh random IV per encryption (crypto.randomBytes / os.urandom / crypto/rand / SecureRandom.random_bytes / RandomNumberGenerator.GetBytes or aes.GenerateIV()) and store it with the ciphertext.",
                 cwe=_cry004_cwe(ctx, line, ctx.lines[line - 1],
                                 algorithm=algorithm)))
     return findings
@@ -15679,7 +15702,7 @@ RULES = [
     ("CRY006", ("js", "py", "go", "php", "rb", "cs", "rs"), rule_CRY006),
     ("CRY007", ("js", "py", "cs", "php", "go", "rs"), rule_CRY007),
     ("CRY003", ("js", "py", "go", "php", "cs"), rule_CRY003),
-    ("CRY004", ("js", "py", "go", "php", "rb"), rule_CRY004),
+    ("CRY004", ("js", "py", "go", "php", "rb", "cs"), rule_CRY004),
     ("EVAL001", ("js", "py", "go", "php"), rule_EVAL001),
     ("EVAL002", ("js",), rule_EVAL002),
     ("EVAL003", ("php",), rule_EVAL003),

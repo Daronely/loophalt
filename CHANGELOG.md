@@ -6,7 +6,20 @@ All notable changes to Loophalt (formerly Loophole) are documented here.
 
 ### Added
 
-- **SSTI001 ported to Rust (fixes #706)** — `Tera::one_off(tpl, ...)`, `tera.render_str(tpl, ...)` and `handlebars.render_template(tpl, ...)` (including `Handlebars::render_template`) now fire SSTI001 (high, CWE-1336) when the template argument is user input — a tainted variable, a direct `env::args()` use, a `format!` build, a `+` concatenation, or a variable built that way before the sink (including an `.as_str()` view). A literal template, a `format!` with no `{}` placeholder, and `render("name", ...)` (a fixed template name) stay silent, as do sinks named only in a comment or a string. Rust fixtures extended and covered by selftest; `scan --rules` lists SSTI001 with `js,py,go,php,rb,rs`; `CACHE_VERSION` 54.
+- **SSTI001 ported to Rust (fixes #706)** — `Tera::one_off(tpl, ...)`, `tera.render_str(tpl, ...)` and `handlebars.render_template(tpl, ...)` (including `Handlebars::render_template`) now fire SSTI001 (high, CWE-1336) when the template argument is user input — a tainted variable, a direct `env::args()` use, a `format!` build, a `+` concatenation, or a variable built that way before the sink (including an `.as_str()` view). A literal template, a `format!` with no `{}` placeholder, and `render("name", ...)` (a fixed template name) stay silent, as do sinks named only in a comment or a string. Rust fixtures extended and covered by selftest; `scan --rules` lists SSTI001 with `js,py,go,php,rb,rs`; `CACHE_VERSION` 55.
+
+- **CRY004 ported to C# (fixes #697)** — fixed bytes assigned to a
+  symmetric cipher's IV now fire CRY004 (medium, CWE-329):
+  `aes.IV = Encoding.UTF8.GetBytes("...")` (including verbatim
+  strings), `Convert.FromBase64String("...")` /
+  `Convert.FromHexString("...")`, `new byte[16] { 1, 2, ... }` and
+  C# 12 collection-expression literals, including object-initializer
+  `IV =` assignments. `aes.GenerateIV()`,
+  `RandomNumberGenerator.GetBytes(16)`, IV bytes built from a
+  variable or an interpolated string, and `==` comparisons stay
+  silent; an all-zero array remains CRY005's case. C# fixtures
+  extended and covered by selftest; `scan --rules` lists CRY004 with
+  `js,py,go,php,rb,cs`; `CACHE_VERSION` 54.
 
 - **TLS002 ported to C# (fixes #701)** — `ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls / Tls11`, `SslClientAuthenticationOptions.EnabledSslProtocols = SslProtocols.Tls / Tls10 / Tls11` and `HttpClientHandler.SslProtocols = SslProtocols.Tls10 / Tls11` now fire TLS002 (medium, CWE-327). `SecurityProtocolType.Tls12` and `SslProtocols.Tls12 | SslProtocols.Tls13` stay silent, and `--fix-dry` suggests the TLS 1.2 pin. C# fixtures extended and covered by selftest; `scan --rules` lists TLS002 with `js,py,go,php,rb,cs`; `CACHE_VERSION` 53.
 
