@@ -10544,7 +10544,7 @@ class TestPrecommit(unittest.TestCase):
         self.assertEqual(hook["language"], "python")
         self.assertEqual(hook["entry"], "loophalt scan")
         for tag in ("javascript", "jsx", "ts", "tsx", "python", "go",
-                    "php", "rust"):
+                    "php", "rust", "csharp"):
             self.assertIn(tag, hook["types_or"],
                           f"types_or is missing {tag}")
 
