@@ -172,7 +172,11 @@ VERSION = "1.4.0"
 # v55: SSTI001 now checks Rust files (issue #706), so previously silent
 # Tera / Handlebars template renders with user-controlled input are now
 # reported.
-CACHE_VERSION = 55
+# v56: MASS001 now checks Go files (issue #714), so previously silent
+# gin ShouldBindJSON / json.Decode / json.Unmarshal binds of the request
+# body straight into a DB model are now reported and caches need
+# rescanning.
+CACHE_VERSION = 56
 
 # Home of the rule docs: the README rules table carries one named anchor
 # per rule (<a name="rule-sec001">), so every rule links to its own row.
@@ -14077,6 +14081,94 @@ def _py_call_args_guarded(ctx, start_line, func_pat):
             yield good[m.start()], args
 
 
+def _go_call_args_guarded(ctx, start_line, func_pat):
+    """Yield (callee, args) for func_pat(...) calls starting on
+    start_line, skipping matches inside string literals or comments.
+
+    The Go twin of _py_call_args_guarded: _code_line strips // comments
+    (positions before the comment are unchanged, so the two finditer
+    passes zip onto the same offsets) and _in_string covers string
+    literals (and // comments) for the match start.
+    """
+    line = ctx.lines[start_line - 1]
+    code = _code_line(line, "go")
+    good = {m.start(): m.group(0)
+            for m in re.finditer(func_pat + r"\s*\(", code)
+            if not _in_string(code, m.start(), "go")}
+    if not good:
+        return
+    raw = list(re.finditer(func_pat + r"\s*\(", line))
+    args_list = list(_iter_call_args(ctx.lines, start_line, func_pat))
+    for m, args in zip(raw, args_list):
+        if m.start() in good:
+            yield good[m.start()], args
+
+
+# Go mass assignment (issue #714): a variable or declared type whose name
+# marks a dedicated input struct — the DTO only carries the permitted
+# fields, so binding into it is the safe shape.
+_MASS001_GO_DTO_RE = re.compile(r"(?i)(?:request|dto|input|form|payload)")
+# A request body as a json.NewDecoder argument (mirrors the Go taint
+# source at TAINT_SOURCES["go"]).
+_MASS001_GO_BODY_RE = r"(?:(?:r|req)\.Body|(?:c|ctx)\.Request\.Body)"
+
+
+def _mass001_go_declared_type(ctx, var, upto):
+    """Declared struct type of `var` from a `var x T` / `x := T{...}` /
+    `x := new(T)` line before `upto` in the enclosing function, else
+    None. A `var xs []T` slice has no single type and returns None."""
+    start = 0
+    for idx in range(upto - 2, -1, -1):
+        if _GO_FUNC_START_RE.match(_code_line(ctx.lines[idx], "go")):
+            start = idx + 1
+            break
+    found = None
+    name = re.escape(var)
+    for idx in range(start, upto - 1):
+        code = _code_line(ctx.lines[idx], "go")
+        m = re.search(r"\bvar\s+" + name + r"\s+\*?\s*([A-Za-z_][\w.]*)",  # loophalt: skip=REDOS002
+                      code)
+        if m:
+            found = m.group(1)
+            continue
+        m = re.search(r"\b" + name + r"\s*:=\s*&?\s*([A-Za-z_][\w.]*)\s*\{",  # loophalt: skip=REDOS002
+                      code)
+        if m:
+            found = m.group(1)
+            continue
+        m = re.search(r"\b" + name + r"\s*:=\s*new\s*\(\s*([A-Za-z_][\w.]*)",  # loophalt: skip=REDOS002
+                      code)
+        if m:
+            found = m.group(1)
+    return found
+
+
+def _mass001_go_body_bytes(ctx, expr, lineno):
+    """True if `expr` is request-body bytes: tainted via ctx.flow, or a
+    variable assigned from a request-body read. ctx.flow does not
+    resolve multi-value assignments (body, _ := io.ReadAll(r.Body)),
+    so the enclosing function is scanned directly for an assignment of
+    the variable from a `.Body` read as a fallback."""
+    taint_var, taint_src = ctx.flow(expr, lineno)
+    if taint_var or taint_src:
+        return True
+    bare = re.fullmatch(r"\s*([A-Za-z_]\w*)\s*", expr)
+    if not bare:
+        return False
+    var = bare.group(1)
+    start = 0
+    for idx in range(lineno - 2, -1, -1):
+        if _GO_FUNC_START_RE.match(_code_line(ctx.lines[idx], "go")):
+            start = idx + 1
+            break
+    for idx in range(start, lineno - 1):
+        code = _code_line(ctx.lines[idx], "go")
+        if (re.search(r"\b" + re.escape(var) + r"\s*[,=:]", code)
+                and ".Body" in code):
+            return True
+    return False
+
+
 def rule_MASS001(ctx):
     """Rails mass assignment — model construction/update with raw params."""
     out = []
@@ -14154,6 +14246,78 @@ def rule_MASS001(ctx):
                     "request.POST / request.form / request.data / "
                     "request.json wholesale.",
                     taint=_taint_note(taint_var, taint_src, "update")))
+        return out
+    if ctx.lang == "go":
+        # Go (issue #714): gin ShouldBindJSON / Bind / ShouldBind and
+        # json.NewDecoder(...).Decode / json.Unmarshal bind the whole
+        # request body into a struct — if that struct is the GORM/DB
+        # model, an attacker sets any field (e.g. "is_admin": true) by
+        # adding it to the JSON. Go has no Strong Parameters equivalent,
+        # so the model takes every submitted field. Binding into a
+        # dedicated DTO/request struct (CreateUserRequest, ...Input,
+        # ...Form, ...Payload — by variable or declared-type name)
+        # stays silent: the DTO only carries the permitted fields and
+        # the handler copies those onto the model. A decoder held in a
+        # variable (dec := json.NewDecoder(r.Body)) counts the same as
+        # the inline chain, and a sink named only in a comment or a
+        # string stays silent.
+        dec_vars = set()
+        for line in ctx.lines:
+            code = _code_line(line, "go")
+            for m in re.finditer(
+                    r"(?<![A-Za-z0-9_])(\w+)\s*(?::=|=)\s*json\.NewDecoder\s*\(\s*"
+                    + _MASS001_GO_BODY_RE + r"\s*\)", code):
+                if not _in_string(code, m.start(), "go"):
+                    dec_vars.add(m.group(1))
+        call_pat = (
+            r"(?<![A-Za-z0-9_])(?:c|ctx)\.(?:ShouldBindJSON|ShouldBind|Bind)"
+            r"|json\.NewDecoder\s*\(\s*" + _MASS001_GO_BODY_RE + r"\s*\)\s*\.Decode"
+            r"|(?<![A-Za-z0-9_:])json\.Unmarshal")
+        if dec_vars:
+            call_pat += (r"|(?<![A-Za-z0-9_])(?:"
+                         + "|".join(sorted(dec_vars)) + r")\.Decode")
+        call_pat = "(?:" + call_pat + ")"
+        for i, line in enumerate(ctx.lines, 1):
+            for callee, args in _go_call_args_guarded(ctx, i, call_pat):
+                is_unmarshal = "Unmarshal" in callee
+                parts = _split_top_level_args(args)
+                if is_unmarshal and len(parts) < 2:
+                    continue
+                if not parts:
+                    continue
+                data_arg = parts[0].strip() if is_unmarshal else None
+                target_arg = (parts[1].strip() if is_unmarshal
+                              else parts[0].strip())
+                m = re.match(r"&\s*([A-Za-z_]\w*)", target_arg)
+                if not m:
+                    continue  # binding needs a pointer target
+                var = m.group(1)
+                if _MASS001_GO_DTO_RE.search(var):
+                    continue
+                dtype = _mass001_go_declared_type(ctx, var, i)
+                if dtype and _MASS001_GO_DTO_RE.search(dtype):
+                    continue
+                if is_unmarshal and not _mass001_go_body_bytes(
+                        ctx, data_arg, i):
+                    continue
+                sink_m = re.search(r"\.(\w+)\s*\($", callee)
+                sink = sink_m.group(1) if sink_m else callee
+                out.append(ctx.hit(
+                    "MASS001", "high",
+                    "Request body bound straight into a DB model", i,
+                    "ShouldBindJSON / Bind / json.Decode / json.Unmarshal "
+                    "decodes every JSON field of the request into the "
+                    "struct — if that struct is the GORM/DB model, an "
+                    "attacker sets any attribute the model accepts, "
+                    "including admin flags, by adding it to the request. "
+                    "Go has no Strong Parameters equivalent, so the model "
+                    "takes every submitted field.",
+                    "Bind into a dedicated input struct carrying only the "
+                    "permitted fields — var req CreateUserRequest; "
+                    "c.ShouldBindJSON(&req) — then copy those fields onto "
+                    "the model, never bind the request body straight into "
+                    "the model.",
+                    taint=_taint_note(None, "request body", sink)))
         return out
     for i, line in enumerate(ctx.lines, 1):
         for m, args in _rb_call_args(
@@ -15755,7 +15919,7 @@ RULES = [
     ("XSS006", ("py",), rule_XSS006),
     ("DESER003", ("rb",), rule_DESER003),
     ("DESER004", ("cs",), rule_DESER004),
-    ("MASS001", ("rb", "py"), rule_MASS001),
+    ("MASS001", ("rb", "py", "go"), rule_MASS001),
     ("DISP001", ("rb", "php"), rule_DISP001),
     ("SEC006", ("js", "py", "go", "php", "rb", "cs", "rs",
                 "tf", "yaml", "docker"), rule_SEC006),

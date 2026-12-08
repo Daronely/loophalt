@@ -13,6 +13,7 @@ import (
 	"crypto/x509"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
@@ -381,4 +382,44 @@ func safeDerived(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("f")
 	p := sanitize(q)
 	os.ReadFile(p) // clean: sanitize() may validate
+}
+
+// --- Issue #714: MASS001 Go port — binding into a dedicated DTO stays silent ---
+var gormDBClean *gorm.DB
+
+func massGoDTOCreate(c *gin.Context) {
+	var req CreateUserRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		return
+	}
+	user := User{Name: req.Name, Email: req.Email}
+	gormDBClean.Create(&user)
+}
+
+func massGoDTOBind(c *gin.Context) {
+	var form UserForm
+	c.Bind(&form)
+	_ = form
+}
+
+func massGoDTODecode(r *http.Request) {
+	var input CreateUserInput
+	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+		return
+	}
+	_ = input
+}
+
+func massGoDTODecoderVar(r *http.Request) {
+	dec := json.NewDecoder(r.Body)
+	var payload CreateUserPayload
+	dec.Decode(&payload)
+	_ = payload
+}
+
+func massGoDTOUnmarshal(r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var dto UserDTO
+	json.Unmarshal(body, &dto)
+	_ = dto
 }
