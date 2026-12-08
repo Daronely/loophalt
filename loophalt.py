@@ -18148,6 +18148,12 @@ _HTML_CSS = (
 def write_html(findings, out_path):
     """Self-contained HTML report: findings grouped by severity."""
     esc = html.escape
+    # Same treatment as _junit_text, one writer over: control characters other
+    # than tab/LF/CR are parse errors in HTML too, and html.escape leaves them
+    # untouched, so a snippet carrying one (e.g. \x01 in a string literal)
+    # landed raw in the report (#772). Render them as visible backslash
+    # escapes, the way the JUnit writer has since #204.
+    clean = lambda text: _junit_text(text)  # noqa: E731
     counts = {s: sum(1 for f in findings if f.severity == s)
               for s in SEVERITIES}
     summary = ", ".join(f"{counts[s]} {s}" for s in SEVERITIES
@@ -18173,10 +18179,10 @@ def write_html(findings, out_path):
             parts.append(f'<p class="loc">{esc(f.path)}:{f.line}</p>')
             if f.cwe:
                 parts.append(f'<p class="cwe">CWE: {esc(f.cwe)}</p>')
-            parts.append(f"<pre>{esc(f.snippet)}</pre>")
+            parts.append(f"<pre>{esc(clean(f.snippet))}</pre>")
             if f.taint:
                 parts.append(f'<p class="taint">taint: '
-                             f"{esc(f.taint)}</p>")
+                             f"{esc(clean(f.taint))}</p>")
             parts.append(f"<p><strong>Why:</strong> {esc(f.why)}</p>")
             parts.append(f"<p><strong>Fix:</strong> {esc(f.fix)}</p>")
             parts.append("</div>")

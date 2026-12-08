@@ -9217,6 +9217,34 @@ class TestFixtures(unittest.TestCase):
         finally:
             os.unlink(out)
 
+    def test_html_report_escapes_control_characters(self):
+        """A snippet carrying a C0 control lands escaped, never raw (#772).
+
+        Control characters other than tab/LF/CR are parse errors in HTML;
+        html.escape leaves them untouched, so the byte used to land raw in
+        the <pre> block while the JUnit writer already sanitised it (#204).
+        """
+        with tempfile.TemporaryDirectory() as work:
+            target = os.path.join(work, "ctrl.py")
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write('password = "ctrl\x01secret"\n')
+            out = os.path.join(work, "out.html")
+            proc = subprocess.run(
+                [sys.executable, SCANNER, "scan", target,
+                 "--html", out, "--no-color"],
+                capture_output=True, text=True, cwd=ROOT)
+            self.assertEqual(proc.returncode, 1)
+            with open(out, "rb") as fh:
+                page = fh.read()
+            raw = [b for b in page
+                   if b < 0x20 and b not in (0x09, 0x0a, 0x0d)]
+            self.assertEqual(
+                raw, [], "HTML report embeds raw control bytes")
+            self.assertIn(b"\\x01", page,
+                          "the finding must stay visible as an escape")
+            self.assertIn(b"ctrl", page,
+                          "the snippet text must still be there")
+
     def test_junit_report(self):
         with tempfile.NamedTemporaryFile(suffix=".xml",
                                          delete=False) as tmp:
