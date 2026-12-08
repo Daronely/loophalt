@@ -244,6 +244,9 @@ public class BindAllInterfaces
         builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.Any, 5000)); // BIND001
         var listener = new TcpListener(IPAddress.Any, 8080); // BIND001
         var endpoint = new IPEndPoint(IPAddress.Any, 8080); // BIND001
+        var listenerParse = new TcpListener(IPAddress.Parse("0.0.0.0"), 8080); // BIND001 (issue #770)
+        var endpointIpv6 = new IPEndPoint(IPAddress.IPv6Any, 8080); // BIND001 (issue #770)
+        builder.WebHost.ConfigureKestrel(o => o.Listen(IPAddress.IPv6Any, 5000)); // BIND001 (issue #770)
     }
 }
 
